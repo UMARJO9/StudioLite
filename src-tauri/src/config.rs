@@ -4,12 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult};
 
-/// Entries with these names are not shown in the file tree.
+/// Entries with these names are not shown in the file tree. Gradle's `build` folders are
+/// hidden too, see `fs::is_gradle_module`.
 pub const HIDDEN_DIRS: &[&str] = &[
     ".git",
     ".gradle",
     ".idea",
-    "build",
     ".kotlin",
     "node_modules",
     ".DS_Store",

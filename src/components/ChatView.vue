@@ -4,8 +4,8 @@ import { ArrowUp, LoaderCircle, Paperclip, Square, Wrench, X } from 'lucide-vue-
 import { useChatsStore, type Chat } from '../stores/chats';
 import { useToastsStore } from '../stores/toasts';
 import { imageFilesFrom, prepareImage } from '../utils/images';
-import { renderMarkdown } from '../utils/markdown';
 import ChatOptions from './ChatOptions.vue';
+import MarkdownText from './MarkdownText.vue';
 
 const props = defineProps<{ chat: Chat }>();
 
@@ -28,7 +28,6 @@ const draft = computed({
   set: (value) => (rt.value.draft = value),
 });
 const attachments = computed(() => rt.value.attachments);
-const streamingHtml = computed(() => (rt.value.streaming ? renderMarkdown(rt.value.streaming) : ''));
 const canSend = computed(
   () =>
     !rt.value.running &&
@@ -145,8 +144,7 @@ function onKeydown(e: KeyboardEvent) {
           </div>
           <template v-if="item.text">{{ item.text }}</template>
         </div>
-        <!-- eslint-disable-next-line vue/no-v-html -- escaped by renderMarkdown -->
-        <div v-else-if="item.kind === 'assistant'" class="msg answer md" v-html="renderMarkdown(item.text)" />
+        <MarkdownText v-else-if="item.kind === 'assistant'" class="msg answer md" :text="item.text" />
         <div v-else-if="item.kind === 'tool'" class="tool" :title="item.text">
           <Wrench :size="12" />
           <span class="tool-name">{{ item.tool }}</span>
@@ -155,8 +153,7 @@ function onKeydown(e: KeyboardEvent) {
         <div v-else class="note" :class="item.kind">{{ item.text }}</div>
       </template>
 
-      <!-- eslint-disable-next-line vue/no-v-html -- escaped by renderMarkdown -->
-      <div v-if="streamingHtml" class="msg answer md" v-html="streamingHtml" />
+      <MarkdownText v-if="rt.streaming" class="msg answer md" :text="rt.streaming" />
       <div v-if="rt.running" class="working">
         <LoaderCircle :size="14" class="spin" />
         {{ rt.stopping ? 'Останавливается…' : 'Работает…' }}

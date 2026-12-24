@@ -71,6 +71,14 @@ pub struct FileEntry {
     pub is_dir: bool,
 }
 
+/// Whether `build` inside this folder is Gradle's output: the folder is a Gradle module, i.e. has
+/// a build script (which may have any name). A source package called `build` never does.
+fn is_gradle_module(names: &[String]) -> bool {
+    names
+        .iter()
+        .any(|name| name.ends_with(".gradle") || name.ends_with(".gradle.kts"))
+}
+
 /// One level of the tree: directories first, then files, both sorted by name.
 #[tauri::command]
 pub async fn read_dir(project: String, path: String) -> AppResult<Vec<FileEntry>> {
@@ -91,6 +99,10 @@ pub async fn read_dir(project: String, path: String) -> AppResult<Vec<FileEntry>
             })
         })
         .collect();
+    let names: Vec<String> = entries.iter().map(|e| e.name.clone()).collect();
+    if is_gradle_module(&names) {
+        entries.retain(|e| !(e.is_dir && e.name == "build"));
+    }
     entries.sort_by(|a, b| {
         b.is_dir
             .cmp(&a.is_dir)
@@ -153,4 +165,30 @@ pub async fn open_in_system(project: String, path: String) -> AppResult<()> {
 pub async fn reveal_in_file_manager(project: String, path: String) -> AppResult<()> {
     let target = path_in_project(&project, &path)?;
     tauri_plugin_opener::reveal_item_in_dir(target).map_err(|e| AppError::Io(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn hides_gradle_output_but_not_a_package_called_build() {
+        let root = std::env::temp_dir().join(format!("studiolite-tree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let package = root.join("app/src/com/example");
+        for dir in [root.join("app/build"), package.join("build"), root.join(".git")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(root.join("app/app.gradle.kts"), "").unwrap();
+
+        let list = async |dir: &Path| -> Vec<String> {
+            let path = dir.to_string_lossy().into_owned();
+            let entries = read_dir(root.to_string_lossy().into_owned(), path).await.unwrap();
+            entries.into_iter().map(|e| e.name).collect()
+        };
+        assert_eq!(list(&root).await, ["app"]);
+        assert_eq!(list(&root.join("app")).await, ["src", "app.gradle.kts"]);
+        assert_eq!(list(&package).await, ["build"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

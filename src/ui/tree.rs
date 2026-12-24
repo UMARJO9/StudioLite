@@ -40,7 +40,7 @@ fn describe(kind: ModuleKind) -> (&'static str, Color32) {
     match kind {
         ModuleKind::App => ("приложение", GREEN),
         ModuleKind::Feature => ("по запросу", ORANGE),
-        ModuleKind::Library => ("библиотека", BLUE),
+        ModuleKind::Library => ("Android-модуль", BLUE),
         ModuleKind::Multiplatform => ("multiplatform", LANES[3]),
         ModuleKind::Jvm => ("Kotlin / Java", YELLOW),
         ModuleKind::Test => ("тесты", LANES[5]),

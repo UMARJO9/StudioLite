@@ -36,6 +36,10 @@ interface ChatRuntime {
   stopping: boolean;
   /** Text of the answer being received right now. */
   streaming: string;
+  /** Unsent message. Kept here so it survives switching to another tab and back. */
+  draft: string;
+  /** Pictures waiting to be sent with the next message. */
+  attachments: PreparedImage[];
 }
 
 const NEW_CHAT_TITLE = 'Новый чат';
@@ -54,12 +58,22 @@ export const useChatsStore = defineStore('chats', () => {
   const viewer = useViewerStore();
   const toasts = useToastsStore();
 
-  const chats = ref<Chat[]>([]);
+  /**
+   * Chats of every project opened in this session, by project path. A list stays here after
+   * switching away, so an answer that ends later still lands in, and is saved to, its own project.
+   */
+  const byProject = reactive(new Map<string, Chat[]>());
+  const currentPath = ref<string | null>(null);
+  const chats = computed<Chat[]>(() =>
+    currentPath.value === null ? [] : (byProject.get(currentPath.value) ?? []),
+  );
   const runtime = reactive<Record<string, ChatRuntime>>({});
   /** Chats shown as tabs, in tab order. */
   const openIds = ref<string[]>([]);
   let nextItemId = 1;
-  let loadedFor: string | null = null;
+  /** Projects whose stored chats have been read. Others must not be saved: it would erase them. */
+  const loaded = new Set<string>();
+  const loading = new Set<string>();
 
   /** Name or path of the chat program (a local setting), and where it was found. */
   const command = ref('');
@@ -68,7 +82,8 @@ export const useChatsStore = defineStore('chats', () => {
   /** Models to choose from, besides "default". Edited in the panel's settings. */
   const models = ref<ChatModel[]>([]);
 
-  const sorted = computed(() => [...chats.value].sort((a, b) => b.updatedAt - a.updatedAt));
+  const byRecency = (list: Chat[]) => [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+  const sorted = computed(() => byRecency(chats.value));
   const openChats = computed(() =>
     openIds.value.map((id) => chats.value.find((c) => c.id === id)).filter((c): c is Chat => !!c),
   );
@@ -80,16 +95,21 @@ export const useChatsStore = defineStore('chats', () => {
   const isConfigured = computed(() => commandPath.value !== null);
 
   function runtimeOf(id: string): ChatRuntime {
-    runtime[id] ??= { running: false, stopping: false, streaming: '' };
+    runtime[id] ??= {
+      running: false,
+      stopping: false,
+      streaming: '',
+      draft: '',
+      attachments: [],
+    };
     return runtime[id];
   }
 
   // --- persistence ----------------------------------------------------------
 
-  function save() {
-    const path = loadedFor;
-    if (!path) return;
-    const data = sorted.value
+  function save(path: string | null = currentPath.value) {
+    if (path === null || !loaded.has(path)) return;
+    const data = byRecency(byProject.get(path) ?? [])
       .slice(0, MAX_STORED_CHATS)
       // An untouched "new chat" is not worth keeping.
       .filter((chat) => chat.items.length > 0)
@@ -102,22 +122,31 @@ export const useChatsStore = defineStore('chats', () => {
     for (const chat of chats.value) {
       if (runtime[chat.id]?.running) void api.chatStop(chat.id).catch(() => undefined);
     }
-    chats.value = [];
     openIds.value = [];
-    loadedFor = projectPath;
-    if (!projectPath) return;
+    currentPath.value = projectPath;
+    if (projectPath === null || loaded.has(projectPath) || loading.has(projectPath)) return;
+    if (!byProject.has(projectPath)) byProject.set(projectPath, []);
+    loading.add(projectPath);
     try {
       const stored = (await storage.get<Chat[]>(projectPath)) ?? [];
-      if (loadedFor !== projectPath) return;
-      // Chats saved by an older version lack the newer fields.
-      chats.value = stored.map((chat) => ({
-        ...chat,
-        model: chat.model ?? null,
-        effort: chat.effort ?? 'medium',
-      }));
-      nextItemId = 1 + Math.max(0, ...stored.flatMap((chat) => chat.items.map((i) => i.id)));
+      for (const chat of stored) {
+        for (const item of chat.items) nextItemId = Math.max(nextItemId, item.id + 1);
+      }
+      byProject.set(projectPath, [
+        // Chats saved by an older version lack the newer fields.
+        ...stored.map((chat) => ({
+          ...chat,
+          model: chat.model ?? null,
+          effort: chat.effort ?? 'medium',
+        })),
+        // Chats started while the stored ones were being read.
+        ...(byProject.get(projectPath) ?? []),
+      ]);
+      loaded.add(projectPath);
     } catch (e) {
       toasts.error(e, 'Чаты');
+    } finally {
+      loading.delete(projectPath);
     }
   }
 
@@ -185,7 +214,9 @@ export const useChatsStore = defineStore('chats', () => {
     else create();
   }
 
-  function create(): Chat {
+  function create(): void {
+    const list = currentPath.value === null ? undefined : byProject.get(currentPath.value);
+    if (!list) return;
     const now = Date.now();
     const chat: Chat = {
       id: crypto.randomUUID(),
@@ -199,16 +230,20 @@ export const useChatsStore = defineStore('chats', () => {
       updatedAt: now,
       items: [],
     };
-    chats.value.push(chat);
+    list.push(chat);
     openTab(chat.id);
-    return chat;
   }
 
   /** Removes the chat from StudioLite's list. The CLI keeps its own copy of the session. */
   function remove(id: string) {
     if (runtime[id]?.running) void api.chatStop(id).catch(() => undefined);
     closeTab(id);
-    chats.value = chats.value.filter((c) => c.id !== id);
+    if (currentPath.value !== null) {
+      byProject.set(
+        currentPath.value,
+        chats.value.filter((c) => c.id !== id),
+      );
+    }
     delete runtime[id];
     save();
   }
@@ -229,7 +264,7 @@ export const useChatsStore = defineStore('chats', () => {
 
   async function send(id: string, text: string, images: PreparedImage[] = []): Promise<void> {
     const chat = chats.value.find((c) => c.id === id);
-    const projectPath = project.path;
+    const projectPath = currentPath.value;
     const prompt = text.trim();
     if (!chat || !projectPath || (!prompt && !images.length)) return;
     const rt = runtimeOf(id);
@@ -255,7 +290,7 @@ export const useChatsStore = defineStore('chats', () => {
     rt.running = true;
     rt.stopping = false;
     rt.streaming = '';
-    save();
+    save(projectPath);
 
     let finished = false;
     const stderr: string[] = [];
@@ -263,7 +298,11 @@ export const useChatsStore = defineStore('chats', () => {
     const apply = (update: ChatUpdate) => {
       switch (update.type) {
         case 'session':
-          chat.sessionId = update.id;
+          // Saved at once: without it an interrupted conversation could not be continued.
+          if (chat.sessionId !== update.id) {
+            chat.sessionId = update.id;
+            save(projectPath);
+          }
           break;
         case 'streamReset':
           rt.streaming = '';
@@ -320,7 +359,7 @@ export const useChatsStore = defineStore('chats', () => {
       rt.running = false;
       rt.stopping = false;
       rt.streaming = '';
-      save();
+      save(projectPath);
     }
 
     // The agent may have changed files in the project.

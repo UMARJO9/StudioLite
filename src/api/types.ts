@@ -100,6 +100,8 @@ export interface TaskResult {
   serial: string | null;
   /** Folder with the collected APK/AAB files (packaging only). */
   outputDir: string | null;
+  /** The collected files are not signed and can't be installed as is (packaging only). */
+  unsigned: boolean;
 }
 
 export type PackageVariant = 'debug' | 'release';

@@ -33,6 +33,10 @@ struct RunningChat<'a> {
 }
 
 impl ChatState {
+    pub fn handles(&self) -> Vec<Arc<TaskHandle>> {
+        self.running.lock().unwrap().values().cloned().collect()
+    }
+
     fn begin(&self, id: &str) -> AppResult<RunningChat<'_>> {
         let mut running = self.running.lock().unwrap();
         if running.contains_key(id) {

@@ -134,7 +134,14 @@ export const useTasksStore = defineStore('tasks', () => {
       if (outcome === 'success') {
         output.note(`${title}: успешно за ${time}`, 'success');
         if (result.outputDir) {
-          toasts.success(`Файлы собраны в ${result.outputDir}`);
+          if (result.unsigned) {
+            const warning =
+              'Файлы не подписаны: установить или опубликовать их нельзя. Настройте signingConfig для release в проекте';
+            output.note(warning, 'warning');
+            toasts.warning(`${warning}. Папка: ${result.outputDir}`);
+          } else {
+            toasts.success(`Файлы собраны в ${result.outputDir}`);
+          }
           // Show the folder so the files don't have to be hunted down.
           api.revealInFileManager(path, result.outputDir).catch((e) => toasts.error(e));
         }

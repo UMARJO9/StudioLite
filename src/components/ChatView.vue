@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { ArrowUp, LoaderCircle, Paperclip, Square, Wrench, X } from 'lucide-vue-next';
 import { useChatsStore, type Chat } from '../stores/chats';
 import { useToastsStore } from '../stores/toasts';
-import { imageFilesFrom, prepareImage, type PreparedImage } from '../utils/images';
+import { imageFilesFrom, prepareImage } from '../utils/images';
 import { renderMarkdown } from '../utils/markdown';
 import ChatOptions from './ChatOptions.vue';
 
@@ -13,18 +13,21 @@ const chats = useChatsStore();
 const toasts = useToastsStore();
 
 const MAX_ATTACHMENTS = 10;
-/** Pictures waiting to be sent with the next message. */
-const attachments = ref<PreparedImage[]>([]);
 const fileInput = ref<HTMLInputElement | null>(null);
 const dragging = ref(false);
 
-const draft = ref('');
 const scroller = ref<HTMLElement | null>(null);
 const input = ref<HTMLTextAreaElement | null>(null);
 /** Follow new messages unless the user has scrolled up to read. */
 let follow = true;
 
 const rt = computed(() => chats.runtimeOf(props.chat.id));
+// The unsent message lives in the store: this component goes away when another tab is shown.
+const draft = computed({
+  get: () => rt.value.draft,
+  set: (value) => (rt.value.draft = value),
+});
+const attachments = computed(() => rt.value.attachments);
 const streamingHtml = computed(() => (rt.value.streaming ? renderMarkdown(rt.value.streaming) : ''));
 const canSend = computed(
   () =>
@@ -34,13 +37,15 @@ const canSend = computed(
 );
 
 async function addFiles(files: File[]) {
+  // Preparing takes a moment; the pictures belong to the chat they were added to.
+  const target = rt.value;
   for (const file of files) {
-    if (attachments.value.length >= MAX_ATTACHMENTS) {
+    if (target.attachments.length >= MAX_ATTACHMENTS) {
       toasts.warning(`Не больше ${MAX_ATTACHMENTS} изображений в одном сообщении`);
       break;
     }
     try {
-      attachments.value.push(await prepareImage(file));
+      target.attachments.push(await prepareImage(file));
     } catch (e) {
       toasts.error(e, file.name || 'Изображение');
     }
@@ -66,7 +71,7 @@ function onFilesPicked(e: Event) {
 }
 
 function removeAttachment(id: string) {
-  attachments.value = attachments.value.filter((a) => a.id !== id);
+  rt.value.attachments = rt.value.attachments.filter((a) => a.id !== id);
 }
 
 function onScroll() {
@@ -86,13 +91,13 @@ watch(
   () => props.chat.id,
   () => {
     follow = true;
-    draft.value = '';
-    attachments.value = [];
     void scrollToBottom(true);
+    void nextTick(resizeInput);
     input.value?.focus();
   },
 );
 onMounted(() => {
+  resizeInput();
   void scrollToBottom(true);
   input.value?.focus();
 });
@@ -109,7 +114,7 @@ function send() {
   const text = draft.value;
   const images = attachments.value;
   draft.value = '';
-  attachments.value = [];
+  rt.value.attachments = [];
   follow = true;
   void chats.send(props.chat.id, text, images);
   void nextTick(resizeInput);

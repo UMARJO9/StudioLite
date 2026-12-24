@@ -19,6 +19,8 @@ export const useTreeStore = defineStore('tree', () => {
   const expanded = ref(new Set<string>());
   const selected = ref<string | null>(null);
   const loading = ref(false);
+  /** Changes on reset, so a refresh of the previous project can't block or end the new one's. */
+  let generation = 0;
 
   /** The tree flattened to what is currently visible, ready for a virtual list. */
   const rows = computed<TreeRow[]>(() => {
@@ -40,6 +42,8 @@ export const useTreeStore = defineStore('tree', () => {
     children.value = new Map();
     expanded.value = new Set();
     selected.value = null;
+    generation++;
+    loading.value = false;
   }
 
   async function load(dir: string): Promise<boolean> {
@@ -76,11 +80,12 @@ export const useTreeStore = defineStore('tree', () => {
   async function refresh(): Promise<void> {
     const root = project.path;
     if (!root || loading.value) return;
+    const started = generation;
     loading.value = true;
     try {
       await Promise.all([root, ...expanded.value].map((dir) => load(dir)));
     } finally {
-      loading.value = false;
+      if (started === generation) loading.value = false;
     }
   }
 

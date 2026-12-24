@@ -9,7 +9,7 @@ use image::RgbaImage;
 
 use super::Model;
 use super::viewer::Tab;
-use crate::backend::android::DeviceState;
+use crate::backend::android::{self, DeviceState};
 use crate::backend::error::AppResult;
 use crate::backend::network::device::Redirected;
 use crate::backend::network::proxy::Event;
@@ -647,20 +647,30 @@ impl Model {
         if self.network.state != State::Off || self.network.restoring {
             return;
         }
-        let is_online = |redirected: &Redirected| {
-            self.devices.list.iter().any(|device| {
-                device.serial.as_ref() == Some(&redirected.serial)
-                    && device.state == DeviceState::Online
-            })
+        // Over Wi-Fi the phone may have come back under another serial.
+        let now = |redirected: &Redirected| {
+            let online = self
+                .devices
+                .list
+                .iter()
+                .filter(|d| d.state == DeviceState::Online);
+            let mut serials = online.filter_map(|device| device.serial.as_ref());
+            serials.find(|serial| android::same_device(serial, &redirected.serial))
         };
         let last = self.setting::<Redirected>(REDIRECTED);
         let mut owed = last.into_iter().chain(self.waiting_devices());
-        let Some(redirected) = owed.find(is_online) else {
+        let found = owed.find_map(|redirected| Some((now(&redirected)?.clone(), redirected)));
+        let Some((current, redirected)) = found else {
             return;
         };
         self.network.restoring = true;
         let serial = redirected.serial.clone();
-        let work = network::restore(self.sdk_project(), redirected);
+        // The settings are touched only if they are still the ones left by StudioLite.
+        let reachable = Redirected {
+            serial: current,
+            ..redirected
+        };
+        let work = network::restore(self.sdk_project(), reachable);
         self.jobs.spawn(work, move |model, result| {
             model.network.restoring = false;
             match result {

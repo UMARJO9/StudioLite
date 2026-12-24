@@ -800,6 +800,8 @@ impl Model {
         if rt.process.is_none() && !rt.prepared {
             rt.prepared = true;
             self.start_session(&project, id);
+            // The message may never be sent.
+            self.close_when_idle(id);
         }
     }
 
@@ -952,6 +954,8 @@ impl Model {
             let rt = model.chats.runtime(&id);
             if rt.is_some_and(|rt| !rt.running && rt.turn == turn) {
                 model.close_session(&id);
+                // A draft left in the field must not start it again; sending will.
+                model.chats.runtime_mut(&id).prepared = true;
             }
         });
     }

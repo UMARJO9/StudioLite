@@ -87,6 +87,8 @@ pub struct Proxy {
     decrypt: AtomicBool,
     /// Hosts whose applications did not accept the certificate; they are left alone.
     refused: Mutex<HashSet<String>>,
+    /// Hosts whose handshake was dropped once without a word: twice is a refusal.
+    dropped: Mutex<HashSet<String>>,
     next_id: AtomicU64,
     /// On an emulator this computer has an address of its own.
     emulator: bool,
@@ -331,6 +333,7 @@ impl Proxy {
             connector: TlsConnector::from(Arc::new(config)),
             decrypt: AtomicBool::new(false),
             refused: Default::default(),
+            dropped: Default::default(),
             next_id: AtomicU64::new(1),
             emulator,
         })
@@ -341,6 +344,7 @@ impl Proxy {
     pub fn set_decrypt(&self, decrypt: bool) {
         self.decrypt.store(decrypt, Ordering::Relaxed);
         self.refused.lock().unwrap().clear();
+        self.dropped.lock().unwrap().clear();
     }
 
     /// Serves until dropped, together with every open connection.
@@ -609,12 +613,16 @@ impl Proxy {
         let client = Replay::new(first, client);
         match TlsAcceptor::from(config).accept(client).await {
             Ok(client) => {
+                self.dropped.lock().unwrap().remove(&target.host);
                 self.serve(client, Some(target), Some(Box::new(server)))
                     .await;
             }
             Err(e) => {
                 let id = self.started(&target, "CONNECT", "", Vec::new());
-                let error = if is_refusal(&e) {
+                // A request cancelled this early looks the same as distrust without an alert.
+                let silent = e.get_ref().is_none_or(|inner| !inner.is::<rustls::Error>());
+                let first = silent && self.dropped.lock().unwrap().insert(target.host.clone());
+                let error = if is_refusal(&e) && !first {
                     self.refused.lock().unwrap().insert(target.host.clone());
                     "Приложение не доверяет сертификату StudioLite. Следующие запросы к этому \
                      серверу пойдут без расшифровки"

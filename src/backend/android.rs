@@ -61,6 +61,24 @@ impl Device {
     }
 }
 
+/// Whether two serials are of one phone: over Wi-Fi the port changes with every connection,
+/// and a name found in the network may get a number, ` (2)`.
+pub fn same_device(a: &str, b: &str) -> bool {
+    fn identity(serial: &str) -> &str {
+        if let Some(name) = serial.strip_suffix(WIRELESS) {
+            let numbered = name
+                .strip_suffix(')')
+                .and_then(|name| name.rsplit_once(" ("));
+            return numbered.map_or(name, |(name, _)| name);
+        }
+        match serial.rsplit_once(':') {
+            Some((host, port)) if port.parse::<u16>().is_ok() => host,
+            _ => serial,
+        }
+    }
+    a == b || (identity(a) == identity(b) && identity(a) != a)
+}
+
 #[derive(Debug, PartialEq)]
 struct AdbDevice {
     serial: String,
@@ -450,6 +468,18 @@ pub async fn start_avd(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_a_phone_under_another_serial() {
+        let name = "adb-R58M-vWgJpq._adb-tls-connect._tcp";
+        let numbered = "adb-R58M-vWgJpq (2)._adb-tls-connect._tcp";
+        assert!(same_device(name, numbered));
+        assert!(same_device("192.168.1.5:39149", "192.168.1.5:41000"));
+        assert!(same_device("R58M", "R58M"));
+        assert!(!same_device("192.168.1.5:39149", "192.168.1.6:39149"));
+        assert!(!same_device("R58M", "R58N"));
+        assert!(!same_device("emulator-5554", "emulator-5556"));
+    }
 
     #[test]
     fn parses_adb_devices_output() {

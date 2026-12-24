@@ -1,10 +1,10 @@
 //! Settings and chats kept between sessions, in JSON files with one value per key.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::value::{RawValue, to_raw_value};
@@ -44,7 +44,21 @@ type Values = BTreeMap<String, Box<RawValue>>;
 struct Content {
     /// None until the file is first needed.
     values: Option<Values>,
-    dirty: bool,
+    /// Keys changed here and not written yet.
+    changed: BTreeSet<String>,
+    /// A write is on its way.
+    scheduled: bool,
+    /// What the file looked like when it was last read or written here. Another window of the
+    /// program may change it.
+    seen: Option<Stamp>,
+}
+
+/// When a file was changed, and its size.
+type Stamp = (SystemTime, u64);
+
+fn stamp(path: &Path) -> Option<Stamp> {
+    let data = std::fs::metadata(path).ok()?;
+    Some((data.modified().ok()?, data.len()))
 }
 
 struct Shared {
@@ -84,7 +98,8 @@ impl JsonFile {
         if let Some(values) = &mut content.values {
             values.insert(key.to_string(), value);
         }
-        if !std::mem::replace(&mut content.dirty, true) {
+        content.changed.insert(key.to_string());
+        if !std::mem::replace(&mut content.scheduled, true) {
             let file = self.clone();
             std::thread::spawn(move || {
                 std::thread::sleep(WRITE_DELAY);
@@ -109,8 +124,16 @@ impl Shared {
 
     fn loaded(&self) -> io::Result<MutexGuard<'_, Content>> {
         let mut content = self.lock();
-        if content.values.is_none() {
-            content.values = Some(self.read()?);
+        if content.values.is_none() || content.seen != stamp(&self.path) {
+            // What another window has saved, except for what was changed here since.
+            let mut values = self.read()?;
+            if let Some(own) = content.values.take() {
+                let changed = content.changed.iter();
+                let kept = changed.filter_map(|key| Some((key.clone(), own.get(key)?.clone())));
+                values.extend(kept);
+            }
+            content.values = Some(values);
+            content.seen = stamp(&self.path);
         }
         Ok(content)
     }
@@ -139,23 +162,29 @@ impl Shared {
 
     fn write(&self) -> io::Result<()> {
         let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
-        let json = {
-            let mut content = self.lock();
-            if !std::mem::take(&mut content.dirty) {
+        let (json, changed) = {
+            self.lock().scheduled = false;
+            // Only the keys changed here replace what is in the file by now.
+            let mut content = self.loaded()?;
+            if content.changed.is_empty() {
                 return Ok(());
             }
-            serde_json::to_vec(&content.values)?
+            let json = serde_json::to_vec(&content.values)?;
+            (json, std::mem::take(&mut content.changed))
         };
         // Written aside and swapped in: a crash half-way must not damage the file.
-        let temporary = self.path.with_extension("json.tmp");
+        let extension = format!("json.{}.tmp", std::process::id());
+        let temporary = self.path.with_extension(extension);
         let result = self
             .path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(&temporary, json))
             .and_then(|()| std::fs::rename(&temporary, &self.path));
-        if result.is_err() {
-            self.lock().dirty = true;
+        let mut content = self.lock();
+        match &result {
+            Ok(()) => content.seen = stamp(&self.path),
+            Err(_) => content.changed.extend(changed),
         }
         result
     }
@@ -224,5 +253,27 @@ mod tests {
             "{}"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn two_windows_do_not_undo_each_other() {
+        let dir = temp_dir("shared");
+        let (a, b) = (
+            JsonFile::new(dir.join("s.json")),
+            JsonFile::new(dir.join("s.json")),
+        );
+        a.set("one", &1).unwrap();
+        a.flush();
+        assert_eq!(b.get::<i32>("one").unwrap(), Some(1));
+        b.set("two", &2).unwrap();
+        b.flush();
+        // The first window has not read the file since, and has a change of its own.
+        a.set("three", &3).unwrap();
+        a.flush();
+        let c = JsonFile::new(dir.join("s.json"));
+        let all = ["one", "two", "three"].map(|key| c.get::<i32>(key).unwrap());
+        assert_eq!(all, [Some(1), Some(2), Some(3)]);
+        assert_eq!(a.get::<i32>("two").unwrap(), Some(2));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

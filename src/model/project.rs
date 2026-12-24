@@ -7,6 +7,8 @@ use crate::backend::fs::{self, ProjectInfo};
 pub struct Project {
     pub info: Option<ProjectInfo>,
     pub opening: bool,
+    /// The path asked for last.
+    asked: Option<String>,
     trusted_paths: Vec<String>,
 }
 
@@ -63,7 +65,12 @@ impl Model {
             return;
         }
         if let Some(path) = self.project.path().map(String::from) {
-            self.project.trusted_paths.push(path);
+            // Another window may have trusted other projects since this one started.
+            let saved: Vec<String> = self.setting("trustedProjects").unwrap_or_default();
+            let known = &mut self.project.trusted_paths;
+            let new: Vec<_> = saved.into_iter().filter(|p| !known.contains(p)).collect();
+            known.extend(new);
+            known.push(path);
             self.save_setting("trustedProjects", &self.project.trusted_paths);
             // sdk.dir of a trusted project may point at a different SDK.
             self.refresh_devices(false);
@@ -90,8 +97,13 @@ impl Model {
 
     fn open_project_at(&mut self, path: String, restoring: bool) {
         self.project.opening = true;
+        self.project.asked = Some(path.clone());
         self.jobs
             .spawn(fs::open_project(path.clone()), move |model, result| {
+                // Another one was asked for meanwhile, and may have opened already.
+                if model.project.asked.as_ref() != Some(&path) {
+                    return;
+                }
                 model.project.opening = false;
                 match result {
                     Ok(info) => model.project_opened(info),

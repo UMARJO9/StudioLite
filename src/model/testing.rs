@@ -721,6 +721,24 @@ esac
     m.wait("stop", |m| m.network.state == State::Off);
     let waiting = m.setting::<serde_json::Value>("networkRedirectedWaiting");
     assert_eq!(waiting.unwrap()[0]["serial"], "AWAY");
+
+    // The phone that was away comes back over Wi-Fi on another port.
+    let script = std::fs::read_to_string(tools.join("adb")).unwrap();
+    let script = script.replace("PHONE device", "10.0.0.7:41000 device");
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::write(&proxy, "127.0.0.1:6\n").unwrap();
+    m.save_setting(
+        "networkRedirectedWaiting",
+        serde_json::json!([{"serial": "10.0.0.7:39000", "port": 6, "previous": null}]),
+    );
+    m.refresh_devices(false);
+    m.wait("restored over wifi", |m| {
+        let waiting = m.setting::<serde_json::Value>("networkRedirectedWaiting");
+        waiting.is_some_and(|list| list.as_array().is_some_and(|list| list.is_empty()))
+    });
+    assert_eq!(setting(), "");
+    let waiting = m.setting::<serde_json::Value>("networkRedirectedWaiting");
+    assert_eq!(waiting.unwrap().as_array().unwrap().len(), 0);
     assert!(
         m.setting::<serde_json::Value>("networkRedirected")
             .is_none()

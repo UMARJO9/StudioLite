@@ -236,6 +236,15 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
             }
         }
     });
+    ui.separator();
+    let wireless = MenuRow {
+        icon: Some(icons::WIFI),
+        ..MenuRow::new("Подключить телефон по Wi‑Fi…")
+    };
+    if wireless.show(ui).clicked() {
+        todo = action(|model| model.open_wireless());
+        ui.close();
+    }
     if let Some(todo) = todo {
         todo(model);
     }
@@ -274,7 +283,9 @@ fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action
             .and_then(|(_, event)| event.as_ref());
         state = progress.map_or("запуск".into(), boot_stage_text);
     }
-    if let Some(serial) = &device.serial {
+    if let Some(name) = device.wireless() {
+        state = format!("{state} · Wi‑Fi · {name}");
+    } else if let Some(serial) = &device.serial {
         state = format!("{state} · {serial}");
     }
     let left = rect.left() + 34.0;

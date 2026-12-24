@@ -6,7 +6,7 @@ use crate::backend::events::Channel;
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
-use crate::backend::android::{BootStage, boot_avd};
+use crate::backend::android::{BootStage, WIRELESS, boot_avd};
 use crate::backend::config::{ARTIFACTS_DIR, BuildConfig};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::{gradlew_path, project_dir};
@@ -470,11 +470,18 @@ pub async fn package_project(
 // ---------------------------------------------------------------------------
 
 fn is_valid_serial(serial: &str) -> bool {
-    !serial.is_empty()
-        && !serial.starts_with('-')
-        && serial
+    // A phone on Wi-Fi may be called `adb-R58M-vWgJpq (2)._adb-tls-connect._tcp`.
+    let found = serial.strip_suffix(WIRELESS);
+    let numbered = found.and_then(|name| name.strip_suffix(')')?.rsplit_once(" ("));
+    let plain = match numbered {
+        Some((name, number)) if number.chars().all(|c| c.is_ascii_digit()) => name,
+        _ => serial,
+    };
+    !plain.is_empty()
+        && !plain.starts_with('-')
+        && plain
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".:_-".contains(c))
+            .all(|c| c.is_ascii_alphanumeric() || ".:_-[]%".contains(c))
 }
 
 fn is_valid_application_id(id: &str) -> bool {
@@ -996,6 +1003,9 @@ echo "BUILD SUCCESSFUL in 1s"
         assert!(is_valid_serial("192.168.1.20:5555"));
         assert!(!is_valid_serial("-s"));
         assert!(!is_valid_serial("a b"));
+        let wireless = "adb-R58M-vWgJpq (2)._adb-tls-connect._tcp";
+        assert!(is_valid_serial(wireless));
+        assert!(!is_valid_serial(&wireless.replace("2", "2;x")));
         assert!(is_valid_application_id("com.example.app_dev"));
         assert!(!is_valid_application_id("com.example; reboot"));
     }

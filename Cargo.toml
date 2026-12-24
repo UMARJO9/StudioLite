@@ -37,6 +37,8 @@ webpki-roots = "1"
 flate2 = "1"
 brotli-decompressor = "6"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case"] }
+qrcodegen = "1.8"
+getrandom = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

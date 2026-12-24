@@ -23,6 +23,7 @@ mod toolbar;
 mod tree;
 mod viewer;
 mod widgets;
+mod wireless;
 
 use eframe::egui::{
     self, Align, Id, Key, Layout, Modifiers, Rect, RichText, Role, Sense, Stroke, StrokeKind, Ui,
@@ -89,6 +90,7 @@ impl App {
         // As in the IDEs of JetBrains.
         if ui.input(|i| self.double_shift.pressed(&i.events, i.time))
             && !self.model.settings_window.open
+            && !self.model.wireless.open
         {
             match self.model.search.open {
                 true => self.model.close_search(),
@@ -144,6 +146,7 @@ impl App {
         }
         self.search.show(ui, &mut self.model);
         settings::show(ui, &mut self.model);
+        wireless::show(ui, &mut self.model);
         toasts::show(ui, &mut self.model);
         // What was just done may have closed the selected tab.
         self.model.update();

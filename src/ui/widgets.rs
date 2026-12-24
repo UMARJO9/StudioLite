@@ -419,6 +419,24 @@ pub fn splitter(ui: &Ui, name: &str, rect: Rect, vertical: bool) -> (Option<f32>
     )
 }
 
+/// One of the titles above pages that take turns. Returns whether it was clicked.
+pub fn page_tab(ui: &mut Ui, title: &str, active: bool) -> bool {
+    let color = if active { TEXT_BRIGHT } else { TEXT_DIM };
+    let galley = line(ui, title, theme::sans(12.5), color, 120.0);
+    let size = vec2(galley.size().x + 20.0, 29.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, title));
+    if response.hovered() && !active {
+        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+    }
+    draw_line(ui.painter(), rect.left() + 10.0, rect.center().y, galley);
+    if active {
+        let mark = rect.with_min_y(rect.bottom() - 2.0);
+        ui.painter().rect_filled(mark, 0.0, ACCENT);
+    }
+    response.clicked()
+}
+
 /// Centred grey text for a place that has nothing to show, with whatever `add` puts below.
 pub fn empty_state(ui: &mut Ui, text: &str, add: impl FnOnce(&mut Ui)) {
     let height = ui.available_height();

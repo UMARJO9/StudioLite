@@ -16,6 +16,7 @@ pub mod tasks;
 pub mod toasts;
 pub mod tree;
 pub mod viewer;
+pub mod wireless;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -103,6 +104,7 @@ pub struct Model {
     pub network: network::Network,
     pub search: search::Search,
     pub settings_window: settings::Settings,
+    pub wireless: wireless::Wireless,
     pub toasts: toasts::Toasts,
     last_focus_refresh: Option<Instant>,
 }
@@ -134,6 +136,7 @@ impl Model {
             network: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
+            wireless: Default::default(),
             toasts: Default::default(),
             last_focus_refresh: None,
         }
@@ -185,6 +188,7 @@ impl Model {
         handles.extend(self.chats.state.handles());
         process::shutdown(&handles);
         self.shutdown_network();
+        self.close_wireless();
         self.save_interrupted_answers();
         self.settings.flush();
         self.chats.storage.flush();

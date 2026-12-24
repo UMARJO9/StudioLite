@@ -709,3 +709,99 @@ esac
             .is_none()
     );
 }
+
+/// Adds phones through a scripted adb: `services` is what is seen in the network.
+#[cfg(unix)]
+#[test]
+fn phones_are_added_over_wifi() {
+    use super::wireless::Way;
+    use std::os::unix::fs::PermissionsExt;
+
+    // These come before the project's own SDK, and a real one must not be touched.
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("ANDROID_HOME") || set("ANDROID_SDK_ROOT") {
+        return;
+    }
+    let mut m = TestModel::new("wireless");
+    let a = m.project("a");
+    let tools = m.dir.join("sdk/platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let script = r#"#!/bin/sh
+cd "$(dirname "$0")/../.."
+case "$1 $2" in
+  "devices -l") echo "List of devices attached"; cat devices 2>/dev/null ;;
+  "mdns check") echo "mdns daemon version [adb discovery 0.0.0]" ;;
+  "mdns services") echo "List of discovered mdns services"; cat services 2>/dev/null ;;
+  "pair "*) echo "$2 $3" >> pairs
+    if [ "$3" = 000000 ]; then echo "Failed: Wrong password or connection was dropped."; exit; fi
+    echo "adb-R58M-abc (2)._adb-tls-connect._tcp device product:x model:Pixel_8" > devices
+    echo "Successfully paired to $2 [guid=adb-R58M-abc]" ;;
+  "connect "*) if [ "$2" = 10.0.0.9:5555 ]; then echo "$2 device model:Old" >> devices
+      echo "connected to $2"; else echo "failed to connect to '$2': Connection refused"; fi ;;
+esac
+exit 0
+"#;
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::set_permissions(tools.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+    let sdk = format!("sdk.dir={}", m.dir.join("sdk").display());
+    std::fs::write(m.dir.join("a/local.properties"), sdk).unwrap();
+    m.switch_to(&a);
+    m.trust_project();
+    m.wait("no phones", |m| !m.devices.loading);
+    let dir = m.dir.clone();
+    let announce = |text: String| {
+        // At once, or half of a line could be read.
+        std::fs::write(dir.join("services.new"), text).unwrap();
+        std::fs::rename(dir.join("services.new"), dir.join("services")).unwrap();
+    };
+
+    // The phone reads the picture and announces itself under the name from there.
+    m.open_wireless();
+    let invitation = m.wireless.invitation.clone().unwrap();
+    announce(format!(
+        "studio-other\t_adb-tls-pairing._tcp\t10.0.0.3:1\n\
+         {}\t_adb-tls-pairing._tcp\t10.0.0.2:4000\n",
+        invitation.service
+    ));
+    m.wait("scanned", |m| !m.wireless.open);
+    m.wait("phone", |m| m.devices.selected().is_some());
+    let device = m.devices.selected().unwrap();
+    assert_eq!(
+        (device.name.as_str(), device.wireless()),
+        ("Pixel 8", Some("R58M"))
+    );
+    let pairs = std::fs::read_to_string(m.dir.join("pairs")).unwrap();
+    assert_eq!(pairs, format!("10.0.0.2:4000 {}\n", invitation.password));
+
+    // A code: the address is found, a wrong code can be corrected.
+    m.open_wireless();
+    m.wireless.way = Way::Code;
+    announce("adb-X1-y\t_adb-tls-pairing._tcp\t10.0.0.4:4001\n".into());
+    m.wait("address", |m| m.wireless.address == "10.0.0.4:4001");
+    announce("adb-X1-y\t_adb-tls-pairing._tcp\t10.0.0.4:4002\n".into());
+    m.wait("new port", |m| m.wireless.address == "10.0.0.4:4002");
+    m.wireless.code = "12".into();
+    m.pair_with_code();
+    assert!(!m.wireless.busy && m.wireless.error.is_some());
+    m.wireless.code = "000 000".into();
+    m.pair_with_code();
+    m.wait("refused", |m| !m.wireless.busy);
+    assert!(m.wireless.open && m.wireless.error.as_ref().unwrap().contains("код"));
+
+    // An address without a port.
+    m.wireless.connect_to = "10.0.0.8".into();
+    m.connect_by_address();
+    m.wait("no answer", |m| !m.wireless.busy);
+    assert!(m.wireless.error.as_ref().unwrap().contains("refused"));
+    m.wireless.connect_to = "10.0.0.9".into();
+    m.connect_by_address();
+    m.wait("connected", |m| !m.wireless.open);
+    m.wait("old phone", |m| {
+        m.devices.selected().is_some_and(|d| d.name == "Old")
+    });
+    assert_eq!(
+        m.devices.selected().unwrap().wireless(),
+        Some("10.0.0.9:5555")
+    );
+    assert_eq!(m.toasts().matches("подключён по Wi‑Fi").count(), 2);
+}

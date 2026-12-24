@@ -931,3 +931,33 @@ fn the_graph_shows_branches_and_changes() {
     window.click(Role::Button, "Закрыть Граф");
     assert!(window.model().viewer.active != Tab::History);
 }
+
+#[test]
+fn a_phone_can_be_added_from_the_list_of_devices() {
+    let mut window = Window::open("ui-wifi", true, true, None);
+    window.wait("devices", |m| !m.devices.loading);
+    let name = if window.model().devices.error.is_some() {
+        "Устройства недоступны"
+    } else {
+        "Нет устройств"
+    };
+    window.click(Role::Button, name);
+    window.click(Role::MenuItem, "Подключить телефон по Wi‑Fi…");
+    assert!(window.has(Role::Image, "QR-код для подключения"));
+    window.click(Role::Tab, "Код сопряжения");
+    let code = |window: &Window, label: &str| window.has(Role::TextInput, label);
+    assert!(code(&window, "Адрес и порт") && code(&window, "Код из 6 цифр"));
+    window.click(Role::Tab, "По адресу");
+    window
+        .harness
+        .get_by_role_and_label(Role::TextInput, "Адрес телефона")
+        .focus();
+    window.step();
+    window.harness.event(Event::Text("нет".into()));
+    window.step();
+    window.click(Role::Button, "Подключить");
+    let error = window.model().wireless.error.clone();
+    assert!(error.unwrap().contains("192.168"));
+    window.click(Role::Button, "Закрыть окно Wi‑Fi");
+    assert!(!window.model().wireless.open);
+}

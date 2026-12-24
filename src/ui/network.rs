@@ -1243,23 +1243,6 @@ fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
     close
 }
 
-fn page_tab(ui: &mut Ui, title: &str, active: bool) -> bool {
-    let color = if active { TEXT_BRIGHT } else { TEXT_DIM };
-    let galley = line(ui, title, theme::sans(12.5), color, 120.0);
-    let size = vec2(galley.size().x + 20.0, 29.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, title));
-    if response.hovered() && !active {
-        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
-    }
-    draw_line(ui.painter(), rect.left() + 10.0, rect.center().y, galley);
-    if active {
-        let mark = rect.with_min_y(rect.bottom() - 2.0);
-        ui.painter().rect_filled(mark, 0.0, ACCENT);
-    }
-    response.clicked()
-}
-
 /// A header that opens and closes what is below. Returns whether it was clicked.
 fn fold(ui: &mut Ui, rect: Rect, title: &str, open: bool) -> bool {
     let id = Id::unique("network-fold");

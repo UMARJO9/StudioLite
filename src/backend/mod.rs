@@ -16,6 +16,7 @@ pub mod process;
 pub mod sdk;
 pub mod search;
 pub mod shell_env;
+pub mod wireless;
 
 #[cfg(test)]
 mod smoke;

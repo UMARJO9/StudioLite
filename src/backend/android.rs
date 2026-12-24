@@ -42,6 +42,24 @@ pub struct Device {
     pub state: DeviceState,
 }
 
+/// The end of the serial of a phone adb has found in the network itself.
+pub(super) const WIRELESS: &str = "._adb-tls-connect._tcp";
+
+impl Device {
+    /// Its short serial or address, if it is connected over Wi-Fi.
+    pub fn wireless(&self) -> Option<&str> {
+        let serial = self.serial.as_deref()?;
+        if let Some(name) = serial.strip_suffix(WIRELESS) {
+            let name = name.strip_prefix("adb-").unwrap_or(name);
+            return Some(name.split_once('-').map_or(name, |(serial, _)| serial));
+        }
+        // `192.168.1.86:39149`
+        let port = serial.rsplit_once(':').map(|(_, port)| port);
+        let is_port = port.is_some_and(|port| port.parse::<u16>().is_ok());
+        is_port.then_some(serial)
+    }
+}
+
 #[derive(Debug, PartialEq)]
 struct AdbDevice {
     serial: String,
@@ -55,14 +73,34 @@ impl AdbDevice {
     }
 }
 
+impl From<AdbDevice> for Device {
+    /// For anything but an emulator.
+    fn from(dev: AdbDevice) -> Self {
+        Self {
+            id: dev.serial.clone(),
+            kind: DeviceKind::Physical,
+            name: dev.model.unwrap_or_else(|| dev.serial.clone()),
+            serial: Some(dev.serial),
+            avd: None,
+            state: dev.state,
+        }
+    }
+}
+
 fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
     output
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('*') && !l.starts_with("List of devices"))
         .filter_map(|line| {
-            let mut parts = line.split_whitespace();
-            let serial = parts.next()?.to_string();
+            // Names of phones on Wi-Fi may have spaces: `adb-R58M-vWgJpq (2)._adb-tls-connect._tcp`.
+            let end = match line.find(WIRELESS) {
+                Some(at) => at + WIRELESS.len(),
+                None => line.find(char::is_whitespace)?,
+            };
+            let (serial, rest) = line.split_at(end);
+            let serial = serial.to_string();
+            let mut parts = rest.split_whitespace();
             let state = match parts.next()? {
                 "device" => DeviceState::Online,
                 "unauthorized" => DeviceState::Unauthorized,
@@ -142,6 +180,15 @@ async fn list_avds(emulator: &Path) -> AppResult<Vec<String>> {
         .collect())
 }
 
+/// Phones and tablets adb is connected to.
+pub(super) async fn connected(sdk: &Sdk) -> AppResult<Vec<Device>> {
+    let devices = adb_devices(sdk).await?.into_iter();
+    Ok(devices
+        .filter(|device| !device.is_emulator())
+        .map(Device::from)
+        .collect())
+}
+
 pub async fn list_devices(project: Option<String>) -> AppResult<Vec<Device>> {
     let sdk = sdk::locate_for(project.as_deref())?;
     let mut devices = Vec::new();
@@ -165,14 +212,7 @@ pub async fn list_devices(project: Option<String>) -> AppResult<Vec<Device>> {
                 state: dev.state,
             });
         } else {
-            devices.push(Device {
-                id: dev.serial.clone(),
-                kind: DeviceKind::Physical,
-                name: dev.model.unwrap_or_else(|| dev.serial.clone()),
-                serial: Some(dev.serial),
-                avd: None,
-                state: dev.state,
-            });
+            devices.push(dev.into());
         }
     }
 
@@ -280,7 +320,7 @@ async fn boot_completed(sdk: &Sdk, serial: &str) -> bool {
     }
 }
 
-async fn pause(cancel: Option<&TaskHandle>, duration: Duration) -> AppResult<()> {
+pub(super) async fn pause(cancel: Option<&TaskHandle>, duration: Duration) -> AppResult<()> {
     match cancel {
         Some(handle) => tokio::select! {
             _ = tokio::time::sleep(duration) => Ok(()),

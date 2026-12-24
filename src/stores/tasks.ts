@@ -58,10 +58,15 @@ export const useTasksStore = defineStore('tasks', () => {
   function blockedReason(kind: TaskKind): string | null {
     if (running.value) return 'Дождитесь завершения текущей задачи';
     if (!project.info) return 'Сначала откройте проект';
+    if (!project.trusted) return 'Сначала подтвердите, что доверяете проекту';
     if (!project.info.hasGradlew) return 'В проекте нет gradlew';
     if (kind === 'run') {
       const device = devices.selected;
-      if (!device) return 'Выберите устройство';
+      if (!device) {
+        return devices.missing
+          ? `«${devices.missing}» не подключено. Подключите его или выберите другое устройство`
+          : 'Выберите устройство';
+      }
       if (device.state === 'unauthorized') return 'Подтвердите отладку по USB на устройстве';
       if (device.state === 'offline') return 'Устройство не в сети';
     }

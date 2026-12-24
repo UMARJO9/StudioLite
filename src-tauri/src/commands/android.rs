@@ -172,7 +172,16 @@ pub async fn list_devices(project: Option<String>) -> AppResult<Vec<Device>> {
     }
 
     if let Some(emulator) = &sdk.emulator {
-        for avd in list_avds(emulator).await? {
+        let avds = match list_avds(emulator).await {
+            Ok(avds) => avds,
+            // A broken emulator package must not hide the devices that are connected.
+            Err(e) if devices.is_empty() => return Err(e),
+            Err(e) => {
+                eprintln!("list_devices: {e}");
+                Vec::new()
+            }
+        };
+        for avd in avds {
             if running_avds.contains(&avd) {
                 continue;
             }

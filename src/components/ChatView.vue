@@ -32,7 +32,7 @@ const streamingHtml = computed(() => (rt.value.streaming ? renderMarkdown(rt.val
 const canSend = computed(
   () =>
     !rt.value.running &&
-    chats.isConfigured &&
+    !chats.blockedReason &&
     (draft.value.trim().length > 0 || attachments.value.length > 0),
 );
 
@@ -188,11 +188,10 @@ function onKeydown(e: KeyboardEvent) {
         v-model="draft"
         rows="1"
         :placeholder="
-          chats.isConfigured
-            ? 'Сообщение… (Enter — отправить, Shift+Enter — новая строка, ⌘V — вставить фото)'
-            : 'Сначала укажите программу чата в панели «Чаты»'
+          chats.blockedReason ??
+          'Сообщение… (Enter — отправить, Shift+Enter — новая строка, ⌘V — вставить фото)'
         "
-        :disabled="!chats.isConfigured"
+        :disabled="!!chats.blockedReason"
         @input="resizeInput"
         @keydown="onKeydown"
         @paste="onPaste"
@@ -212,7 +211,7 @@ function onKeydown(e: KeyboardEvent) {
           class="btn small icon"
           title="Прикрепить изображение (можно также вставить из буфера или перетащить)"
           aria-label="Прикрепить изображение"
-          :disabled="!chats.isConfigured"
+          :disabled="!!chats.blockedReason"
           @click="fileInput?.click()"
         >
           <Paperclip :size="14" />

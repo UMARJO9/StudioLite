@@ -133,6 +133,7 @@ describe('chats', () => {
     const chats = useChatsStore();
     await chats.setCommand('agent');
     await project.open('/A');
+    project.trust();
     await chats.loadFor('/A');
     const sending = chats.send('a', 'question');
     emit(line({ type: 'system', subtype: 'init', session_id: SESSION }));

@@ -47,6 +47,15 @@ describe('renderMarkdown', () => {
     );
   });
 
+  it('does not let a link address add attributes', () => {
+    expect(renderMarkdown('[x](a"onmouseover="alert`1`"style=\'color:red)')).not.toMatch(
+      /<span[^>]*"\s*(onmouseover|style)=/,
+    );
+    expect(renderMarkdown('[x](a"onclick="b)')).toBe(
+      '<p><span class="md-link" title="a&quot;onclick=&quot;b">x</span></p>',
+    );
+  });
+
   it('closes an unterminated code fence', () => {
     expect(renderMarkdown('```\nabc')).toBe('<div class="md-code"><pre><code>abc</code></pre></div>');
   });

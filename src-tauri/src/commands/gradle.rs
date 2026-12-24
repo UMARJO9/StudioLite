@@ -12,6 +12,7 @@ use crate::commands::process::{
     TaskEvent, TaskHandle, TaskOutput, TaskState, command, run_capture, run_streaming,
 };
 use crate::commands::sdk::{self, Sdk};
+use crate::commands::shell_env::{self, ShellEnv};
 use crate::config::{ARTIFACTS_DIR, BuildConfig};
 use crate::error::{AppError, AppResult};
 
@@ -51,8 +52,8 @@ fn is_java_home(dir: &Path) -> bool {
     dir.join("bin").join(java_exe()).is_file()
 }
 
-fn java_on_path() -> bool {
-    let Some(path) = std::env::var_os("PATH") else {
+fn java_on_path(env: &ShellEnv) -> bool {
+    let Some(path) = env.var("PATH") else {
         return false;
     };
     std::env::split_paths(&path).any(|dir| {
@@ -94,19 +95,19 @@ fn android_studio_jbr() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| is_java_home(dir))
 }
 
-/// A desktop app started from Finder/Explorer does not inherit the shell's environment.
 /// If no usable Java is visible, fall back to the JDK Android Studio itself builds with.
-fn fallback_java_home() -> Option<PathBuf> {
-    let configured = std::env::var_os("JAVA_HOME")
+fn fallback_java_home(env: &ShellEnv) -> Option<PathBuf> {
+    let configured = env
+        .var("JAVA_HOME")
         .map(PathBuf::from)
         .is_some_and(|dir| is_java_home(&dir));
-    if configured || java_on_path() {
+    if configured || java_on_path(env) {
         return None;
     }
     android_studio_jbr()
 }
 
-fn gradle_command(
+async fn gradle_command(
     project: &Path,
     sdk: Option<&Sdk>,
     args: &[&str],
@@ -128,7 +129,12 @@ fn gradle_command(
 
     cmd.current_dir(project).args(args).arg("--console=plain");
 
-    if let Some(java_home) = fallback_java_home() {
+    let env = shell_env::get().await;
+    if let Some(shell) = &env.shell {
+        out.info(format!("Переменные окружения взяты из {shell}"));
+    }
+    cmd.envs(env.vars.iter().map(|(key, value)| (key, value)));
+    if let Some(java_home) = fallback_java_home(env) {
         out.info(format!(
             "JAVA_HOME не задан, используется JDK из Android Studio: {}",
             java_home.display()
@@ -136,7 +142,7 @@ fn gradle_command(
         cmd.env("JAVA_HOME", java_home);
     }
     if let Some(sdk) = sdk
-        && std::env::var_os("ANDROID_HOME").is_none_or(|v| v.is_empty()) {
+        && env.var("ANDROID_HOME").is_none_or(|v| v.is_empty()) {
             cmd.env("ANDROID_HOME", &sdk.root);
         }
     out.info(format!("> gradlew {} --console=plain", args.join(" ")));
@@ -161,7 +167,7 @@ async fn build_steps(
     let task = config.task("assemble");
     out.stage(task.clone());
     let sdk = sdk::locate(Some(project)).ok();
-    let cmd = gradle_command(project, sdk.as_ref(), &[&task], out)?;
+    let cmd = gradle_command(project, sdk.as_ref(), &[&task], out).await?;
     Ok(exit_code(run_streaming(cmd, "gradlew", handle, out).await?))
 }
 
@@ -204,7 +210,7 @@ async fn run_gradle_task(
     let result = async {
         out.stage(stage);
         let sdk = sdk::locate(Some(&project)).ok();
-        let cmd = gradle_command(&project, sdk.as_ref(), args, &out)?;
+        let cmd = gradle_command(&project, sdk.as_ref(), args, &out).await?;
         Ok(exit_code(run_streaming(cmd, "gradlew", &guard.handle, &out).await?))
     }
     .await;
@@ -365,7 +371,7 @@ async fn package_steps(
     out.stage(tasks.join(" "));
     let sdk = sdk::locate(Some(project)).ok();
     let args: Vec<&str> = tasks.iter().map(String::as_str).collect();
-    let cmd = gradle_command(project, sdk.as_ref(), &args, out)?;
+    let cmd = gradle_command(project, sdk.as_ref(), &args, out).await?;
     let code = exit_code(run_streaming(cmd, "gradlew", handle, out).await?);
     if code != 0 {
         return Ok(code);
@@ -446,33 +452,72 @@ fn read_application_id(project: &Path, config: &BuildConfig) -> AppResult<String
     Ok(id.to_string())
 }
 
-async fn launch_app(sdk: &Sdk, serial: &str, application_id: &str, out: &TaskOutput) -> AppResult<()> {
-    out.info(format!(
-        "> adb -s {serial} shell monkey -p {application_id} -c android.intent.category.LAUNCHER 1"
-    ));
+const LAUNCHER: &str = "android.intent.category.LAUNCHER";
+
+/// Picks the app's own launcher activity from `cmd package query-activities --brief`.
+/// Debug builds may contain more than one: LeakCanary adds its own icon.
+fn launcher_component(output: &str, application_id: &str) -> Option<String> {
+    let components: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.strip_prefix(application_id)
+                .and_then(|rest| rest.strip_prefix('/'))
+                .is_some_and(|class| {
+                    !class.is_empty()
+                        && class
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._$".contains(c))
+                })
+        })
+        .collect();
+    components
+        .iter()
+        .find(|c| !c.contains("/leakcanary."))
+        .or(components.first())
+        .map(|c| c.to_string())
+}
+
+/// Runs `adb shell` and returns its combined output, and whether adb itself succeeded.
+async fn adb_shell(sdk: &Sdk, serial: &str, args: &[&str]) -> AppResult<(bool, String)> {
     let mut cmd = command(&sdk.adb);
-    cmd.args([
-        "-s",
-        serial,
-        "shell",
-        "monkey",
-        "-p",
-        application_id,
-        "-c",
-        "android.intent.category.LAUNCHER",
-        "1",
-    ]);
+    cmd.args(["-s", serial, "shell"]).args(args);
     let output = run_capture(cmd, "adb", Duration::from_secs(30)).await?;
     let text = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+    Ok((output.status.success(), text))
+}
+
+async fn launch_app(sdk: &Sdk, serial: &str, application_id: &str, out: &TaskOutput) -> AppResult<()> {
+    let query = ["cmd", "package", "query-activities", "--brief", "-c", LAUNCHER, application_id];
+    let (_, found) = adb_shell(sdk, serial, &query).await?;
+
+    let component;
+    let (args, failures): (Vec<&str>, &[&str]) = match launcher_component(&found, application_id) {
+        Some(name) => {
+            // Quoted for the device's shell: names of nested classes contain `$`.
+            component = format!("'{name}'");
+            (
+                vec!["am", "start", "-n", &component, "-a", "android.intent.action.MAIN", "-c", LAUNCHER],
+                &["Error"],
+            )
+        }
+        // Android before 7 has no such query; monkey starts whatever launcher activity it finds.
+        None => (
+            vec!["monkey", "-p", application_id, "-c", LAUNCHER, "1"],
+            &["monkey aborted", "No activities found"],
+        ),
+    };
+    out.info(format!("> adb -s {serial} shell {}", args.join(" ")));
+    let (ok, text) = adb_shell(sdk, serial, &args).await?;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         out.line(crate::commands::process::Stream::Stdout, line.trim_end());
     }
-    // monkey exits with 0 even when it found nothing to start.
-    if !output.status.success() || text.contains("monkey aborted") || text.contains("No activities found") {
+    // Both programs may exit with 0 even when nothing was started.
+    if !ok || failures.iter().any(|f| text.contains(f)) {
         return Err(AppError::Adb(format!(
             "не удалось запустить {application_id}: нет launcher-activity или устройство недоступно"
         )));
@@ -519,7 +564,7 @@ async fn run_steps(
 
     let task = config.task("install");
     out.stage(task.clone());
-    let mut cmd = gradle_command(project, Some(&sdk), &[&task], out)?;
+    let mut cmd = gradle_command(project, Some(&sdk), &[&task], out).await?;
     cmd.env("ANDROID_SERIAL", &serial);
     let code = exit_code(run_streaming(cmd, "gradlew", handle, out).await?);
     if code != 0 {
@@ -811,6 +856,19 @@ echo "BUILD SUCCESSFUL in 1s"
             tokio::time::sleep(Duration::from_millis(300)).await;
             assert!(!crate::commands::process::is_alive(child), "grandchild `sleep` survived Stop");
         }
+    }
+
+    #[test]
+    fn launches_the_apps_own_activity() {
+        let query = "2 activities found:\n  Activity #0:\n    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n    com.example/leakcanary.internal.activity.LeakLauncherActivity\n  Activity #1:\n    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n    com.example/.MainActivity\n";
+        assert_eq!(launcher_component(query, "com.example").as_deref(), Some("com.example/.MainActivity"));
+        assert_eq!(
+            launcher_component("com.example/com.other.Main$Inner\r\n", "com.example").as_deref(),
+            Some("com.example/com.other.Main$Inner")
+        );
+        assert_eq!(launcher_component("No activities found", "com.example"), None);
+        assert_eq!(launcher_component("com.example/.A'; reboot", "com.example"), None);
+        assert_eq!(launcher_component("com.example.other/.Main", "com.example"), None);
     }
 
     #[test]

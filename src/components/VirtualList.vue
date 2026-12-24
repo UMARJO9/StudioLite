@@ -14,7 +14,11 @@ const props = withDefaults(
   { overscan: 8, keyOf: undefined, fit: false },
 );
 
-const emit = defineEmits<{ scroll: [atBottom: boolean] }>();
+const emit = defineEmits<{
+  scroll: [atBottom: boolean];
+  /** The visible height changed, including when a hidden list is shown again. */
+  resize: [];
+}>();
 
 defineSlots<{
   default(props: { item: T; index: number }): unknown;
@@ -42,14 +46,14 @@ function isAtBottom(): boolean {
 }
 
 function onScroll() {
-  if (!el.value) return;
+  if (!el.value?.clientHeight) return; // hidden: there is no real position to read
   scrollTop.value = el.value.scrollTop;
   emit('scroll', isAtBottom());
 }
 
 function scrollToBottom() {
   const node = el.value;
-  if (!node) return;
+  if (!node?.clientHeight) return;
   node.scrollTop = node.scrollHeight;
   scrollTop.value = node.scrollTop;
 }
@@ -63,7 +67,10 @@ onMounted(() => {
   if (!el.value) return;
   viewportHeight.value = el.value.clientHeight;
   observer = new ResizeObserver(() => {
-    if (el.value) viewportHeight.value = el.value.clientHeight;
+    if (!el.value?.clientHeight) return; // hidden: keep the last state until it is shown again
+    viewportHeight.value = el.value.clientHeight;
+    scrollTop.value = el.value.scrollTop;
+    emit('resize');
   });
   observer.observe(el.value);
 });

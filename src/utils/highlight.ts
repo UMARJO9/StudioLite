@@ -77,8 +77,14 @@ export function languageOf(fileName: string): string | null {
   return BY_EXTENSION[fileName.slice(dot + 1).toLowerCase()] ?? null;
 }
 
+/** Safe both as element content and inside a quoted attribute. */
 export function escapeHtml(text: string): string {
-  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 /**

@@ -93,6 +93,12 @@ export const useChatsStore = defineStore('chats', () => {
       : null,
   );
   const isConfigured = computed(() => commandPath.value !== null);
+  /** Why a message can't be sent, or null if it can. */
+  const blockedReason = computed(() => {
+    if (!project.trusted) return 'Сначала подтвердите, что доверяете проекту';
+    if (!isConfigured.value) return 'Сначала укажите программу чата в панели «Чаты»';
+    return null;
+  });
 
   function runtimeOf(id: string): ChatRuntime {
     runtime[id] ??= {
@@ -269,8 +275,8 @@ export const useChatsStore = defineStore('chats', () => {
     if (!chat || !projectPath || (!prompt && !images.length)) return;
     const rt = runtimeOf(id);
     if (rt.running) return;
-    if (!isConfigured.value) {
-      toasts.warning('Сначала укажите программу чата в панели «Чаты»');
+    if (blockedReason.value) {
+      toasts.warning(blockedReason.value);
       return;
     }
 
@@ -393,6 +399,7 @@ export const useChatsStore = defineStore('chats', () => {
     commandPath,
     commandError,
     isConfigured,
+    blockedReason,
     models,
     setModels,
     runtimeOf,

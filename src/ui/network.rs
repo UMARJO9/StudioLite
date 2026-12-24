@@ -11,6 +11,7 @@ use eframe::egui::{
 
 use super::icons;
 use super::lines::{LineView, Selection};
+use super::network_filter::Filter;
 use super::network_rules::{self, RulesWindow};
 use super::network_send::SendWindow;
 use super::theme::{self, *};
@@ -21,6 +22,7 @@ use crate::model::Model;
 use crate::model::network::{Exchange, Note, Part, Speed, State, View};
 use crate::text::events::Names;
 use crate::text::http;
+use crate::text::jwt;
 use crate::text::time;
 use crate::text::websocket::Kind;
 
@@ -115,7 +117,8 @@ pub struct NetworkView {
     page: Page,
     /// The page of a WebSocket, which has more of them.
     socket_page: Page,
-    headers_open: bool,
+    /// Which of the lists above a body are unfolded: headers, fields of a form, the token.
+    lists_open: [bool; 3],
     message_filter: String,
     direction: Direction,
     /// Pings and the like are left out unless asked for.
@@ -136,6 +139,7 @@ pub struct NetworkView {
     explain_https: bool,
     rules: RulesWindow,
     sending: SendWindow,
+    filters: Filter,
 }
 
 /// What was asked for in the menu of a request.
@@ -150,6 +154,9 @@ enum Wish {
     Edit,
     /// Close the details.
     Close,
+    /// Nothing but the requests to its server, or everything but them.
+    OnlyHost,
+    HideHost,
 }
 
 impl Default for NetworkView {
@@ -162,7 +169,7 @@ impl Default for NetworkView {
             hide_opaque: false,
             page: Page::Response,
             socket_page: Page::Messages,
-            headers_open: false,
+            lists_open: [false; 3],
             message_filter: String::new(),
             direction: Direction::Both,
             service: false,
@@ -177,6 +184,7 @@ impl Default for NetworkView {
             explain_https: false,
             rules: RulesWindow::default(),
             sending: SendWindow::default(),
+            filters: Filter::default(),
         }
     }
 }
@@ -310,6 +318,7 @@ impl NetworkView {
             if rules.on(active > 0).hint(ui, &hint).clicked() {
                 self.rules.open = true;
             }
+            self.filters.button(ui, &model.network);
             let hidden = Button::icon(icons::LOCK, "Скрыть нерасшифрованные").small();
             let hint = "Скрыть нерасшифрованные соединения. Обычно это другие приложения и \
                         сервисы Google";
@@ -339,7 +348,9 @@ impl NetworkView {
     }
 
     fn matches(&self, exchange: &Exchange) -> bool {
-        if (self.only_failed && !exchange.is_failed()) || (self.hide_opaque && exchange.is_opaque())
+        if (self.only_failed && !exchange.is_failed())
+            || (self.hide_opaque && exchange.is_opaque())
+            || !self.filters.matches(exchange)
         {
             return false;
         }
@@ -504,6 +515,15 @@ impl NetworkView {
             }
             Wish::Resend => model.resend(id),
             Wish::Edit => self.sending.draft = model.draft_of(id),
+            Wish::OnlyHost | Wish::HideHost => {
+                let Some(host) = model.network.get(id).map(|exchange| exchange.host.clone()) else {
+                    return;
+                };
+                match wish {
+                    Wish::OnlyHost => self.filters.only_host = Some(host),
+                    _ => self.filters.hide_host(&host),
+                }
+            }
         }
     }
 
@@ -593,22 +613,48 @@ impl NetworkView {
         let full = ui.max_rect();
         let mut rest = full;
 
-        let strip = Rect::from_min_size(rest.min, vec2(rest.width(), 28.0));
-        rest.min.y = strip.bottom();
-        let title = format!("Заголовки: {}", message.headers.len());
-        if fold(ui, strip, &title, self.headers_open) {
-            self.headers_open = !self.headers_open;
-        }
-        if self.headers_open {
-            let height = (message.headers.len() as f32 * 21.0 + 10.0).min(rest.height() * 0.5);
-            let rect = Rect::from_min_size(rest.min, vec2(rest.width(), height));
-            rest.min.y = rect.bottom();
-            area(ui, "network-headers", rect, |ui| {
-                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-                    ui.add_space(3.0);
-                    pairs(ui, &message.headers);
+        let mut lists = vec![(
+            format!("Заголовки: {}", message.headers.len()),
+            message.headers.clone(),
+        )];
+        // What is packed into the request, taken apart.
+        let form = http::media_type(&message.headers) == "application/x-www-form-urlencoded";
+        let fields = match std::str::from_utf8(&message.body) {
+            Ok(text) if sent && form => http::query_pairs(text),
+            _ => Vec::new(),
+        };
+        lists.push((format!("Поля формы: {}", fields.len()), fields));
+        let now = time::now_ms() / 1000;
+        let token = message
+            .headers
+            .iter()
+            .find_map(|(_, value)| jwt::claims(value, now));
+        lists.push(("Токен JWT".to_string(), token.unwrap_or_default()));
+        for (index, (title, list)) in lists.iter().enumerate() {
+            if list.is_empty() && index > 0 {
+                continue;
+            }
+            let strip = Rect::from_min_size(rest.min, vec2(rest.width(), 28.0));
+            rest.min.y = strip.bottom();
+            if index > 0 {
+                ui.painter()
+                    .hline(strip.x_range(), strip.top() + 0.5, (1.0, BORDER));
+            }
+            if fold(ui, strip, index, title, self.lists_open[index]) {
+                self.lists_open[index] = !self.lists_open[index];
+            }
+            if self.lists_open[index] {
+                let height = (list.len() as f32 * 21.0 + 10.0).min(rest.height() * 0.4);
+                let rect = Rect::from_min_size(rest.min, vec2(rest.width(), height));
+                rest.min.y = rect.bottom();
+                area(ui, &format!("network-list-{index}"), rect, |ui| {
+                    let scroll = ScrollArea::vertical().id_salt(index);
+                    scroll.auto_shrink(false).show(ui, |ui| {
+                        ui.add_space(3.0);
+                        pairs(ui, list);
+                    });
                 });
-            });
+            }
         }
 
         let strip = Rect::from_min_size(rest.min, vec2(rest.width(), 28.0));
@@ -1104,10 +1150,11 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
     let id = Id::unique(("exchange", exchange.id));
     let response = ui.interact(rect, id, Sense::click());
     let opaque = exchange.is_opaque();
-    let title = if opaque {
-        exchange.host.clone()
-    } else {
-        exchange.path.clone()
+    let title = match (&exchange.operation, opaque) {
+        (_, true) => exchange.host.clone(),
+        // All of GraphQL goes to one address; the operation tells the requests apart.
+        (Some(operation), _) => format!("{operation} · {}", exchange.path),
+        (None, false) => exchange.path.clone(),
     };
     let name = format!("{} {title}", exchange.method);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &name));
@@ -1195,6 +1242,16 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
     response.context_menu(|ui| {
         ui.set_width(210.0);
         copy_menu(ui, exchange);
+        ui.separator();
+        for (action, title) in [
+            (Wish::OnlyHost, "Только этот сервер"),
+            (Wish::HideHost, "Скрыть этот сервер"),
+        ] {
+            if MenuRow::new(title).show(ui).clicked() {
+                wish = Some(action);
+                ui.close();
+            }
+        }
         if !opaque {
             ui.separator();
             let actions = [
@@ -1319,8 +1376,8 @@ fn summary(ui: &mut Ui, exchange: &Exchange, can_send: Option<&str>) -> Option<W
 }
 
 /// A header that opens and closes what is below. Returns whether it was clicked.
-fn fold(ui: &mut Ui, rect: Rect, title: &str, open: bool) -> bool {
-    let id = Id::unique("network-fold");
+fn fold(ui: &mut Ui, rect: Rect, number: usize, title: &str, open: bool) -> bool {
+    let id = Id::unique(("network-fold", number));
     let response = ui.interact(rect, id, Sense::click());
     response.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, title));
     let color = if response.hovered() {

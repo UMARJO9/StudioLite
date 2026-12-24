@@ -20,6 +20,7 @@ use crate::text::events::{self, Names, Protocol};
 use crate::text::highlight::Document;
 use crate::text::http::{self, Body, Headers};
 use crate::text::time;
+use crate::text::traffic;
 use crate::text::websocket;
 
 /// Older exchanges are forgotten first.
@@ -116,6 +117,8 @@ pub struct Exchange {
     pub rule: Option<String>,
     /// Sent from the inspector, not by an application.
     pub resent: bool,
+    /// The name of the GraphQL operation, if this is one.
+    pub operation: Option<String>,
 }
 
 /// A request being changed before it is sent from the inspector.
@@ -367,6 +370,7 @@ impl Network {
                     error: None,
                     rule: None,
                     resent: false,
+                    operation: None,
                 };
                 // Two that start at once may be reported in the other order.
                 let place = self.exchanges.partition_point(|e| e.id < id);
@@ -439,6 +443,11 @@ impl Network {
                 if let Some(exchange) = self.get_mut(base + id) {
                     exchange.responded = Some(at);
                     exchange.status = Some(status);
+                    // The whole request has usually been sent by now.
+                    let request = &exchange.request;
+                    if http::media_type(&request.headers).ends_with("json") {
+                        exchange.operation = traffic::graphql_operation(&request.body);
+                    }
                     if websocket::is_websocket(status, &headers) {
                         let chosen = names.get(&exchange.socket_key()).cloned();
                         exchange.socket = Some(Socket {

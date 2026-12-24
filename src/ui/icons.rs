@@ -29,6 +29,7 @@ pub const GIT_BRANCH: char = '\u{e0e2}';
 pub const HAMMER: char = '\u{e0ec}';
 pub const INFO: char = '\u{e0f9}';
 pub const LIST_CHECKS: char = '\u{e1d0}';
+pub const LIST_FILTER: char = '\u{e460}';
 pub const LOCK: char = '\u{e10b}';
 pub const MESSAGE_SQUARE: char = '\u{e117}';
 pub const MONITOR_SMARTPHONE: char = '\u{e3a2}';

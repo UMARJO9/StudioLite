@@ -1077,3 +1077,113 @@ fn a_request_is_changed_before_it_is_sent_again() {
             .contains("начните запись")
     );
 }
+
+#[test]
+fn requests_are_filtered_by_server_method_and_kind() {
+    use crate::backend::network::proxy::Event as Seen;
+    let mut window = Window::open("ui-filter", true, true, None);
+    window.model().open_network();
+    let at = Instant::now();
+    let requests = [
+        ("GET", "api.shop.com", "/cart", "application/json"),
+        ("POST", "api.shop.com", "/pay", "application/json"),
+        ("GET", "cdn.shop.com", "/logo.png", "image/png"),
+        ("POST", "app-measurement.com", "/a", "text/plain"),
+    ];
+    for (number, (method, host, path, kind)) in requests.into_iter().enumerate() {
+        let id = number as u64 + 1;
+        let started = Seen::Started {
+            id,
+            at,
+            method: method.into(),
+            scheme: "https",
+            host: host.into(),
+            path: path.into(),
+            headers: Vec::new(),
+        };
+        let responded = Seen::Responded {
+            id,
+            at,
+            status: 200,
+            headers: vec![("Content-Type".into(), kind.into())],
+        };
+        for event in [started, responded] {
+            window.model().network.receive(0, event);
+        }
+    }
+    window.step();
+    let shown = |window: &Window| {
+        let names = ["GET /cart", "POST /pay", "GET /logo.png", "POST /a"];
+        names.map(|name| window.has(Role::ListItem, name))
+    };
+    assert_eq!(shown(&window), [true; 4]);
+    window.click(Role::Button, "Фильтры запросов");
+    window.click(Role::MenuItem, "Скрыть служебные запросы");
+    assert_eq!(shown(&window), [true, true, true, false]);
+    window.click(Role::Button, "Картинки");
+    window.click(Role::Button, "POST");
+    assert_eq!(shown(&window), [true, false, false, false]);
+    window.click(Role::Button, "Сбросить");
+    window.click(Role::MenuItem, "api.shop.com");
+    assert_eq!(shown(&window), [false, false, true, true]);
+}
+
+#[test]
+fn a_request_is_taken_apart() {
+    use crate::backend::network::proxy::Event as Seen;
+    let mut window = Window::open("ui-parts", true, true, None);
+    window.model().open_network();
+    let at = Instant::now();
+    // {"alg":"HS256"} . {"sub":"42"}
+    let token = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI0MiJ9.c2ln";
+    let ask = |id: u64, kind: &str, body: &str| {
+        let headers = vec![
+            ("Content-Type".to_string(), kind.to_string()),
+            ("Authorization".to_string(), token.to_string()),
+        ];
+        let started = Seen::Started {
+            id,
+            at,
+            method: "POST".into(),
+            scheme: "https",
+            host: "shop.com".into(),
+            path: "/graphql".into(),
+            headers,
+        };
+        let sent = Seen::Traffic {
+            id,
+            sent: true,
+            size: body.len() as u64,
+            data: body.as_bytes().to_vec(),
+        };
+        let responded = Seen::Responded {
+            id,
+            at,
+            status: 200,
+            headers: Vec::new(),
+        };
+        [started, sent, responded]
+    };
+    let form = ask(
+        1,
+        "application/x-www-form-urlencoded",
+        "name=%D0%A7%D0%B0%D0%B9&qty=2",
+    );
+    let query = ask(
+        2,
+        "application/json",
+        r#"{"query":"query GetCart { cart { id } }"}"#,
+    );
+    for event in form.into_iter().chain(query) {
+        window.model().network.receive(0, event);
+    }
+    window.step();
+    assert!(window.has(Role::ListItem, "POST GetCart · /graphql"));
+    window.click(Role::ListItem, "POST /graphql");
+    window.click(Role::Tab, "Запрос");
+    window.click(Role::DisclosureTriangle, "Поля формы: 2");
+    assert!(window.has(Role::Button, "name: Чай"));
+    window.click(Role::DisclosureTriangle, "Токен JWT");
+    assert!(window.has(Role::Button, "sub: 42"));
+    assert!(window.has(Role::Button, "алгоритм подписи: HS256"));
+}

@@ -3,21 +3,24 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    Align, Id, Label, Layout, Popup, Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2,
-    vec2,
+    Align, Color32, Id, Label, Layout, Popup, Rect, RichText, Role, ScrollArea, Sense, Ui,
+    WidgetInfo, pos2, text::LayoutJob, vec2,
 };
 
 use super::graph::{self, Choice};
 use super::icons;
+use super::lines::{LineView, Lines, Selection, Side};
 use super::theme::{self, *};
-use super::viewer::with_spaces;
+use super::viewer::{layout_line, with_spaces};
 use super::widgets::*;
 use crate::backend::git::GitStatusKind;
 use crate::model::Model;
 use crate::model::git::{Changes, Git};
 use crate::text::git_changes::{ChangedFile, Row};
+use crate::text::git_patch::{Kind, Patch, PatchRow};
 use crate::text::time;
 
+const FONT: f32 = 12.0;
 const BAR: f32 = 38.0;
 const ROW: f32 = 23.0;
 const INDENT: f32 = 14.0;
@@ -29,6 +32,8 @@ pub struct HistoryView {
     /// Closed folders of the commit in `commit`.
     closed: HashSet<String>,
     commit: String,
+    /// Selected text of the shown changes.
+    selection: Selection,
 }
 
 impl Default for HistoryView {
@@ -37,6 +42,7 @@ impl Default for HistoryView {
             share: 0.55,
             closed: HashSet::new(),
             commit: String::new(),
+            selection: Selection::default(),
         }
     }
 }
@@ -115,7 +121,12 @@ impl HistoryView {
             true => rest.with_max_x(rest.left() + width),
             false => rest,
         };
-        let choice = area(ui, "history-list", list, |ui| commits(ui, model));
+        let choice = if chosen && model.git.history.change.is_some() {
+            area(ui, "history-change", list, |ui| self.change(ui, model));
+            None
+        } else {
+            area(ui, "history-list", list, |ui| commits(ui, model))
+        };
         match choice {
             Some(Choice::More) => model.load_more_history(),
             Some(Choice::Commit(hash)) => {
@@ -133,6 +144,118 @@ impl HistoryView {
         let line = Rect::from_x_y_ranges(list.right()..=details.left(), rest.y_range());
         if let (Some(x), _) = splitter(ui, "history-split", line, true) {
             self.share = (x - rest.left()) / rest.width();
+        }
+    }
+
+    /// What has changed in a file, in place of the commits.
+    fn change(&mut self, ui: &mut Ui, model: &mut Model) {
+        let git = &model.git;
+        let (Some(change), Some((hash, _))) = (&git.history.change, &git.history.selected) else {
+            return;
+        };
+        let file = &change.file;
+        let full = ui.max_rect();
+        let bar = Rect::from_min_size(full.min, vec2(full.width(), 32.0));
+        ui.painter()
+            .hline(bar.x_range(), bar.bottom() - 0.5, (1.0, BORDER));
+        let (mut back, mut open) = (false, false);
+        area(ui, "change-bar", bar.shrink2(vec2(8.0, 0.0)), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if file.kind != GitStatusKind::Deleted {
+                    let button = Button::icon(icons::FILE, "Открыть файл целиком").small();
+                    let hint = "Открыть файл целиком, каким он стал сейчас";
+                    open = button.hint(ui, hint).clicked();
+                }
+                if let Some((added, removed)) = file.lines {
+                    for (sign, count, color) in [("−", removed, RED), ("+", added, GREEN)] {
+                        if count > 0 {
+                            let text = format!("{sign}{count}");
+                            ui.label(RichText::new(text).size(11.5).color(color));
+                        }
+                    }
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let button = Button::text("Коммиты").with_icon(icons::CHEVRON_LEFT);
+                    back = button.small().hint(ui, "Вернуться к коммитам").clicked();
+                    let color = git_color(Some(file.kind)).unwrap_or(TEXT);
+                    let path = RichText::new(&file.path).size(12.0).color(color);
+                    ui.add(Label::new(path).truncate())
+                        .on_hover_text(about(file));
+                });
+            });
+        });
+        let mut body = full.with_min_y(bar.bottom());
+        let remark = match &change.patch {
+            Some(Ok(patch)) if patch.only_line_ends => {
+                Some("Текст тот же: изменились только концы строк (Windows или Unix).")
+            }
+            Some(Ok(patch)) if patch.cut => Some("Изменений очень много: показаны не полностью."),
+            _ => None,
+        };
+        if let Some(remark) = remark {
+            let notice = Rect::from_min_size(body.min, vec2(body.width(), 26.0));
+            body.min.y = notice.bottom();
+            ui.painter().rect_filled(notice, 0.0, BG_BANNER);
+            let width = notice.width() - 20.0;
+            let text = line(ui, remark, theme::sans(12.0), YELLOW, width);
+            draw_line(ui.painter(), notice.left() + 10.0, notice.center().y, text);
+        }
+        area(ui, "change-body", body, |ui| match &change.patch {
+            None => empty_state(ui, "Загрузка…", |_| {}),
+            Some(Err(error)) => empty_state(ui, "", |ui| {
+                ui.colored_label(RED, error);
+            }),
+            Some(Ok(patch)) if patch.binary => {
+                empty_state(
+                    ui,
+                    "Это не текстовый файл — показать изменения нельзя.",
+                    |_| {},
+                );
+            }
+            Some(Ok(patch)) if patch.rows.is_empty() => {
+                let text = match &file.renamed_from {
+                    Some(from) => format!("Файл переименован, содержимое то же.\nРаньше: {from}"),
+                    None if file.kind == GitStatusKind::Modified => {
+                        "Содержимое то же: изменились только права файла.".into()
+                    }
+                    None => "Файл пустой.".into(),
+                };
+                empty_state(ui, &text, |_| {});
+            }
+            Some(Ok(patch)) => {
+                let last = |side: fn(&PatchRow) -> Option<usize>| {
+                    let last = patch.rows.iter().rev().find_map(side);
+                    last.map_or(0.0, |last| {
+                        last.to_string().len().max(2) as f32 * 7.0 + 10.0
+                    })
+                };
+                let columns = [last(|row| row.old), last(|row| row.new)];
+                let draw = |ui: &mut Ui, index: usize, rect: Rect, _: bool| {
+                    numbers(ui, &patch.rows[index], columns, rect);
+                };
+                let view = LineView {
+                    id: Id::unique(("change", hash, &file.path)),
+                    name: "Изменения файла",
+                    row_height: 19.0,
+                    font_size: FONT,
+                    numbers: false,
+                    follow: false,
+                    scroll_to_end: false,
+                    scroll_to: None,
+                    side: Some(Side {
+                        width: columns[0] + columns[1] + 18.0,
+                        draw: &draw,
+                    }),
+                };
+                view.show(ui, patch, &mut self.selection);
+            }
+        });
+        let path = file.path.clone();
+        if back {
+            model.show_change(None);
+        }
+        if open {
+            model.open_changed_file(&path);
         }
     }
 
@@ -226,7 +349,9 @@ impl HistoryView {
                 Changes::Ready(files, rows) => {
                     menu_title(ui, &totals(files));
                     ui.add_space(4.0);
-                    open = self.tree(ui, files, rows);
+                    let shown = git.history.change.as_ref();
+                    let shown = shown.map(|change| change.file.path.as_str());
+                    open = self.tree(ui, files, rows, shown);
                 }
             }
             ui.add_space(10.0);
@@ -235,12 +360,21 @@ impl HistoryView {
             model.select_commit(None);
         }
         if let Some(path) = open {
-            model.open_changed_file(&path);
+            let shown = model.git.history.change.as_ref();
+            let again = shown.is_some_and(|change| change.file.path == path);
+            self.selection = Selection::default();
+            model.show_change((!again).then_some(&path));
         }
     }
 
     /// Returns the path of a clicked file.
-    fn tree(&mut self, ui: &mut Ui, files: &[ChangedFile], rows: &[Row]) -> Option<String> {
+    fn tree(
+        &mut self,
+        ui: &mut Ui,
+        files: &[ChangedFile],
+        rows: &[Row],
+        shown: Option<&str>,
+    ) -> Option<String> {
         let mut open = None;
         // Everything deeper than this is inside a closed folder.
         let mut hidden = usize::MAX;
@@ -267,8 +401,10 @@ impl HistoryView {
             };
             let id = Id::unique(("changed", key));
             let response = ui.interact(rect, id, Sense::click());
-            if response.hovered() {
-                ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+            let selected = matches!(row, Row::File { .. }) && shown == Some(key);
+            if selected || response.hovered() {
+                let fill = if selected { BG_ACTIVE } else { BG_HOVER };
+                ui.painter().rect_filled(rect, 0.0, fill);
             }
             match row {
                 Row::Folder {
@@ -297,7 +433,8 @@ impl HistoryView {
                 Row::File { index, .. } => {
                     let file = &files[*index];
                     let name = file.path.rsplit('/').next().unwrap_or(&file.path);
-                    response.widget_info(|| WidgetInfo::labeled(Role::TreeItem, true, name));
+                    response
+                        .widget_info(|| WidgetInfo::selected(Role::TreeItem, true, selected, name));
                     let color = git_color(Some(file.kind)).unwrap_or(TEXT);
                     let icon = pos2(left + 21.0, y);
                     draw_icon(ui.painter(), icon, icons::FILE, 13.0, color);
@@ -324,6 +461,73 @@ impl HistoryView {
         }
         open
     }
+}
+
+impl Lines for Patch {
+    fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn text(&self, line: usize) -> &str {
+        &self.rows[line].text
+    }
+
+    fn layout(&self, line: usize) -> LayoutJob {
+        let Some((document, line)) = self.document(line) else {
+            let text = self.rows[line].text.clone();
+            return LayoutJob::simple_singleline(text, theme::sans(11.5), TEXT_DIM);
+        };
+        let mut job = LayoutJob {
+            break_on_newline: false,
+            ..Default::default()
+        };
+        job.wrap.max_width = f32::INFINITY;
+        layout_line(document, line, FONT, &mut job);
+        job
+    }
+
+    fn longest(&self) -> usize {
+        self.longest
+    }
+
+    fn background(&self, line: usize) -> Option<Color32> {
+        fill(self.rows[line].kind)
+    }
+}
+
+fn fill(kind: Kind) -> Option<Color32> {
+    match kind {
+        Kind::Same => None,
+        Kind::Added => Some(BG_ADDED),
+        Kind::Removed => Some(BG_REMOVED),
+        Kind::Note => Some(BG_PANEL),
+    }
+}
+
+/// Line numbers before and after the commit and the sign of a change.
+fn numbers(ui: &Ui, row: &PatchRow, columns: [f32; 2], rect: Rect) {
+    if let Some(color) = fill(row.kind) {
+        // The text is drawn a little further to the right.
+        let rect = rect.with_max_x(rect.right() + 4.0);
+        ui.painter().rect_filled(rect, 0.0, color);
+    }
+    let y = rect.center().y;
+    let mut right = rect.left();
+    for (number, width) in [row.old, row.new].into_iter().zip(columns) {
+        right += width;
+        if let Some(number) = number {
+            let text = number.to_string();
+            let text = line(ui, &text, theme::mono(11.0), TEXT_DIM, width);
+            draw_line(ui.painter(), right - text.size().x, y, text);
+        }
+    }
+    let (sign, color) = match row.kind {
+        Kind::Added => ("+", GREEN),
+        Kind::Removed => ("−", RED),
+        _ => return,
+    };
+    let sign = line(ui, sign, theme::mono(FONT), color, 12.0);
+    draw_line(ui.painter(), right + 8.0, y, sign);
 }
 
 fn about(file: &ChangedFile) -> String {

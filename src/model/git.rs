@@ -9,6 +9,7 @@ use crate::backend::fs::FileEntry;
 use crate::backend::git::{self, Branch, Commit};
 use crate::text::git_changes::{self, ChangedFile, Row};
 use crate::text::git_graph::{self, Layout};
+use crate::text::git_patch::Patch;
 use crate::text::git_refs::{self, RefBadge};
 use crate::text::git_status::StatusIndex;
 
@@ -43,6 +44,13 @@ pub enum Changes {
     Failed(String),
 }
 
+/// A file of the chosen commit whose changes are shown.
+pub struct OpenChange {
+    pub file: ChangedFile,
+    /// None while it is being read.
+    pub patch: Option<Result<Patch, String>>,
+}
+
 /// The tab with the graph.
 #[derive(Default)]
 pub struct History {
@@ -53,6 +61,7 @@ pub struct History {
     log: Log,
     /// Hash of the chosen commit and what it has changed.
     pub selected: Option<(String, Changes)>,
+    pub change: Option<OpenChange>,
 }
 
 #[derive(Default)]
@@ -258,6 +267,7 @@ impl Model {
     /// Chooses a commit in the tab and finds out what it has changed.
     pub fn select_commit(&mut self, hash: Option<&str>) {
         self.git.history.selected = None;
+        self.git.history.change = None;
         let (Some(hash), Some(path)) = (hash, self.repository()) else {
             return;
         };
@@ -281,6 +291,38 @@ impl Model {
                     }
                     Err(e) => Changes::Failed(e.to_string()),
                 };
+            }
+        });
+    }
+
+    /// Shows what the chosen commit has changed in one of its files, or the commits again.
+    pub fn show_change(&mut self, path: Option<&str>) {
+        self.git.history.change = None;
+        let (Some(path), Some(project)) = (path, self.repository()) else {
+            return;
+        };
+        let Some((hash, Changes::Ready(files, _))) = &self.git.history.selected else {
+            return;
+        };
+        let Some(file) = files.iter().find(|file| file.path == path).cloned() else {
+            return;
+        };
+        let hash = hash.clone();
+        let commit = self.git.selected_commit();
+        let parent = commit.and_then(|(commit, _)| commit.parents.first().cloned());
+        self.git.history.change = Some(OpenChange {
+            file: file.clone(),
+            patch: None,
+        });
+        let path = file.path.clone();
+        let work = git::git_patch(project, hash.clone(), parent, file);
+        self.jobs.spawn(work, move |model, result| {
+            let history = &mut model.git.history;
+            if let (Some((selected, _)), Some(change)) = (&history.selected, &mut history.change)
+                && *selected == hash
+                && change.file.path == path
+            {
+                change.patch = Some(result.map_err(|e| e.to_string()));
             }
         });
     }

@@ -9,6 +9,7 @@ use crate::backend::fs::{path_in_project, project_dir};
 use crate::backend::paths;
 use crate::backend::process::{command, run_capture};
 use crate::text::git_changes::{self, ChangedFile};
+use crate::text::git_patch::Patch;
 
 fn git(project: &Path) -> Command {
     let mut cmd = command(paths::git());
@@ -316,6 +317,37 @@ pub async fn git_changes(
     Ok(git_changes::parse(&statuses, &numbers))
 }
 
+/// What a commit has changed inside one of the files `git_changes` has listed.
+pub async fn git_patch(
+    project: String,
+    hash: String,
+    parent: Option<String>,
+    file: ChangedFile,
+) -> AppResult<Patch> {
+    let project = project_dir(&project)?;
+    // The project may be a folder of the repository, while the paths are from its root.
+    let spec = |path: &String| format!(":(top,literal){path}");
+    let path = spec(&file.path);
+    let former = file.renamed_from.as_ref().map(spec);
+    let mut args = vec![
+        "diff-tree",
+        "-r",
+        "-p",
+        "-M",
+        "--no-commit-id",
+        "--no-color",
+    ];
+    args.extend(["--no-ext-diff", "--no-textconv"]);
+    args.push(parent.as_deref().unwrap_or("--root"));
+    args.extend([hash.as_str(), "--", &path]);
+    args.extend(former.as_deref());
+    let raw = run_git(&project, &args).await?;
+    let read = move || Patch::parse(&file.path, &String::from_utf8_lossy(&raw));
+    tokio::task::spawn_blocking(read)
+        .await
+        .map_err(|e| AppError::Git(e.to_string()))
+}
+
 /// Who wrote each line of a file, as `git blame --porcelain` says it.
 pub async fn git_blame(project: String, file: String) -> AppResult<String> {
     let file = path_in_project(&project, &file)?;
@@ -396,5 +428,65 @@ mod tests {
         assert_eq!(commits[0].refs, "HEAD -> refs/heads/main");
         assert!(commits[1].parents.is_empty());
         assert_eq!(commits[1].subject, "Init");
+    }
+
+    #[tokio::test]
+    async fn patches_of_all_kinds_of_commits() {
+        let dir = std::env::temp_dir().join(format!("studiolite-patch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // The project is a folder of the repository; names have what git treats as patterns.
+        let project = dir.join("app");
+        std::fs::create_dir_all(&project).unwrap();
+        let config = ["-c", "user.name=t", "-c", "user.email=t@t"];
+        let sign = ["-c", "commit.gpgsign=false"];
+        let run = async |args: &[&str]| {
+            let args = [&config[..], &sign, args].concat();
+            run_git(&dir, &args).await.unwrap()
+        };
+        let body = |last: &str| format!("{}{last}\n", "same\n".repeat(20));
+        run(&["init", "-q", "-b", "main"]).await;
+        std::fs::write(project.join("[a] я.kt"), body("old")).unwrap();
+        std::fs::write(dir.join("root.txt"), "1\n").unwrap();
+        run(&["add", "."]).await;
+        run(&["commit", "-qm", "first"]).await;
+        run(&["checkout", "-qb", "side"]).await;
+        run(&["mv", "app/[a] я.kt", "app/b.kt"]).await;
+        std::fs::write(project.join("b.kt"), body("new")).unwrap();
+        std::fs::write(project.join("logo.png"), [0, 1, 2]).unwrap();
+        run(&["add", "."]).await;
+        run(&["commit", "-qm", "rename"]).await;
+        run(&["checkout", "-q", "main"]).await;
+        std::fs::write(dir.join("root.txt"), "2\n").unwrap();
+        run(&["commit", "-qam", "root"]).await;
+        run(&["merge", "-q", "--no-ff", "-m", "merge", "side"]).await;
+
+        let path = project.to_string_lossy().into_owned();
+        let log = git_log(path.clone(), None, 0, 10).await.unwrap();
+        // File, rows without the untouched ones, whether it is binary.
+        let read = async |subject: &str| {
+            let commit = log.iter().find(|c| c.subject == subject).unwrap();
+            let (hash, parent) = (commit.hash.clone(), commit.parents.first().cloned());
+            let files = git_changes(path.clone(), hash.clone(), parent.clone());
+            let mut found = Vec::new();
+            for file in files.await.unwrap() {
+                let patch = git_patch(path.clone(), hash.clone(), parent.clone(), file.clone());
+                let patch = patch.await.unwrap();
+                let rows = patch
+                    .rows
+                    .iter()
+                    .filter(|r| r.old.is_none() || r.new.is_none());
+                let rows = rows.filter(|r| r.old.is_some() || r.new.is_some());
+                found.push((file.path, rows.count(), patch.binary));
+            }
+            found
+        };
+        let file = |path: &str, rows, binary| (path.to_string(), rows, binary);
+        let first = [file("app/[a] я.kt", 21, false), file("root.txt", 1, false)];
+        assert_eq!(read("first").await, first);
+        let side = [file("app/b.kt", 2, false), file("app/logo.png", 0, true)];
+        assert_eq!(read("rename").await, side);
+        assert_eq!(read("merge").await, side);
+        assert_eq!(read("root").await, [file("root.txt", 2, false)]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

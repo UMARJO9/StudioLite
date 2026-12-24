@@ -13,6 +13,7 @@ use crate::model::Model;
 use crate::model::git::Changes;
 use crate::model::testing::TestModel;
 use crate::model::viewer::{Authors, Tab};
+use crate::text::git_patch::Kind;
 
 struct Window {
     harness: Harness<'static, App>,
@@ -882,9 +883,7 @@ fn the_graph_shows_branches_and_changes() {
     window.click(Role::TreeItem, "src/ui");
     assert!(!window.has(Role::TreeItem, "Cart.kt"));
 
-    // A file opens as it is now; one that is not in the working copy does not.
-    window.model().open_changed_file("src/ui/Cart.kt");
-    assert!(window.model().viewer.active == Tab::History);
+    // A click on a file shows what has changed in it.
     let rows = window
         .harness
         .query_all_by_role_and_label(Role::TreeItem, "shop.kt");
@@ -892,9 +891,30 @@ fn the_graph_shows_branches_and_changes() {
     rows.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
     rows.last().unwrap().click();
     window.step();
+    window.wait("patch", |m| {
+        m.git
+            .history
+            .change
+            .as_ref()
+            .is_some_and(|c| c.patch.is_some())
+    });
+    let change = window.model().git.history.change.as_ref().unwrap();
+    let patch = change.patch.as_ref().unwrap().as_ref().unwrap();
+    let kinds: Vec<_> = patch.rows.iter().map(|row| row.kind).collect();
+    assert_eq!(kinds, [Kind::Removed, Kind::Added]);
+    assert_eq!(patch.rows[1].text, "changed");
+    assert!(window.has(Role::Document, "Изменения файла"));
+
+    // The whole file opens as it is now; one that is not in the working copy does not.
+    window.model().open_changed_file("src/ui/Cart.kt");
+    assert!(window.model().viewer.active == Tab::History);
+    window.click(Role::Button, "Открыть файл целиком");
     let file = folder.join("shop.kt").to_string_lossy().into_owned();
     assert!(window.model().viewer.active == Tab::File(file));
     window.model().open_history();
+    window.step();
+    window.click(Role::Button, "Коммиты");
+    assert!(!window.has(Role::Document, "Изменения файла"));
     window.step();
 
     // Only what is in the chosen branch.

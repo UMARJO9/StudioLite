@@ -162,7 +162,7 @@ impl LineView<'_> {
             0.0
         };
         let gutter = side + numbers;
-        let left = if self.numbers { gutter + 10.0 } else { 12.0 };
+        let left = if gutter > 0.0 { gutter + 10.0 } else { 12.0 };
         let height = count as f32 * self.row_height;
         let width = left + lines.longest() as f32 * char_width + 24.0;
 
@@ -211,6 +211,12 @@ impl LineView<'_> {
             let selected = selection.ordered();
             for line in first..end.min(count) {
                 self.draw_row(ui, &geometry, line, selected);
+            }
+            if gutter > 0.0 {
+                // It stays in place while the text scrolls sideways.
+                let clip = ui.clip_rect();
+                let strip = Rect::from_min_size(clip.min, vec2(gutter, clip.height()));
+                ui.painter().rect_filled(strip, 0.0, BG);
             }
             if self.numbers {
                 self.draw_numbers(ui, &geometry, first..end.min(count), gutter);
@@ -266,7 +272,6 @@ impl LineView<'_> {
             .galley(pos2(geometry.text_left, y), galley, TEXT);
     }
 
-    /// The numbers stay in place while the text scrolls sideways.
     fn draw_numbers(
         &self,
         ui: &Ui,
@@ -274,14 +279,12 @@ impl LineView<'_> {
         rows: std::ops::Range<usize>,
         gutter: f32,
     ) {
-        let clip = ui.clip_rect();
-        let strip = Rect::from_min_size(clip.min, vec2(gutter, clip.height()));
-        ui.painter().rect_filled(strip, 0.0, BG);
+        let right = ui.clip_rect().left() + gutter;
         for line in rows {
             let y = geometry.rect.top() + (line as f32 + 0.5) * self.row_height;
             let font = theme::mono(self.font_size);
             let align = eframe::egui::Align2::RIGHT_CENTER;
-            let at = pos2(strip.right() - 6.0, y);
+            let at = pos2(right - 6.0, y);
             ui.painter().text(at, align, line + 1, font, BORDER_STRONG);
         }
     }

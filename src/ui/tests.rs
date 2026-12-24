@@ -769,3 +769,54 @@ fn paths_are_chosen_in_the_settings() {
     window.click(Role::Button, "Сохранить");
     assert_eq!(window.model().setting("paths"), Some(Paths::new()));
 }
+
+#[test]
+fn new_requests_come_at_the_top() {
+    use crate::backend::network::proxy::Event;
+    let mut window = Window::open("ui-newest", true, true, None);
+    window.model().open_network();
+    let add = |window: &mut Window, ids: std::ops::Range<u64>| {
+        for id in ids {
+            let event = Event::Started {
+                id,
+                at: Instant::now(),
+                method: "GET".into(),
+                scheme: "http",
+                host: "shop.test".into(),
+                path: format!("/item{id}"),
+                headers: Vec::new(),
+            };
+            window.model().network.receive(0, event);
+        }
+        window.step();
+    };
+    add(&mut window, 100..200);
+    let top = |window: &Window, id: u64| {
+        let name = format!("GET /item{id}");
+        let node = window
+            .harness
+            .query_by_role_and_label(Role::ListItem, &name);
+        node.map(|node| node.rect().top())
+    };
+    let first = top(&window, 199).unwrap();
+    assert!(top(&window, 198).unwrap() > first);
+    assert!(top(&window, 100).is_none());
+    add(&mut window, 200..202);
+    assert_eq!(top(&window, 201), Some(first));
+
+    // Scrolled down: what is being read does not move.
+    let over = pos2(700.0, first + 60.0);
+    window.harness.hover_at(over);
+    window.harness.event(eframe::egui::Event::MouseWheel {
+        unit: eframe::egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -400.0),
+        phase: eframe::egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+        source: eframe::egui::MouseWheelSource::Wheel,
+    });
+    window.harness.run_steps(60);
+    let place = top(&window, 185).unwrap();
+    assert!(top(&window, 201).is_none());
+    add(&mut window, 202..207);
+    assert!((top(&window, 185).unwrap() - place).abs() < 1.0);
+}

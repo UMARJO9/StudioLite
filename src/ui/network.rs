@@ -48,7 +48,65 @@ enum Direction {
     Received,
 }
 
+/// A list with the newest rows at the top. It follows them while it is scrolled to the top;
+/// further down, the rows being read stay in place as new ones come in above.
+#[derive(Default)]
+struct NewestFirst {
+    /// What is listed: another list starts from the top.
+    of: Option<u64>,
+    /// The first row in view, by its number, and how much of it is hidden above.
+    first: Option<(u64, f32)>,
+    offset: f32,
+}
+
+impl NewestFirst {
+    /// Where to scroll to keep the rows in place, if they have moved.
+    fn moved_to(&self, numbers: &[u64], height: f32) -> Option<f32> {
+        let (number, hidden) = self.first.filter(|_| self.offset > 1.0)?;
+        // The numbers go down.
+        let row = numbers.partition_point(|other| *other > number);
+        let offset = row as f32 * height + hidden;
+        ((offset - self.offset).abs() > 0.5).then_some(offset)
+    }
+
+    /// `numbers` are of the rows from the top, `reveal` is a row to bring into the middle.
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        of: u64,
+        height: f32,
+        numbers: &[u64],
+        reveal: Option<usize>,
+        mut row: impl FnMut(&mut Ui, usize),
+    ) {
+        if self.of != Some(of) {
+            *self = Self {
+                of: Some(of),
+                ..Self::default()
+            };
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut scroll = ScrollArea::vertical().id_salt(of).auto_shrink(false);
+        let above = (ui.available_height() - height) / 2.0;
+        let revealed = reveal.map(|row| (row as f32 * height - above).max(0.0));
+        if let Some(offset) = revealed.or_else(|| self.moved_to(numbers, height)) {
+            scroll = scroll.vertical_scroll_offset(offset);
+        }
+        let output = scroll.show_rows(ui, height, numbers.len(), |ui, range| {
+            for index in range {
+                row(ui, index);
+            }
+        });
+        self.offset = output.state.clamped_offset().y;
+        let first = (self.offset / height).floor();
+        let number = numbers.get(first as usize);
+        self.first = number.map(|number| (*number, self.offset - first * height));
+    }
+}
+
 pub struct NetworkView {
+    requests: NewestFirst,
+    events: NewestFirst,
     filter: String,
     only_failed: bool,
     hide_opaque: bool,
@@ -79,6 +137,8 @@ pub struct NetworkView {
 impl Default for NetworkView {
     fn default() -> Self {
         Self {
+            requests: NewestFirst::default(),
+            events: NewestFirst::default(),
             filter: String::new(),
             only_failed: false,
             hide_opaque: false,
@@ -389,6 +449,7 @@ impl NetworkView {
         let shown: Vec<&Exchange> = network
             .exchanges
             .iter()
+            .rev()
             .filter(|e| self.matches(e))
             .collect();
         if shown.is_empty() {
@@ -402,19 +463,15 @@ impl NetworkView {
             };
             return empty_state(ui, &text, |_| {});
         }
-        ui.spacing_mut().item_spacing.y = 0.0;
         let mut chosen = None;
-        ScrollArea::vertical()
-            .auto_shrink(false)
-            .stick_to_bottom(true)
-            .show_rows(ui, ROW, shown.len(), |ui, range| {
-                for exchange in &shown[range] {
-                    let selected = network.selected == Some(exchange.id);
-                    if row(ui, exchange, selected) {
-                        chosen = Some((!selected).then_some(exchange.id));
-                    }
-                }
-            });
+        let numbers: Vec<u64> = shown.iter().map(|exchange| exchange.id).collect();
+        self.requests.show(ui, 0, ROW, &numbers, None, |ui, index| {
+            let exchange = shown[index];
+            let selected = network.selected == Some(exchange.id);
+            if row(ui, exchange, selected) {
+                chosen = Some((!selected).then_some(exchange.id));
+            }
+        });
         if let Some(chosen) = chosen {
             model.network.select(chosen);
         }
@@ -668,6 +725,7 @@ impl NetworkView {
             let shown: Vec<&Note> = socket
                 .notes
                 .iter()
+                .rev()
                 .filter(|note| self.message_matches(note))
                 .collect();
             if shown.is_empty() {
@@ -678,28 +736,21 @@ impl NetworkView {
                 };
                 return empty_state(ui, text, |_| {});
             }
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut scroll = ScrollArea::vertical()
-                .id_salt(id)
-                .auto_shrink(false)
-                .stick_to_bottom(true);
-            if std::mem::take(&mut self.reveal)
-                && let Some(row) = shown.iter().position(|note| chosen == Some(note.number))
-            {
-                let above = (list.height() - MESSAGE_ROW) / 2.0;
-                let offset = (row as f32 * MESSAGE_ROW - above).max(0.0);
-                // Sticking would win over the offset.
-                scroll = scroll.stick_to_bottom(false).vertical_scroll_offset(offset);
-            }
-            scroll.show_rows(ui, MESSAGE_ROW, shown.len(), |ui, range| {
-                for note in &shown[range] {
-                    let selected = chosen == Some(note.number);
-                    if message_row(ui, id, note, selected) {
-                        self.reveal = chosen.is_none();
-                        self.message = (!selected).then_some((id, note.number));
-                    }
+            let numbers: Vec<u64> = shown.iter().map(|note| note.number).collect();
+            let place = || numbers.iter().position(|number| chosen == Some(*number));
+            let reveal = std::mem::take(&mut self.reveal).then(place).flatten();
+            let mut clicked = None;
+            let list = &mut self.events;
+            list.show(ui, id, MESSAGE_ROW, &numbers, reveal, |ui, index| {
+                let selected = chosen == Some(numbers[index]);
+                if message_row(ui, id, shown[index], selected) {
+                    clicked = Some((numbers[index], selected));
                 }
             });
+            if let Some((number, selected)) = clicked {
+                self.reveal = chosen.is_none();
+                self.message = (!selected).then_some((id, number));
+            }
         });
         let Some((note, part)) = note.zip(chosen_part) else {
             if let Some(path) = renamed {
@@ -1350,5 +1401,23 @@ fn timeline(ui: &mut Ui, exchange: &Exchange) {
         ui.painter().circle_filled(pos2(x + 4.0, y), 3.5, color);
         let galley = line(ui, text, theme::sans(11.0), TEXT_DIM, 100.0);
         x = draw_line(ui.painter(), x + 12.0, y, galley) + 14.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_being_read_stay_in_place() {
+        let mut list = NewestFirst::default();
+        // At the top the list follows new rows.
+        assert_eq!(list.moved_to(&[9, 8, 7], 10.0), None);
+        list.first = Some((7, 4.0));
+        list.offset = 24.0;
+        assert_eq!(list.moved_to(&[9, 8, 7], 10.0), None);
+        assert_eq!(list.moved_to(&[12, 11, 9, 8, 7], 10.0), Some(44.0));
+        // The row itself is gone: its place is still known.
+        assert_eq!(list.moved_to(&[12, 9, 8, 6], 10.0), Some(34.0));
     }
 }

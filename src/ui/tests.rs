@@ -10,6 +10,7 @@ use super::App;
 use super::theme;
 use crate::backend::paths::{Paths, Place, Status};
 use crate::model::Model;
+use crate::model::git::Changes;
 use crate::model::testing::TestModel;
 use crate::model::viewer::{Authors, Tab};
 
@@ -819,4 +820,94 @@ fn new_requests_come_at_the_top() {
     assert!(top(&window, 201).is_none());
     add(&mut window, 202..207);
     assert!((top(&window, 185).unwrap() - place).abs() < 1.0);
+}
+
+#[test]
+fn the_graph_shows_branches_and_changes() {
+    let mut window = Window::open("ui-graph", true, true, None);
+    let folder = window.files.dir.join("shop");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(&folder);
+        command.args(["-c", "user.name=Анна", "-c", "user.email=t@t"]);
+        command.args(["-c", "commit.gpgsign=false"]).args(args);
+        assert!(command.status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "shop.kt"]);
+    git(&["commit", "-qm", "First"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["checkout", "-qb", "feature/cart"]);
+    std::fs::create_dir_all(folder.join("src/ui")).unwrap();
+    std::fs::write(folder.join("src/ui/Cart.kt"), "one\ntwo\n").unwrap();
+    std::fs::write(folder.join("shop.kt"), "changed\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Cart\n\nWhy it is needed"]);
+    git(&["checkout", "-q", "main"]);
+    let path = folder.to_string_lossy().into_owned();
+    window.model().open_project(path);
+    window.wait("git", |m| {
+        m.git.branches.len() == 3 && m.git.log.commits.len() == 2 && m.git.branch.is_some()
+    });
+
+    window.click(Role::Button, "Git");
+    for branch in ["main", "feature/cart", "origin/main"] {
+        let node = window
+            .harness
+            .query_all_by_role_and_label(Role::MenuItem, branch);
+        assert!(node.count() > 0, "{branch}");
+    }
+    window.click(Role::Button, "Посмотреть граф");
+    assert!(window.model().viewer.active == Tab::History);
+    let hash = window.model().git.log.commits[0].hash.clone();
+    let changes = |m: &Model| match &m.git.history.selected {
+        Some((_, Changes::Ready(files, _))) => files.len(),
+        _ => 0,
+    };
+    let choose = |window: &mut Window| {
+        // The sidebar has the same commit.
+        let rows = window
+            .harness
+            .query_all_by_role_and_label(Role::ListItem, "Cart");
+        let mut rows: Vec<_> = rows.collect();
+        rows.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+        rows.last().unwrap().click();
+        window.step();
+    };
+    choose(&mut window);
+    window.wait("changes", |m| changes(m) == 3);
+    assert_eq!(window.model().git.selected_commit().unwrap().0.hash, hash);
+    assert!(window.has(Role::TreeItem, "src/ui"));
+    assert!(window.has(Role::TreeItem, "Cart.kt"));
+    window.click(Role::TreeItem, "src/ui");
+    assert!(!window.has(Role::TreeItem, "Cart.kt"));
+
+    // A file opens as it is now; one that is not in the working copy does not.
+    window.model().open_changed_file("src/ui/Cart.kt");
+    assert!(window.model().viewer.active == Tab::History);
+    let rows = window
+        .harness
+        .query_all_by_role_and_label(Role::TreeItem, "shop.kt");
+    let mut rows: Vec<_> = rows.collect();
+    rows.sort_by(|a, b| a.rect().left().total_cmp(&b.rect().left()));
+    rows.last().unwrap().click();
+    window.step();
+    let file = folder.join("shop.kt").to_string_lossy().into_owned();
+    assert!(window.model().viewer.active == Tab::File(file));
+    window.model().open_history();
+    window.step();
+
+    // Only what is in the chosen branch.
+    window.click(Role::Button, "Все ветки");
+    window.click(Role::MenuItem, "origin/main");
+    window.wait("branch", |m| m.git.history_log().commits.len() == 1);
+    assert!(window.model().git.history.selected.is_none());
+
+    // The branch is gone: all of them again.
+    git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    window.model().refresh_git_log();
+    window.wait("all", |m| m.git.history.branch.is_none());
+    assert_eq!(window.model().git.history_log().commits.len(), 2);
+    window.click(Role::Button, "Закрыть Граф");
+    assert!(window.model().viewer.active != Tab::History);
 }

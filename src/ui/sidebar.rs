@@ -165,8 +165,8 @@ impl Sidebar {
         let count = match section {
             Section::Tree => String::new(),
             Section::Graph => {
-                let more = if model.git.has_more { "+" } else { "" };
-                format!("{}{more}", model.git.commits.len())
+                let more = if model.git.log.has_more { "+" } else { "" };
+                format!("{}{more}", model.git.log.commits.len())
             }
         };
         if !count.is_empty() && count != "0" {

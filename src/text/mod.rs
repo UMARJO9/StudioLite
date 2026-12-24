@@ -8,6 +8,7 @@ pub mod console_level;
 pub mod diff;
 pub mod events;
 pub mod git_blame;
+pub mod git_changes;
 pub mod git_graph;
 pub mod git_refs;
 pub mod git_status;

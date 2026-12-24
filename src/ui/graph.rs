@@ -1,4 +1,4 @@
-//! Sidebar section: the commit graph.
+//! The commit graph: a section of the sidebar and the list in the tab.
 
 use eframe::egui::{
     Color32, Pos2, Rect, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
@@ -9,6 +9,7 @@ use super::icons;
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::model::Model;
+use crate::model::git::Log;
 use crate::text::git_graph::Edge;
 use crate::text::git_refs::{RefBadge, RefKind};
 use crate::text::time;
@@ -23,7 +24,7 @@ const LINE_WIDTH: f32 = 1.6;
 pub fn buttons(ui: &mut Ui, model: &mut Model) {
     let refresh = Button::icon(icons::REFRESH_CW, "Обновить git").small();
     if refresh
-        .busy(model.git.loading)
+        .busy(model.git.log.loading)
         .hint(ui, "Обновить")
         .clicked()
     {
@@ -35,27 +36,48 @@ pub fn buttons(ui: &mut Ui, model: &mut Model) {
 fn empty_text(model: &Model) -> &'static str {
     match &model.project.info {
         None => "",
-        Some(info) if !info.git_available => "git не найден в PATH",
+        Some(info) if !info.git_available => "git не найден",
         Some(info) if !info.is_git_repo => "Папка не является git-репозиторием",
-        Some(_) if model.git.loading => "Загрузка…",
+        Some(_) if model.git.log.loading => "Загрузка…",
         Some(_) => "В репозитории пока нет коммитов",
     }
 }
 
 pub fn show(ui: &mut Ui, model: &mut Model) {
-    let count = model.git.commits.len();
-    if count == 0 {
+    let log = &model.git.log;
+    if log.commits.is_empty() {
         return empty_state(ui, empty_text(model), |_| {});
     }
+    match list(ui, log, None) {
+        Some(Choice::More) => model.load_more_commits(),
+        Some(Choice::Commit(hash)) => {
+            model.open_history();
+            model.show_branch(None);
+            model.select_commit(Some(&hash));
+        }
+        None => {}
+    }
+}
+
+/// What was clicked in the list.
+pub enum Choice {
+    Commit(String),
+    /// The next page.
+    More,
+}
+
+/// The graph with a row for every commit.
+pub fn list(ui: &mut Ui, log: &Log, selected: Option<&str>) -> Option<Choice> {
+    let count = log.commits.len();
     ui.spacing_mut().item_spacing.y = 0.0;
-    let lanes = model.git.graph.lane_count.clamp(1, MAX_LANES);
+    let lanes = log.graph.lane_count.clamp(1, MAX_LANES);
     let graph_width = PADDING * 2.0 + (lanes - 1) as f32 * LANE;
     let now = time::now_ms() / 1000;
-    let mut load_more = false;
+    let mut choice = None;
     ScrollArea::vertical()
         .auto_shrink(false)
         .show_viewport(ui, |ui, viewport| {
-            let footer = if model.git.has_more { 38.0 } else { 0.0 };
+            let footer = if log.has_more { 38.0 } else { 0.0 };
             let width = ui.available_width();
             let (_, full) = ui.allocate_space(vec2(width, count as f32 * ROW + footer));
             let first = (viewport.top() / ROW).floor().max(0.0) as usize;
@@ -63,27 +85,31 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
             for index in first..end {
                 let top = full.top() + index as f32 * ROW;
                 let rect = Rect::from_min_size(pos2(full.left(), top), vec2(width, ROW));
-                row(ui, model, index, rect, graph_width, now);
+                let commit = &log.commits[index].hash;
+                let chosen = selected == Some(commit);
+                if row(ui, log, index, rect, graph_width, now, chosen) {
+                    choice = Some(Choice::Commit(commit.clone()));
+                }
             }
-            if model.git.has_more {
+            if log.has_more {
                 let slot = full.with_min_y(full.bottom() - footer + 8.0);
                 area(ui, "load-more", slot, |ui| {
                     ui.vertical_centered(|ui| {
-                        let loading = model.git.loading;
+                        let loading = log.loading;
                         let text = if loading {
                             "Загрузка…"
                         } else {
                             "Загрузить ещё"
                         };
                         let button = Button::text(text).small().outlined().enabled(!loading);
-                        load_more = button.show(ui).clicked();
+                        if button.show(ui).clicked() {
+                            choice = Some(Choice::More);
+                        }
                     });
                 });
             }
         });
-    if load_more {
-        model.load_more_commits();
-    }
+    choice
 }
 
 fn lane_x(rect: Rect, lane: usize) -> f32 {
@@ -102,13 +128,23 @@ fn edge_shape(rect: Rect, edge: &Edge, y1: f32, y2: f32) -> Shape {
     CubicBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, stroke).into()
 }
 
-fn row(ui: &mut Ui, model: &Model, index: usize, rect: Rect, graph_width: f32, now: i64) {
-    let commit = &model.git.commits[index];
-    let graph = &model.git.graph.rows[index];
-    let response = ui.interact(rect, ui.scope_id().with(&commit.hash), Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &commit.subject));
-    if response.hovered() {
-        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+/// Returns whether it was clicked.
+fn row(
+    ui: &mut Ui,
+    log: &Log,
+    index: usize,
+    rect: Rect,
+    graph_width: f32,
+    now: i64,
+    selected: bool,
+) -> bool {
+    let commit = &log.commits[index];
+    let graph = &log.graph.rows[index];
+    let response = ui.interact(rect, ui.scope_id().with(&commit.hash), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &commit.subject));
+    if selected || response.hovered() {
+        let fill = if selected { BG_ACTIVE } else { BG_HOVER };
+        ui.painter().rect_filled(rect, 0.0, fill);
     }
 
     let center = Pos2::new(lane_x(rect, graph.lane), rect.center().y);
@@ -143,7 +179,7 @@ fn row(ui: &mut Ui, model: &Model, index: usize, rect: Rect, graph_width: f32, n
         draw_line(ui.painter(), right, center.y, author);
     }
     let mut left = rect.left() + graph_width + 6.0;
-    for badge in &model.git.refs[index] {
+    for badge in &log.refs[index] {
         // Always leave some room for the message.
         if right - left < 90.0 {
             break;
@@ -175,12 +211,14 @@ fn row(ui: &mut Ui, model: &Model, index: usize, rect: Rect, graph_width: f32, n
         if !commit.body.is_empty() {
             text.push_str(&format!("\n\n{}", commit.body));
         }
-        response.on_hover_text(text);
+        response.on_hover_text(text).clicked()
+    } else {
+        response.clicked()
     }
 }
 
 /// Returns where the badge ends.
-fn draw_badge(ui: &Ui, badge: &RefBadge, at: Pos2, max_width: f32) -> f32 {
+pub fn draw_badge(ui: &Ui, badge: &RefBadge, at: Pos2, max_width: f32) -> f32 {
     let (icon, [fill, border, text]) = match badge.kind {
         RefKind::Head => (None, BADGE_HEAD),
         RefKind::Branch => (Some(icons::GIT_BRANCH), BADGE_BRANCH),

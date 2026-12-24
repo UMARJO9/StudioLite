@@ -8,6 +8,7 @@ use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::{path_in_project, project_dir};
 use crate::backend::paths;
 use crate::backend::process::{command, run_capture};
+use crate::text::git_changes::{self, ChangedFile};
 
 fn git(project: &Path) -> Command {
     let mut cmd = command(paths::git());
@@ -213,7 +214,13 @@ fn parse_log(raw: &str) -> Vec<Commit> {
         .collect()
 }
 
-pub async fn git_log(project: String, skip: u32, limit: u32) -> AppResult<Vec<Commit>> {
+/// `branch` is a full name such as `refs/heads/main`; None for the history of all of them.
+pub async fn git_log(
+    project: String,
+    branch: Option<String>,
+    skip: u32,
+    limit: u32,
+) -> AppResult<Vec<Commit>> {
     let project = project_dir(&project)?;
     require_repo(&project).await?;
     let limit = limit.clamp(1, GIT_LOG_MAX_LIMIT);
@@ -223,13 +230,14 @@ pub async fn git_log(project: String, skip: u32, limit: u32) -> AppResult<Vec<Co
         "log",
         // Stashes are service commits ("WIP on", "index on"), not history. Must precede --all.
         "--exclude=refs/stash",
-        "--all",
+        branch.as_deref().unwrap_or("--all"),
         "--topo-order",
         "--decorate=full",
         "-z",
         &skip_arg,
         &limit_arg,
         LOG_FORMAT,
+        "--",
     ];
     match try_git(&project, &args).await? {
         Ok(stdout) => Ok(parse_log(&String::from_utf8_lossy(&stdout))),
@@ -237,6 +245,75 @@ pub async fn git_log(project: String, skip: u32, limit: u32) -> AppResult<Vec<Co
         Err(stderr) if stderr.contains("does not have any commits") => Ok(Vec::new()),
         Err(stderr) => Err(AppError::Git(stderr)),
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch {
+    /// `main`, `origin/main`
+    pub name: String,
+    /// `refs/heads/main`, `refs/remotes/origin/main`
+    pub full: String,
+    pub remote: bool,
+    pub current: bool,
+    /// Of the last commit, unix seconds.
+    pub time: i64,
+}
+
+fn parse_branches(raw: &str) -> Vec<Branch> {
+    let branch = |line: &str| {
+        let mut fields = line.split('\x1f');
+        let full = fields.next()?;
+        let current = fields.next()? == "*";
+        let time = fields.next()?.parse().unwrap_or(0);
+        // origin/HEAD only says which branch is the default one.
+        if !fields.next()?.is_empty() {
+            return None;
+        }
+        let local = full.strip_prefix("refs/heads/");
+        Some(Branch {
+            name: local.or(full.strip_prefix("refs/remotes/"))?.into(),
+            full: full.into(),
+            remote: local.is_none(),
+            current,
+            time,
+        })
+    };
+    raw.lines().filter_map(branch).collect()
+}
+
+/// Local branches and those of remote repositories as of the last fetch, the latest first.
+pub async fn git_branches(project: String) -> AppResult<Vec<Branch>> {
+    let project = project_dir(&project)?;
+    let args = [
+        "for-each-ref",
+        "--sort=-committerdate",
+        "--format=%(refname)%1f%(HEAD)%1f%(committerdate:unix)%1f%(symref)",
+        "refs/heads",
+        "refs/remotes",
+    ];
+    let raw = run_git(&project, &args).await?;
+    Ok(parse_branches(&String::from_utf8_lossy(&raw)))
+}
+
+/// What a commit has changed; a merge is compared with its first parent.
+pub async fn git_changes(
+    project: String,
+    hash: String,
+    parent: Option<String>,
+) -> AppResult<Vec<ChangedFile>> {
+    let project = project_dir(&project)?;
+    let list = async |format: &str| {
+        let mut args = vec!["diff-tree", "-r", "-z", "-M", "--no-commit-id", format];
+        match &parent {
+            Some(parent) => args.push(parent),
+            None => args.push("--root"),
+        }
+        args.extend([hash.as_str(), "--"]);
+        let raw = run_git(&project, &args).await?;
+        AppResult::Ok(String::from_utf8_lossy(&raw).into_owned())
+    };
+    let (statuses, numbers) = tokio::try_join!(list("--name-status"), list("--numstat"))?;
+    Ok(git_changes::parse(&statuses, &numbers))
 }
 
 /// Who wrote each line of a file, as `git blame --porcelain` says it.
@@ -299,7 +376,7 @@ mod tests {
         std::fs::write(dir.join("f"), "2").unwrap();
         run(&["stash", "-q"]).await;
 
-        let log = git_log(dir.to_string_lossy().into_owned(), 0, 10)
+        let log = git_log(dir.to_string_lossy().into_owned(), None, 0, 10)
             .await
             .unwrap();
         assert_eq!(

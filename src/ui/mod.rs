@@ -7,6 +7,7 @@ mod chat_list;
 mod console;
 mod diff;
 mod graph;
+mod history;
 mod icons;
 mod lines;
 mod markdown;

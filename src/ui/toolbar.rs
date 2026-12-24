@@ -6,9 +6,9 @@ use eframe::egui::{
 };
 use std::time::Duration;
 
-use super::icons;
 use super::theme::{self, *};
 use super::widgets::*;
+use super::{history, icons};
 use crate::backend::android::{Device, DeviceKind, DeviceState};
 use crate::model::Model;
 use crate::model::devices::{Devices, boot_stage_text};
@@ -62,22 +62,62 @@ fn project(ui: &mut Ui, model: &mut Model) {
         let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
         ui.label(name).on_hover_text(&info.path);
     }
-    if let Some(branch) = &model.git.branch {
-        let galley = line(ui, branch, theme::sans(12.0), TEXT_DIM, 180.0);
-        let size = vec2(galley.size().x + 18.0, 20.0);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, branch));
-        let y = rect.center().y;
-        draw_icon(
-            ui.painter(),
-            pos2(rect.left() + 7.0, y),
-            icons::GIT_BRANCH,
-            13.0,
-            TEXT_DIM,
-        );
-        draw_line(ui.painter(), rect.left() + 18.0, y, galley);
-        response.on_hover_text(format!("Текущая ветка: {branch}"));
+    git(ui, model);
+}
+
+/// The branches and the way to the graph.
+fn git(ui: &mut Ui, model: &mut Model) {
+    let Some(info) = &model.project.info else {
+        return;
+    };
+    let is_repo = info.is_git_repo;
+    let hint = match &model.git.branch {
+        _ if !info.git_available => "git не найден: укажите путь к нему в настройках".into(),
+        _ if !is_repo => "Папка не является git-репозиторием".into(),
+        Some(branch) => format!("Git: ветка {branch}"),
+        None => "Git".into(),
+    };
+    let button = Button::icon(icons::GIT_BRANCH, "Git")
+        .color(GIT)
+        .tail(icons::CHEVRON_DOWN)
+        .outlined()
+        .enabled(is_repo);
+    let response = button.hint(ui, &hint);
+    if response.clicked() {
+        model.load_branches();
     }
+    Popup::menu(&response).show(|ui| {
+        ui.set_width(300.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        menu_title(ui, "Текущая ветка");
+        let name = model.git.branch.as_deref().unwrap_or("нет");
+        let current = model.git.branches.iter().find(|branch| branch.current);
+        let current = current.map(|branch| branch.full.clone());
+        let row = MenuRow {
+            icon: Some(icons::GIT_BRANCH),
+            checked: true,
+            ..MenuRow::new(name)
+        };
+        let mut chosen = row.show(ui).clicked().then_some(current);
+        ui.separator();
+        if let Some(branch) = history::branches(ui, &model.git, None) {
+            chosen = Some(Some(branch));
+        }
+        ui.separator();
+        ui.add_space(4.0);
+        let graph = Button::text("Посмотреть граф").with_icon(icons::GIT_BRANCH);
+        ui.vertical_centered(|ui| {
+            if graph.primary().show(ui).clicked() {
+                chosen = Some(None);
+            }
+        });
+        ui.add_space(4.0);
+        if let Some(branch) = chosen {
+            model.open_history();
+            model.show_branch(branch);
+            ui.close();
+        }
+    });
 }
 
 // --- devices ----------------------------------------------------------------------------------

@@ -34,6 +34,8 @@ pub const ACCENT_HOVER: Color32 = rgb(0x4a84f5);
 pub const GREEN: Color32 = rgb(0x6aab73);
 pub const YELLOW: Color32 = rgb(0xe0c46c);
 pub const RED: Color32 = rgb(0xf75464);
+/// The colour of Git's own sign.
+pub const GIT: Color32 = rgb(0xf05033);
 pub const ORANGE: Color32 = rgb(0xe08855);
 pub const BLUE: Color32 = rgb(0x56a8f5);
 pub const SELECTION: Color32 = rgb(0x214283);

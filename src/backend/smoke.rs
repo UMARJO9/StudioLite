@@ -47,11 +47,11 @@ async fn smoke_project_and_git() {
             status.len(),
             status.first()
         );
-        let log = git::git_log(info.path.clone(), 0, 300).await.unwrap();
+        let log = git::git_log(info.path.clone(), None, 0, 300).await.unwrap();
         println!("log: {} commits, head: {:?}", log.len(), log.first());
         assert!(!log.is_empty());
         assert!(log.iter().all(|c| c.hash.len() == 40));
-        let page2 = git::git_log(info.path.clone(), log.len() as u32, 300)
+        let page2 = git::git_log(info.path.clone(), None, log.len() as u32, 300)
             .await
             .unwrap();
         println!("next page: {} commits", page2.len());

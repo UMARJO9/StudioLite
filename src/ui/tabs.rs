@@ -8,6 +8,7 @@ use eframe::egui::{
 };
 
 use super::chat::ChatView;
+use super::history::HistoryView;
 use super::lines::Selection;
 use super::network::NetworkView;
 use super::theme::{self, *};
@@ -23,6 +24,7 @@ pub struct Center {
     chat: ChatView,
     console: console::ConsoleView,
     network: NetworkView,
+    history: HistoryView,
     /// Selected text by file path.
     files: HashMap<String, Selection>,
     /// The tab shown last; a newly selected one is scrolled into view.
@@ -57,6 +59,15 @@ fn labels(model: &Model) -> Vec<Label> {
                 title: "Сеть".into(),
                 hint: "Инспектор сети".into(),
                 icon: Some(icons::ACTIVITY),
+                color: None,
+                busy: false,
+                preview: false,
+                tab,
+            },
+            Tab::History => Label {
+                title: "Граф".into(),
+                hint: "Граф коммитов".into(),
+                icon: Some(icons::GIT_BRANCH),
                 color: None,
                 busy: false,
                 preview: false,
@@ -111,6 +122,7 @@ fn close(model: &mut Model, tab: &Tab) {
         Tab::None => {}
         Tab::Build => model.viewer.close_build(),
         Tab::Network => model.close_network(),
+        Tab::History => model.close_history(),
         Tab::File(path) => model.viewer.close_file(path),
         Tab::Chat(id) => model.close_chat_tab(id),
     }
@@ -136,6 +148,7 @@ impl Center {
             }),
             Tab::Build => self.console.show(ui, model),
             Tab::Network => self.network.show(ui, model),
+            Tab::History => self.history.show(ui, model),
             Tab::File(path) => {
                 viewer::show(ui, model, self.files.entry(path.clone()).or_default());
             }

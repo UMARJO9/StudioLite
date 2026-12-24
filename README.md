@@ -45,7 +45,6 @@ StudioLite не заменяет редактор кода. Он закрыва�
 Нужен только [Rust](https://www.rust-lang.org/tools/install).
 
 ```sh
-cd native
 cargo run --release
 ```
 
@@ -55,14 +54,13 @@ cargo run --release
 ./package-macos.sh
 ```
 
-На Windows и Linux готовая программа — один файл, `native/target/release/StudioLite`.
+На Windows и Linux готовая программа — один файл, `target/release/StudioLite`.
 
 Настройки и чаты версии 0.1 при первом запуске копируются сами.
 
 ## Проверки
 
 ```sh
-cd native
 cargo test                        # включая клики по интерфейсу
 cargo clippy --all-targets
 ```
@@ -74,7 +72,7 @@ cargo clippy --all-targets
 ## Как устроено
 
 - Программа целиком написана на Rust и рисует окно сама с помощью [egui](https://github.com/emilk/egui), без WebView.
-- `native/src/ui/` — интерфейс, `model/` — состояние программы, `backend/` — git, Gradle, adb, файлы и чат, `text/` — подсветка, Markdown, граф коммитов.
+- `src/ui/` — интерфейс, `model/` — состояние программы, `backend/` — git, Gradle, adb, файлы и чат, `text/` — подсветка, Markdown, граф коммитов.
 - Внешние программы (git, Gradle, adb, emulator) запускаются с фиксированным набором аргументов. Исключение — программа чата: её имя или путь задаёте вы в настройках, аргументы и для неё фиксированы.
 - Сборка и чат выполняют код из проекта, поэтому включаются только после подтверждения, что вы доверяете проекту. До этого не используется и `sdk.dir` из его `local.properties`.
 - На macOS и Linux приложение, запущенное не из терминала, берёт для Gradle переменные окружения из вашего shell (например, `.zshrc`). Они читаются один раз за запуск.

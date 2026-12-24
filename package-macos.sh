@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds StudioLite.app and a .dmg with it into native/target/package. Run on macOS.
+# Builds StudioLite.app and a .dmg with it into target/package. Run on macOS.
 set -eu
 cd "$(dirname "$0")"
 

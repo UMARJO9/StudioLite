@@ -40,7 +40,6 @@ const HISTORY_MIN: f32 = 200.0;
 
 pub struct App {
     pub model: Model,
-    sidebar: sidebar::Sidebar,
     sidebar_width: f32,
     sidebar_collapsed: bool,
     center: tabs::Center,
@@ -56,7 +55,6 @@ pub struct App {
 impl App {
     pub fn new(model: Model) -> Self {
         Self {
-            sidebar: sidebar::Sidebar::new(&model),
             sidebar_width: model.setting("sidebarWidth").unwrap_or(320.0),
             sidebar_collapsed: model.setting("sidebarCollapsed").unwrap_or(false),
             center: Default::default(),
@@ -192,9 +190,7 @@ impl App {
             let max = (rect.width() - CENTER_MIN - reserved).max(SIDEBAR_MIN);
             let width = self.sidebar_width.clamp(SIDEBAR_MIN, max);
             let side = rect.with_max_x(rect.left() + width);
-            area(ui, "sidebar", side, |ui| {
-                self.sidebar.show(ui, &mut self.model)
-            });
+            area(ui, "sidebar", side, |ui| sidebar::show(ui, &mut self.model));
             center.min.x = side.right() + 1.0;
         }
         if self.history_open {

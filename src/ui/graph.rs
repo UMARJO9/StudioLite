@@ -1,4 +1,4 @@
-//! The commit graph: a section of the sidebar and the list in the tab.
+//! The commit graph: the list of commits in its tab.
 
 use eframe::egui::{
     Color32, Pos2, Rect, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo,
@@ -8,7 +8,6 @@ use eframe::egui::{
 use super::icons;
 use super::theme::{self, *};
 use super::widgets::*;
-use crate::model::Model;
 use crate::model::git::Log;
 use crate::text::git_graph::Edge;
 use crate::text::git_refs::{RefBadge, RefKind};
@@ -20,44 +19,6 @@ const PADDING: f32 = 8.0;
 /// Lanes beyond this are cut off so a wide history can't push the text out of view.
 const MAX_LANES: usize = 12;
 const LINE_WIDTH: f32 = 1.6;
-
-pub fn buttons(ui: &mut Ui, model: &mut Model) {
-    let refresh = Button::icon(icons::REFRESH_CW, "Обновить git").small();
-    if refresh
-        .busy(model.git.log.loading)
-        .hint(ui, "Обновить")
-        .clicked()
-    {
-        model.refresh_git_status();
-        model.refresh_git_log();
-    }
-}
-
-fn empty_text(model: &Model) -> &'static str {
-    match &model.project.info {
-        None => "",
-        Some(info) if !info.git_available => "git не найден",
-        Some(info) if !info.is_git_repo => "Папка не является git-репозиторием",
-        Some(_) if model.git.log.loading => "Загрузка…",
-        Some(_) => "В репозитории пока нет коммитов",
-    }
-}
-
-pub fn show(ui: &mut Ui, model: &mut Model) {
-    let log = &model.git.log;
-    if log.commits.is_empty() {
-        return empty_state(ui, empty_text(model), |_| {});
-    }
-    match list(ui, log, None) {
-        Some(Choice::More) => model.load_more_commits(),
-        Some(Choice::Commit(hash)) => {
-            model.open_history();
-            model.show_branch(None);
-            model.select_commit(Some(&hash));
-        }
-        None => {}
-    }
-}
 
 /// What was clicked in the list.
 pub enum Choice {

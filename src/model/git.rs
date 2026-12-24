@@ -161,10 +161,6 @@ impl Model {
         }
     }
 
-    pub fn load_more_commits(&mut self) {
-        self.load_more(None);
-    }
-
     pub fn load_more_history(&mut self) {
         self.load_more(self.git.history.branch.clone());
     }

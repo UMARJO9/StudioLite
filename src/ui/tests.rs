@@ -132,7 +132,7 @@ fn starts_by_asking_for_a_project() {
     let mut window = Window::open("ui-welcome", false, false, None);
     window.step();
     assert!(window.has(Role::Button, "Выбрать папку"));
-    assert!(!window.has(Role::DisclosureTriangle, "Проект"));
+    assert!(!window.has(Role::Heading, "Проект"));
 }
 
 #[test]
@@ -280,36 +280,30 @@ fn a_message_is_copied_from_its_menu() {
 }
 
 #[test]
-fn the_sidebar_is_hidden_resized_and_reordered() {
+fn the_sidebar_is_hidden_and_resized() {
     let mut window = Window::open("ui-sidebar", true, true, None);
     window.step();
-    let header = |window: &Window, name| {
-        window
+    let header = |window: &Window| {
+        let header = window
             .harness
-            .get_by_role_and_label(Role::DisclosureTriangle, name)
-            .rect()
+            .get_by_role_and_label(Role::Heading, "Проект");
+        header.rect()
     };
-    assert_eq!(header(&window, "Проект").width(), 320.0);
+    assert_eq!(header(&window).width(), 320.0);
     window.drag(pos2(320.0, 300.0), pos2(400.0, 300.0));
-    assert_eq!(header(&window, "Проект").width(), 400.0);
+    assert_eq!(header(&window).width(), 400.0);
+    // The graph of commits is in its tab only.
+    assert!(!window.has(Role::DisclosureTriangle, "Git"));
 
-    let start = header(&window, "Проект").center();
-    window.drag(start, pos2(start.x, 795.0));
-    assert!(header(&window, "Проект").top() > header(&window, "Git").top());
-
-    window.click(Role::DisclosureTriangle, "Git");
     window
         .harness
         .key_press_modifiers(Modifiers::COMMAND, Key::B);
     window.step();
-    assert!(!window.has(Role::DisclosureTriangle, "Проект"));
+    assert!(!window.has(Role::Heading, "Проект"));
 
     let model = window.model();
     assert_eq!(model.setting::<f32>("sidebarWidth"), Some(400.0));
     assert_eq!(model.setting::<bool>("sidebarCollapsed"), Some(true));
-    assert_eq!(model.setting::<bool>("graphCollapsed"), Some(true));
-    let order = model.setting::<Vec<String>>("sidebarOrder").unwrap();
-    assert_eq!(order, ["graph", "tree"]);
 }
 
 /// As if the chat's program had asked for a decision.

@@ -1,4 +1,4 @@
-//! Sidebar section: the project's files.
+//! The project's files in the sidebar.
 
 use eframe::egui::{Color32, Popup, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 

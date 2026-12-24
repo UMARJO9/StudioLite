@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Key, Modifiers, OutputCommand, Role, UiBuilder, pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, OutputCommand, Role, UiBuilder, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -577,4 +577,71 @@ fn the_network_inspector_shows_requests() {
     assert!(window.model().network.exchanges.is_empty());
     window.click(Role::Button, "Закрыть Сеть");
     assert!(window.model().viewer.active == Tab::None);
+}
+
+#[test]
+fn shift_twice_searches_the_project() {
+    let mut window = Window::open("ui-search", true, true, None);
+    let text = "package shop\n\nclass Basket {\n    val total = 0\n}\n";
+    let folder = window.files.dir.join("shop/src");
+    std::fs::write(folder.join("Basket.kt"), text).unwrap();
+    for i in 0..30 {
+        let text = "// see the basket\n".repeat(2);
+        std::fs::write(folder.join(format!("Item{i:02}.java")), text).unwrap();
+    }
+    window.step();
+    let shift = |window: &mut Window| {
+        for shift in [true, false, true, false] {
+            let modifiers = Modifiers {
+                shift,
+                ..Default::default()
+            };
+            window.harness.event(Event::ModifiersChanged(modifiers));
+            window.harness.step();
+        }
+        window.step();
+    };
+    shift(&mut window);
+    assert!(window.model().search.open);
+    window.harness.event(Event::Text("basket".into()));
+    window.wait("lines", |m| !m.search.busy && m.search.texts.len() == 61);
+    let search = &window.model().search;
+    assert_eq!(search.names[0].path, "src/Basket.kt");
+    // Ten rows are seen, the rest is a scroll away.
+    let class = "src/Basket.kt:3: class Basket {";
+    assert!(window.has(Role::ListItem, "src/Basket.kt"));
+    assert!(window.has(Role::ListItem, class));
+    let far = "src/Item29.java:2: // see the basket";
+    assert!(!window.has(Role::ListItem, far));
+    window.harness.key_press(Key::ArrowUp);
+    window.step();
+    assert!(window.has(Role::ListItem, far));
+    window.harness.key_press(Key::ArrowDown);
+    window.step();
+    window.harness.key_press(Key::ArrowDown);
+    window.step();
+    window.harness.key_press(Key::Enter);
+    window.step();
+    assert!(!window.model().search.open);
+    let path = folder.join("Basket.kt").to_string_lossy().into_owned();
+    assert!(window.model().viewer.active == Tab::File(path));
+    window.wait("file", |m| {
+        m.viewer.active_file().is_some_and(|tab| !tab.loading)
+    });
+    // The match is selected.
+    window
+        .harness
+        .get_by_role_and_label(Role::Document, "Basket.kt")
+        .focus();
+    window.step();
+    window.harness.event(Event::Copy);
+    window.harness.step();
+    assert_eq!(window.copied().as_deref(), Some("Basket"));
+
+    shift(&mut window);
+    window.click(Role::Tab, "Файлы");
+    assert!(!window.has(Role::ListItem, class));
+    window.harness.key_press(Key::Escape);
+    window.step();
+    assert!(!window.model().search.open);
 }

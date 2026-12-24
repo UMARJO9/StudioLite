@@ -11,6 +11,7 @@ mod icons;
 mod lines;
 mod markdown;
 mod network;
+mod search;
 mod sidebar;
 mod suggest;
 mod tabs;
@@ -45,6 +46,8 @@ pub struct App {
     history_open: bool,
     history_width: f32,
     focused: bool,
+    search: search::SearchView,
+    double_shift: search::DoubleShift,
 }
 
 impl App {
@@ -59,6 +62,8 @@ impl App {
             history_width: model.setting("chatHistoryWidth").unwrap_or(280.0),
             // The start is not a return to the window: everything is being loaded already.
             focused: true,
+            search: Default::default(),
+            double_shift: Default::default(),
             model,
         }
     }
@@ -73,6 +78,14 @@ impl App {
         // Cmd+B on macOS, Ctrl+B elsewhere, as in VS Code.
         if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::B)) {
             self.toggle_sidebar();
+        }
+
+        // As in the IDEs of JetBrains.
+        if ui.input(|i| self.double_shift.pressed(&i.events, i.time)) {
+            match self.model.search.open {
+                true => self.model.close_search(),
+                false => self.model.open_search(),
+            }
         }
 
         let mut rest = ui.max_rect();
@@ -121,6 +134,7 @@ impl App {
         } else {
             area(ui, "welcome", rest, |ui| self.welcome(ui));
         }
+        self.search.show(ui, &mut self.model);
         toasts::show(ui, &mut self.model);
         // What was just done may have closed the selected tab.
         self.model.update();

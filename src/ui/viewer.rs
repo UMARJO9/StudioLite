@@ -78,6 +78,10 @@ pub fn with_spaces(number: usize) -> String {
 }
 
 pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
+    let reveal = model.viewer.take_reveal();
+    if let Some((line, range)) = &reveal {
+        *selection = Selection::within(*line, range.clone());
+    }
     let Some(tab) = model.viewer.active_file() else {
         return;
     };
@@ -163,6 +167,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                 numbers: true,
                 follow: false,
                 scroll_to_end: false,
+                scroll_to: reveal.map(|(line, range)| (line, range.end)),
             };
             view.show(ui, tab.document.as_ref(), selection);
         }

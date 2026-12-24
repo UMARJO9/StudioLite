@@ -190,7 +190,7 @@ impl Sidebar {
         }
 
         let buttons = header
-            .with_min_x(header.right() - 90.0)
+            .with_min_x(header.right() - 118.0)
             .shrink2(vec2(6.0, 0.0));
         let body = rect.with_min_y(header.bottom());
         ui.painter()

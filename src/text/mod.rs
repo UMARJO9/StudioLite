@@ -14,5 +14,6 @@ pub mod gradle_modules;
 pub mod highlight;
 pub mod http;
 pub mod markdown;
+pub mod search;
 pub mod time;
 pub mod websocket;

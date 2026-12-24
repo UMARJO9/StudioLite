@@ -38,6 +38,12 @@ pub struct Selection {
 }
 
 impl Selection {
+    pub fn within(line: usize, range: std::ops::Range<usize>) -> Self {
+        Self {
+            range: Some(((line, range.start), (line, range.end))),
+        }
+    }
+
     fn ordered(&self) -> Option<(Position, Position)> {
         self.range
             .map(|(a, b)| (a.min(b), a.max(b)))
@@ -86,6 +92,8 @@ pub struct LineView<'a> {
     /// Keep the end in view as lines are added, unless the user has scrolled up.
     pub follow: bool,
     pub scroll_to_end: bool,
+    /// A line and a character in it to bring into the middle.
+    pub scroll_to: Option<(usize, usize)>,
 }
 
 /// The word around a character, or the single character if it is not part of one.
@@ -158,6 +166,19 @@ impl LineView<'_> {
             });
         if self.scroll_to_end {
             scroll = scroll.vertical_scroll_offset(height);
+        }
+        if let Some((line, character)) = self.scroll_to {
+            let view = ui.available_size();
+            let y = line as f32 * self.row_height - (view.y - self.row_height) / 2.0;
+            let right = left + (character as f32 + 4.0) * char_width;
+            let x = if right > view.x {
+                right - view.x / 2.0
+            } else {
+                0.0
+            };
+            scroll = scroll
+                .vertical_scroll_offset(y.clamp(0.0, (height - view.y).max(0.0)))
+                .horizontal_scroll_offset(x);
         }
         let output = scroll.show_viewport(ui, |ui, viewport| {
             let size = vec2(width.max(viewport.width()), height.max(viewport.height()));

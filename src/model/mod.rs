@@ -10,6 +10,7 @@ pub mod git;
 pub mod images;
 pub mod network;
 pub mod project;
+pub mod search;
 pub mod tasks;
 pub mod toasts;
 pub mod tree;
@@ -99,6 +100,7 @@ pub struct Model {
     pub viewer: viewer::Viewer,
     pub chats: chats::Chats,
     pub network: network::Network,
+    pub search: search::Search,
     pub toasts: toasts::Toasts,
     last_focus_refresh: Option<Instant>,
 }
@@ -128,6 +130,7 @@ impl Model {
             viewer: Default::default(),
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
+            search: Default::default(),
             toasts: Default::default(),
             last_focus_refresh: None,
         }

@@ -608,6 +608,7 @@ impl NetworkView {
                     numbers: *file != "body.bin",
                     follow: false,
                     scroll_to_end: false,
+                    scroll_to: None,
                 };
                 view.show(ui, document, &mut self.selection);
             }

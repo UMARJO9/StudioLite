@@ -1,5 +1,6 @@
 //! Tabs in the middle of the window: the build output, files and chats.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use super::Model;
@@ -32,6 +33,8 @@ pub struct FileTab {
     pub binary: bool,
     pub truncated: bool,
     pub size: u64,
+    /// Where to go once the file is there: a line and characters in it.
+    reveal: Option<(usize, Range<usize>)>,
 }
 
 #[derive(Default)]
@@ -58,6 +61,22 @@ impl Viewer {
             Tab::File(path) => self.files.iter().find(|tab| tab.path == *path),
             _ => None,
         }
+    }
+
+    /// The place to show in the file on screen, only once.
+    pub fn take_reveal(&mut self) -> Option<(usize, Range<usize>)> {
+        let Tab::File(path) = self.active.clone() else {
+            return None;
+        };
+        let tab = self.file_mut(&path).filter(|tab| !tab.loading)?;
+        let count = tab.document.lines.len();
+        let (line, range) = tab.reveal.take().filter(|(line, _)| *line < count)?;
+        if range.is_empty() {
+            // Only the line is known: all of it is shown.
+            let text = tab.document.pieces(line).into_iter();
+            return Some((line, 0..text.map(|(text, _)| text.chars().count()).sum()));
+        }
+        Some((line, range))
     }
 
     pub fn pin(&mut self, path: &str) {
@@ -127,6 +146,7 @@ impl Model {
         if entry.is_dir {
             return;
         }
+        self.remember_file(&entry.path);
         self.viewer.active = Tab::File(entry.path.clone());
         if let Some(tab) = self.viewer.file_mut(&entry.path) {
             tab.preview &= !pin;
@@ -142,12 +162,25 @@ impl Model {
             binary: false,
             truncated: false,
             size: 0,
+            reveal: None,
         };
         match self.viewer.files.iter_mut().find(|tab| tab.preview && !pin) {
             Some(preview) => *preview = tab,
             None => self.viewer.files.push(tab),
         }
         self.load_file(entry.path.clone());
+    }
+
+    /// Reads the file again first: the place is from what is on the disk now.
+    pub(super) fn reveal_in_file(&mut self, path: &str, line: usize, range: Range<usize>) {
+        let Some(tab) = self.viewer.file_mut(path) else {
+            return;
+        };
+        tab.reveal = Some((line, range));
+        if !tab.loading {
+            tab.loading = true;
+            self.load_file(path.into());
+        }
     }
 
     /// Re-reads the file on screen: it may have been edited in another program.

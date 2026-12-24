@@ -37,6 +37,7 @@ pub const PLAY: char = '\u{e13c}';
 pub const PLUS: char = '\u{e13d}';
 pub const POWER: char = '\u{e140}';
 pub const REFRESH_CW: char = '\u{e145}';
+pub const SEARCH: char = '\u{e151}';
 pub const SETTINGS: char = '\u{e154}';
 pub const SHIELD_ALERT: char = '\u{e1fe}';
 pub const SMARTPHONE: char = '\u{e163}';

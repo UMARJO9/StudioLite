@@ -24,6 +24,10 @@ pub fn buttons(ui: &mut Ui, model: &mut Model) {
     if collapse.hint(ui, "Свернуть все папки").clicked() {
         model.collapse_all_folders();
     }
+    let search = Button::icon(icons::SEARCH, "Поиск по проекту").small();
+    if search.hint(ui, "Поиск по проекту (дважды Shift)").clicked() {
+        model.open_search();
+    }
     if !model.tree.modules.is_empty() {
         let button = Button::icon(icons::PACKAGE, "Модули проекта").small();
         let response = button.hint(ui, "Модули проекта");

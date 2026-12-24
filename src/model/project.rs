@@ -113,6 +113,7 @@ impl Model {
             self.tree.reset();
             self.git.reset();
             self.viewer.reset();
+            self.search.reset();
             self.network.trust = None;
             self.network.retry_https();
             self.load_chats();

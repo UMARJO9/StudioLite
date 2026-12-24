@@ -174,6 +174,148 @@ pub fn kind(script: &str) -> ModuleKind {
     }
 }
 
+/// What is inside the braces `text` starts with, and what follows them.
+fn block(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start().strip_prefix('{')?;
+    let mut depth = 1;
+    let mut quote = None;
+    let mut chars = text.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                chars.next();
+            }
+            (Some(open), _) if c == open || c == '\n' => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '{') => depth += 1,
+            (None, '}') => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((&text[..at], &text[at + 1..]));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Every string in `text`.
+fn literals(mut text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    while let Some(at) = text.find(['"', '\'']) {
+        match literal(&text[at..]) {
+            Some((content, rest)) => {
+                found.push(content);
+                text = rest;
+            }
+            None => break,
+        }
+    }
+    found
+}
+
+/// The flavour a line declares: `create("demo")`, `demo`, `val demo by creating`.
+fn flavor_name(line: &str, has_block: bool) -> Option<&str> {
+    let line = line.trim();
+    let declares = ["create", "register", "maybeCreate", "getByName", "named"];
+    if let Some(name) = literals(line).first() {
+        let declared = declares
+            .iter()
+            .any(|word| uses(line, word).next().is_some());
+        return declared.then_some(*name);
+    }
+    let mut words = line.split_whitespace();
+    let name = match (words.next(), words.next(), words.next()) {
+        (Some("val"), Some(name), Some("by")) => name,
+        (Some(name), None, _) if has_block => name,
+        _ => return None,
+    };
+    let is_name = name.chars().all(|c| c.is_alphanumeric() || c == '_');
+    let other = ["all", "each", "forEach", "configureEach", "whenObjectAdded"];
+    (is_name && !name.is_empty() && !other.contains(&name)).then_some(name)
+}
+
+/// Product flavours of a build script as they are in the names of variants: `demo`, or
+/// `demoFree` when there are several dimensions. Those added by plugins are not seen.
+pub fn flavors(script: &str) -> Vec<String> {
+    let script = without_comments(script);
+    let mut dimensions: Vec<&str> = Vec::new();
+    for rest in uses(&script, "flavorDimensions") {
+        // Up to the end of the line, or of the call if it takes several.
+        let line = rest.lines().next().unwrap_or("");
+        let open = line.matches('(').count() > line.matches(')').count();
+        let end = if open { rest.find(')') } else { None };
+        for name in literals(&rest[..end.unwrap_or(line.len())]) {
+            if !dimensions.contains(&name) {
+                dimensions.push(name);
+            }
+        }
+    }
+    // Names with their dimensions.
+    type Found<'a> = Vec<(&'a str, Option<&'a str>)>;
+    fn add<'a>(found: &mut Found<'a>, name: &'a str, body: &'a str) {
+        let dimension = uses(body, "dimension").find_map(|rest| {
+            let rest = rest.trim_start().trim_start_matches(['=', '(']);
+            Some(literal(rest.trim_start())?.0)
+        });
+        if !found.iter().any(|known| known.0 == name) {
+            found.push((name, dimension));
+        }
+    }
+    let mut found = Found::new();
+    for rest in uses(&script, "productFlavors") {
+        let Some((mut body, _)) = block(rest) else {
+            continue;
+        };
+        loop {
+            let brace = body.find('{');
+            let header = &body[..brace.unwrap_or(body.len())];
+            let mut lines: Vec<&str> = header.lines().collect();
+            let last = if brace.is_some() { lines.pop() } else { None };
+            for line in lines {
+                if let Some(name) = flavor_name(line, false) {
+                    add(&mut found, name, "");
+                }
+            }
+            let Some(brace) = brace else {
+                break;
+            };
+            let Some((inner, after)) = block(&body[brace..]) else {
+                break;
+            };
+            if let Some(name) = last.and_then(|line| flavor_name(line, true)) {
+                add(&mut found, name, inner);
+            }
+            body = after;
+        }
+    }
+    if dimensions.len() < 2 || found.iter().any(|flavor| flavor.1.is_none()) {
+        return found.iter().map(|flavor| flavor.0.to_string()).collect();
+    }
+    let mut combined = vec![String::new()];
+    for dimension in dimensions {
+        let of_it = found.iter().filter(|flavor| flavor.1 == Some(dimension));
+        let group: Vec<&str> = of_it.map(|flavor| flavor.0).collect();
+        if group.is_empty() {
+            continue;
+        }
+        let join = |start: &String, name: &str| match start.is_empty() {
+            true => name.to_string(),
+            false => {
+                let mut chars = name.chars();
+                let first = chars.next().map(|c| c.to_ascii_uppercase());
+                format!("{start}{}{}", first.unwrap_or('_'), chars.as_str())
+            }
+        };
+        let starts = combined.iter();
+        let all = starts.flat_map(|start| group.iter().map(move |name| join(start, name)));
+        combined = all.take(60).collect();
+    }
+    combined
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,5 +395,36 @@ mod tests {
         ] {
             assert_eq!(kind(script), expected, "{script}");
         }
+    }
+
+    #[test]
+    fn finds_flavors() {
+        let kotlin = r#"
+            android {
+                flavorDimensions += listOf("tier", "store")
+                productFlavors {
+                    create("demo") { dimension = "tier" } // пробный
+                    create("full") {
+                        dimension = "tier"
+                        buildConfigField("String", "URL", "\"https://x/{id}\"")
+                    }
+                    register("google") { dimension = "store" }
+                    val huawei by creating { dimension = "store" }
+                    all { resValue("string", "x", "y") }
+                }
+            }"#;
+        assert_eq!(
+            flavors(kotlin),
+            ["demoGoogle", "demoHuawei", "fullGoogle", "fullHuawei"]
+        );
+        let groovy = "android {\n flavorDimensions 'tier'\n productFlavors {\n  demo {\n   \
+                      dimension 'tier'\n  }\n  full { applicationIdSuffix '.full' }\n }\n}";
+        assert_eq!(flavors(groovy), ["demo", "full"]);
+        // The dimension is a constant, so the names are all that is known.
+        let constant = "flavorDimensions += listOf(\"a\", \"b\")\nproductFlavors {\n\
+                        create(\"one\") { dimension = Dim.A }\ncreate(\"two\")\n}";
+        assert_eq!(flavors(constant), ["one", "two"]);
+        assert!(flavors("android { buildTypes { release { } } }").is_empty());
+        assert!(flavors("productFlavors {").is_empty());
     }
 }

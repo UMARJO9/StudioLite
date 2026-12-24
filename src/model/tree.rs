@@ -102,6 +102,7 @@ impl Model {
                     && model.tree.generation == generation
                 {
                     model.tree.modules = modules;
+                    model.modules_found();
                 }
             });
     }

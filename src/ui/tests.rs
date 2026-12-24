@@ -961,3 +961,33 @@ fn a_phone_can_be_added_from_the_list_of_devices() {
     window.click(Role::Button, "Закрыть окно Wi‑Fi");
     assert!(!window.model().wireless.open);
 }
+
+#[test]
+fn the_target_is_chosen_in_the_toolbar() {
+    let mut window = Window::open("ui-target", true, true, None);
+    let root = window.files.dir.join("shop");
+    std::fs::write(root.join("settings.gradle"), "include ':app', ':wear'").unwrap();
+    for module in ["app", "wear"] {
+        std::fs::create_dir_all(root.join(module)).unwrap();
+        let script = "id 'com.android.application'\nproductFlavors { demo {}\n paid {} }";
+        std::fs::write(root.join(module).join("build.gradle"), script).unwrap();
+    }
+    window.model().refresh_tree();
+    window.wait("modules", |m| m.tree.modules.len() == 2);
+    window.click(Role::Button, "app · demo");
+    window.click(Role::MenuItem, "paid");
+    window.click(Role::Button, "app · paid");
+    window.click(Role::MenuItem, ":wear");
+    let config = window.model().build_config();
+    assert_eq!(config.task("install"), ":wear:installPaidDebug");
+    window.click(Role::Button, "wear · paid");
+    window
+        .harness
+        .get_by_role_and_label(Role::TextInput, "Другой вариант")
+        .focus();
+    window.step();
+    window.harness.event(Event::Text("stage".into()));
+    window.step();
+    window.click(Role::Button, "Выбрать этот вариант");
+    assert!(window.has(Role::Button, "wear · stage"));
+}

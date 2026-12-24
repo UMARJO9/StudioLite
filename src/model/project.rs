@@ -112,6 +112,7 @@ impl Model {
         if switched {
             self.tree.reset();
             self.git.reset();
+            self.restore_target();
             self.viewer.reset();
             self.search.reset();
             self.network.trust = None;

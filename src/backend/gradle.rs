@@ -308,7 +308,7 @@ fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
 
 /// `versionName` from the APK metadata, reduced to characters that are safe in a file name.
 fn version_name(project: &Path, config: &BuildConfig) -> Option<String> {
-    let text = std::fs::read_to_string(project.join(config.output_metadata_path())).ok()?;
+    let text = std::fs::read_to_string(config.output_metadata_path(project)).ok()?;
     let json: serde_json::Value = serde_json::from_str(&text).ok()?;
     let version = json.get("elements")?.get(0)?.get("versionName")?.as_str()?;
     let safe: String = version
@@ -343,25 +343,23 @@ fn collect_artifacts(
     config: &BuildConfig,
     out: &TaskOutput,
 ) -> AppResult<Artifacts> {
-    let outputs = project.join(config.outputs_dir());
+    let outputs = config.outputs_dir(project);
     let sources = [
-        (
-            "apk",
-            files_with_extension(&outputs.join("apk").join(&config.variant), "apk"),
-        ),
+        ("apk", files_with_extension(&config.apk_dir(project), "apk")),
         (
             "aab",
-            files_with_extension(&outputs.join("bundle").join(&config.variant), "aab"),
+            files_with_extension(&config.bundle_dir(project), "aab"),
         ),
     ];
+    let variant = config.variant();
     if sources.iter().all(|(_, files)| files.is_empty()) {
         return Err(AppError::Gradle(format!(
-            "сборка прошла, но в {} нет ни APK, ни AAB",
+            "сборка прошла, но в {} нет ни APK, ни AAB для варианта «{variant}»",
             outputs.display()
         )));
     }
 
-    let dest = project.join(ARTIFACTS_DIR).join(&config.variant);
+    let dest = project.join(ARTIFACTS_DIR).join(&variant);
     std::fs::create_dir_all(&dest)?;
     // Keeps the packages out of git without touching the project's own .gitignore.
     let ignore = dest.join(".gitignore");
@@ -379,8 +377,8 @@ fn collect_artifacts(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "app".into());
     let mut base_name = match version_name(project, config) {
-        Some(version) => format!("{project_name}-{version}-{}", config.variant),
-        None => format!("{project_name}-{}", config.variant),
+        Some(version) => format!("{project_name}-{version}-{variant}"),
+        None => format!("{project_name}-{variant}"),
     };
     // The AAB's own name never tells, but it shares the variant's signing config with the APK.
     let unsigned = sources[0].1.iter().any(|apk| is_unsigned_apk(apk));
@@ -417,14 +415,16 @@ fn collect_artifacts(
 async fn package_steps(
     project: &Path,
     variant: PackageVariant,
+    config: BuildConfig,
     handle: &TaskHandle,
     out: &TaskOutput,
     artifacts: &mut Option<Artifacts>,
 ) -> AppResult<i32> {
     let config = BuildConfig {
-        variant: variant.name().into(),
-        ..BuildConfig::default()
+        build_type: variant.name().into(),
+        ..config
     };
+    config.validate()?;
     let mut tasks = vec![config.task("assemble")];
     if variant == PackageVariant::Release {
         tasks.push(config.task("bundle"));
@@ -449,15 +449,18 @@ async fn package_steps(
 pub async fn package_project(
     project: String,
     variant: PackageVariant,
+    config: Option<BuildConfig>,
     on_event: Channel<TaskEvent>,
     state: &TaskState,
 ) -> AppResult<TaskResult> {
     let project = project_dir(&project)?;
+    let config = config.unwrap_or_default();
     let guard = state.begin()?;
     let started = Instant::now();
     let (out, forwarder) = TaskOutput::start(on_event);
     let mut artifacts = None;
-    let result = package_steps(&project, variant, &guard.handle, &out, &mut artifacts).await;
+    let handle = &guard.handle;
+    let result = package_steps(&project, variant, config, handle, &out, &mut artifacts).await;
     drop(out);
     let _ = forwarder.await;
     let mut result = finish(result, started, None)?;
@@ -497,12 +500,14 @@ fn is_valid_application_id(id: &str) -> bool {
 
 /// Reads `applicationId` from the metadata AGP writes next to the APK.
 fn read_application_id(project: &Path, config: &BuildConfig) -> AppResult<String> {
-    let path = project.join(config.output_metadata_path());
+    let path = config.output_metadata_path(project);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         AppError::Gradle(format!(
-            "не удалось прочитать {}: {e}. Модуль «{}» должен быть Android-приложением",
+            "не удалось прочитать {}: {e}. Модуль «{}» должен быть Android-приложением, а \
+             вариант «{}» — существовать. Выберите их кнопкой слева от Run",
             path.display(),
-            config.module
+            config.module,
+            config.variant()
         ))
     })?;
     let json: serde_json::Value = serde_json::from_str(&text)
@@ -737,8 +742,24 @@ mod tests {
         assert_eq!(config.task("assemble"), ":app:assembleDebug");
         assert_eq!(config.task("install"), ":app:installDebug");
         assert_eq!(
-            config.output_metadata_path(),
-            Path::new("app/build/outputs/apk/debug/output-metadata.json")
+            config.output_metadata_path(Path::new("p")),
+            Path::new("p/app/build/outputs/apk/debug/output-metadata.json")
+        );
+        let flavored = BuildConfig {
+            module: ":mobile:app".into(),
+            folder: Some("p/apps/mobile".into()),
+            flavor: "demoFree".into(),
+            build_type: "release".into(),
+        };
+        assert_eq!(flavored.task("bundle"), ":mobile:app:bundleDemoFreeRelease");
+        let project = Path::new("p");
+        assert_eq!(
+            flavored.apk_dir(project),
+            Path::new("p/apps/mobile/build/outputs/apk/demoFree/release")
+        );
+        assert_eq!(
+            flavored.bundle_dir(project),
+            Path::new("p/apps/mobile/build/outputs/bundle/demoFreeRelease")
         );
     }
 
@@ -747,7 +768,8 @@ mod tests {
         let bad = |module: &str, variant: &str| {
             BuildConfig {
                 module: module.into(),
-                variant: variant.into(),
+                build_type: variant.into(),
+                ..Default::default()
             }
             .validate()
             .is_err()
@@ -757,6 +779,12 @@ mod tests {
         assert!(bad("", "debug"));
         assert!(bad("-app", "debug"));
         assert!(!bad("feature:login", "release"));
+        let flavor = |flavor: &str| BuildConfig {
+            flavor: flavor.into(),
+            ..Default::default()
+        };
+        assert!(flavor("demo free").validate().is_err());
+        assert!(flavor("demoFree").validate().is_ok());
     }
 
     /// End-to-end checks of the task pipeline against a stand-in `gradlew` script.
@@ -877,6 +905,7 @@ echo "BUILD SUCCESSFUL in 1s"
             let code = package_steps(
                 &project,
                 PackageVariant::Release,
+                BuildConfig::default(),
                 &guard.handle,
                 &out,
                 &mut artifacts,

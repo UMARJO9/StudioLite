@@ -16,6 +16,8 @@ pub struct Module {
     pub name: String,
     pub path: String,
     pub kind: ModuleKind,
+    /// Product flavours named in its build script.
+    pub flavors: Vec<String>,
 }
 
 /// The module's build script. It may be called differently, for example `app.gradle.kts`.
@@ -49,6 +51,7 @@ fn search(folder: &Path, name: &str, depth: usize, found: &mut Vec<Module>) {
                 name: name.clone(),
                 path: path.to_string_lossy().into_owned(),
                 kind: gradle_modules::kind(&script),
+                flavors: gradle_modules::flavors(&script),
             });
         }
         if depth < MAX_DEPTH {
@@ -76,6 +79,7 @@ fn find(root: &Path) -> Vec<Module> {
                 name,
                 path: path.to_string_lossy().into_owned(),
                 kind: gradle_modules::kind(&script),
+                flavors: gradle_modules::flavors(&script),
             });
         }
     }

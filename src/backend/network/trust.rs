@@ -34,8 +34,8 @@ fn read(path: &Path) -> Option<String> {
 }
 
 /// The folder of the module that Run installs.
-async fn application(root: &Path) -> AppResult<PathBuf> {
-    let usual = root.join(BuildConfig::default().module);
+async fn application(root: &Path, chosen: Option<PathBuf>) -> AppResult<PathBuf> {
+    let usual = chosen.unwrap_or_else(|| root.join(BuildConfig::default().module));
     if usual.join("src/main/AndroidManifest.xml").is_file() {
         return Ok(usual);
     }
@@ -100,9 +100,13 @@ fn plan(root: &Path, app: &Path, certificate: &str) -> Result<Plan, String> {
     })
 }
 
-async fn prepare(project: &str, data_dir: PathBuf) -> AppResult<Result<Plan, String>> {
+async fn prepare(
+    project: &str,
+    module: Option<PathBuf>,
+    data_dir: PathBuf,
+) -> AppResult<Result<Plan, String>> {
     let root = project_dir(project)?;
-    let app = match application(&root).await {
+    let app = match application(&root, module).await {
         Ok(app) => app,
         Err(AppError::Network(reason)) => return Ok(Err(reason)),
         Err(e) => return Err(e),
@@ -115,8 +119,13 @@ async fn prepare(project: &str, data_dir: PathBuf) -> AppResult<Result<Plan, Str
     .map_err(|e| AppError::Io(e.to_string()))?
 }
 
-pub async fn check(project: String, data_dir: PathBuf) -> AppResult<Trust> {
-    Ok(match prepare(&project, data_dir).await? {
+/// `module` is the folder of the module that is run, if it is known.
+pub async fn check(
+    project: String,
+    module: Option<PathBuf>,
+    data_dir: PathBuf,
+) -> AppResult<Trust> {
+    Ok(match prepare(&project, module, data_dir).await? {
         Err(reason) => Trust::Impossible(reason),
         Ok(plan) if plan.files.is_empty() => Trust::Ready,
         Ok(plan) => {
@@ -130,8 +139,8 @@ pub async fn check(project: String, data_dir: PathBuf) -> AppResult<Trust> {
 }
 
 /// Writes the files `check` named.
-pub async fn install(project: String, data_dir: PathBuf) -> AppResult<()> {
-    let plan = prepare(&project, data_dir).await?;
+pub async fn install(project: String, module: Option<PathBuf>, data_dir: PathBuf) -> AppResult<()> {
+    let plan = prepare(&project, module, data_dir).await?;
     let plan = plan.map_err(AppError::Network)?;
     for (path, text) in plan.files {
         if let Some(folder) = path.parent() {
@@ -173,12 +182,12 @@ mod tests {
 
         async fn check(&self) -> Trust {
             let path = self.0.to_string_lossy().into_owned();
-            check(path, self.0.join("data")).await.unwrap()
+            check(path, None, self.0.join("data")).await.unwrap()
         }
 
         async fn install(&self) {
             let path = self.0.to_string_lossy().into_owned();
-            install(path, self.0.join("data")).await.unwrap();
+            install(path, None, self.0.join("data")).await.unwrap();
         }
     }
 

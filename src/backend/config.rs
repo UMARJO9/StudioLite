@@ -1,6 +1,5 @@
+use std::path::{Path, PathBuf};
 use std::time::Duration;
-
-use serde::{Deserialize, Serialize};
 
 use crate::backend::error::{AppError, AppResult};
 
@@ -30,71 +29,101 @@ pub const MAX_VIEW_BYTES: u64 = 2 * 1024 * 1024;
 pub const ARTIFACTS_DIR: &str = "dist";
 
 /// Which Gradle module and variant Build/Run operate on.
-/// There is no UI for it yet; the frontend sends nothing and gets the defaults.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BuildConfig {
+    /// As Gradle calls it: `:app`, `feature:login`.
     pub module: String,
-    pub variant: String,
+    /// Where the module is, if it is not in the folder its name tells.
+    pub folder: Option<PathBuf>,
+    /// The product flavour, or flavours of several dimensions together: `demoFree`. May be empty.
+    pub flavor: String,
+    /// `debug` or `release`.
+    pub build_type: String,
 }
 
 impl Default for BuildConfig {
     fn default() -> Self {
         Self {
             module: "app".into(),
-            variant: "debug".into(),
+            folder: None,
+            flavor: String::new(),
+            build_type: "debug".into(),
         }
     }
 }
 
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
 impl BuildConfig {
-    /// module/variant end up inside a Gradle task name, so only identifier characters pass.
+    /// All of it ends up inside a Gradle task name, so only identifier characters pass.
     pub fn validate(&self) -> AppResult<()> {
         let ok = |s: &str, extra: &[char]| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c) || extra.contains(&c))
+            s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c) || extra.contains(&c))
                 && !s.starts_with('-')
         };
-        if !ok(&self.module, &[':']) {
+        if self.module.trim_matches(':').is_empty() || !ok(&self.module, &[':']) {
             return Err(AppError::InvalidArgument(format!(
                 "module «{}»",
                 self.module
             )));
         }
-        if !ok(&self.variant, &[]) {
+        if self.build_type.is_empty() || !ok(&self.build_type, &[]) || !ok(&self.flavor, &[]) {
             return Err(AppError::InvalidArgument(format!(
                 "variant «{}»",
-                self.variant
+                self.variant()
             )));
         }
         Ok(())
     }
 
-    /// `:app:assembleDebug`
+    /// `demoDebug`, or `debug` without flavours.
+    pub fn variant(&self) -> String {
+        if self.flavor.is_empty() {
+            self.build_type.clone()
+        } else {
+            format!("{}{}", self.flavor, capitalized(&self.build_type))
+        }
+    }
+
+    /// `:app:assembleDemoDebug`
     pub fn task(&self, action: &str) -> String {
-        let mut chars = self.variant.chars();
-        let variant = match chars.next() {
-            Some(first) => first.to_ascii_uppercase().to_string() + chars.as_str(),
-            None => String::new(),
-        };
+        let variant = capitalized(&self.variant());
         format!(":{}:{}{}", self.module.trim_matches(':'), action, variant)
     }
 
-    /// `app/build/outputs`, relative to the project root.
-    pub fn outputs_dir(&self) -> std::path::PathBuf {
-        let mut p = std::path::PathBuf::new();
-        for part in self.module.split(':').filter(|s| !s.is_empty()) {
-            p.push(part);
-        }
-        p.join("build").join("outputs")
+    /// `<project>/app/build/outputs`
+    pub fn outputs_dir(&self, project: &Path) -> PathBuf {
+        let folder = self.folder.clone().unwrap_or_else(|| {
+            let parts = self.module.split(':').filter(|s| !s.is_empty());
+            parts.fold(project.to_path_buf(), |path, part| path.join(part))
+        });
+        folder.join("build").join("outputs")
     }
 
-    /// `app/build/outputs/apk/debug/output-metadata.json`, relative to the project root.
-    pub fn output_metadata_path(&self) -> std::path::PathBuf {
-        self.outputs_dir()
-            .join("apk")
-            .join(&self.variant)
-            .join("output-metadata.json")
+    /// `…/outputs/apk/demo/debug`
+    pub fn apk_dir(&self, project: &Path) -> PathBuf {
+        let mut dir = self.outputs_dir(project).join("apk");
+        if !self.flavor.is_empty() {
+            dir.push(&self.flavor);
+        }
+        dir.join(&self.build_type)
+    }
+
+    /// `…/outputs/bundle/demoRelease`
+    pub fn bundle_dir(&self, project: &Path) -> PathBuf {
+        self.outputs_dir(project)
+            .join("bundle")
+            .join(self.variant())
+    }
+
+    pub fn output_metadata_path(&self, project: &Path) -> PathBuf {
+        self.apk_dir(project).join("output-metadata.json")
     }
 }

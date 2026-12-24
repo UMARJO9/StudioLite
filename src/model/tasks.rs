@@ -1,5 +1,6 @@
 //! Building, running and packaging the project.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -7,10 +8,13 @@ use serde::{Deserialize, Serialize};
 
 use super::Model;
 use crate::backend::android::DeviceState;
+use crate::backend::config::BuildConfig;
 use crate::backend::error::AppResult;
 use crate::backend::gradle::{self, PackageVariant, RunTarget, TaskResult};
+use crate::backend::modules::Module;
 use crate::backend::process::{self, TaskEvent, TaskState};
 use crate::text::console_level::Level;
+use crate::text::gradle_modules::ModuleKind;
 use crate::text::time;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +86,34 @@ pub struct Tasks {
     pub last: Option<FinishedTask>,
     /// Remembered between sessions.
     pub main_action: MainAction,
+    /// What is built and run in this project.
+    pub target: Target,
+    /// A flavour being typed in the menu.
+    pub flavor_draft: String,
     pub(super) state: Arc<TaskState>,
 }
+
+/// The module and the product flavour that Build, Run and packaging use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Target {
+    /// As Gradle calls it: `:app`.
+    pub module: String,
+    /// Empty if the project has none.
+    #[serde(default)]
+    pub flavor: String,
+}
+
+impl Default for Target {
+    fn default() -> Self {
+        Self {
+            module: ":app".into(),
+            flavor: String::new(),
+        }
+    }
+}
+
+/// Targets by project.
+const TARGETS: &str = "buildTargets";
 
 const UNSIGNED: &str = "Файлы не подписаны: установить или опубликовать их нельзя. \
                         Настройте signingConfig для release в проекте";
@@ -91,6 +121,98 @@ const UNSIGNED: &str = "Файлы не подписаны: установить
 impl Model {
     pub(super) fn restore_main_action(&mut self) {
         self.tasks.main_action = self.setting("lastAction").unwrap_or_default();
+    }
+
+    fn saved_target(&self) -> Option<Target> {
+        let targets: HashMap<String, Target> = self.setting(TARGETS)?;
+        targets.get(self.project.path()?).cloned()
+    }
+
+    /// The choice made in this project before; its modules are not known yet.
+    pub(super) fn restore_target(&mut self) {
+        self.tasks.target = self.saved_target().unwrap_or_default();
+        self.tasks.flavor_draft.clear();
+    }
+
+    /// Modules that can be built into an application.
+    pub fn app_modules(&self) -> impl Iterator<Item = &Module> {
+        let modules = &self.tree.modules;
+        let any = modules.iter().any(|module| module.kind == ModuleKind::App);
+        // Plugins of the project itself may hide what a module is.
+        modules
+            .iter()
+            .filter(move |module| !any || module.kind == ModuleKind::App)
+    }
+
+    fn module(&self, name: &str) -> Option<&Module> {
+        self.tree.modules.iter().find(|module| module.name == name)
+    }
+
+    /// Flavours of the chosen module, as far as its build script tells.
+    pub fn target_flavors(&self) -> &[String] {
+        let module = self.module(&self.tasks.target.module);
+        module.map_or(&[], |module| &module.flavors)
+    }
+
+    /// Makes the target fit the project: a module that is gone or a flavour that is needed.
+    pub(super) fn modules_found(&mut self) {
+        if self.tree.modules.is_empty() {
+            return;
+        }
+        let mut target = self.tasks.target.clone();
+        if self.module(&target.module).is_none() {
+            let first = self.app_modules().next();
+            target = Target {
+                module: first.map_or(target.module, |module| module.name.clone()),
+                flavor: String::new(),
+            };
+        }
+        // Without one, there is nothing to install: every flavour is an application of its own.
+        let flavors = self.module(&target.module).map(|module| &module.flavors);
+        if target.flavor.is_empty()
+            && let Some(first) = flavors.and_then(|flavors| flavors.first())
+        {
+            target.flavor.clone_from(first);
+        }
+        // Not saved: it is a guess, and the user has not chosen anything.
+        self.tasks.target = target;
+    }
+
+    pub fn select_target(&mut self, module: &str, flavor: &str) {
+        let mut target = Target {
+            module: module.into(),
+            flavor: flavor.trim().into(),
+        };
+        if target.module != self.tasks.target.module {
+            let flavors = self
+                .module(module)
+                .map_or(&[][..], |module| &module.flavors);
+            if !flavors.contains(&target.flavor) {
+                target.flavor = flavors.first().cloned().unwrap_or_default();
+            }
+        }
+        let Some(project) = self.project.path().map(String::from) else {
+            return;
+        };
+        let mut targets: HashMap<String, Target> = self.setting(TARGETS).unwrap_or_default();
+        targets.insert(project, target.clone());
+        self.save_setting(TARGETS, &targets);
+        self.tasks.target = target;
+        self.tasks.flavor_draft.clear();
+        // HTTPS is made readable in the module that is run.
+        self.check_trust();
+    }
+
+    /// What Gradle is asked to build.
+    pub fn build_config(&self) -> BuildConfig {
+        let target = &self.tasks.target;
+        let module = self.module(&target.module);
+        BuildConfig {
+            module: target.module.clone(),
+            folder: module.map(|module| (&module.path).into()),
+            flavor: target.flavor.clone(),
+            ..Default::default()
+        }
     }
 
     /// Why a task of this kind cannot start right now, or None if it can.
@@ -159,6 +281,7 @@ impl Model {
             return;
         };
         let target = self.run_target();
+        let config = Some(self.build_config());
         let action = match kind {
             TaskKind::Build => Some(MainAction::Build),
             TaskKind::Run => Some(MainAction::Run),
@@ -195,20 +318,22 @@ impl Model {
         let work = async move {
             match (kind, target) {
                 (TaskKind::Run, Some(target)) => {
-                    gradle::run_project(path, target, None, events, &state).await
+                    gradle::run_project(path, target, config, events, &state).await
                 }
                 (TaskKind::PackageDebug, _) => {
-                    gradle::package_project(path, PackageVariant::Debug, events, &state).await
+                    gradle::package_project(path, PackageVariant::Debug, config, events, &state)
+                        .await
                 }
                 (TaskKind::PackageRelease, _) => {
-                    gradle::package_project(path, PackageVariant::Release, events, &state).await
+                    gradle::package_project(path, PackageVariant::Release, config, events, &state)
+                        .await
                 }
                 (TaskKind::Clean, _) => gradle::clean_project(path, events, &state).await,
                 (TaskKind::StopDaemon, _) => {
                     gradle::stop_gradle_daemons(path, events, &state).await
                 }
                 (TaskKind::Build | TaskKind::Run, _) => {
-                    gradle::build_project(path, None, events, &state).await
+                    gradle::build_project(path, config, events, &state).await
                 }
             }
         };

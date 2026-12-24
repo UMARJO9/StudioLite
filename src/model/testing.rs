@@ -822,3 +822,55 @@ exit 0
     );
     assert_eq!(m.toasts().matches("подключён по Wi‑Fi").count(), 2);
 }
+
+#[test]
+fn the_module_and_flavor_to_build_are_chosen_and_remembered() {
+    let mut m = TestModel::new("target");
+    let a = m.project("a");
+    let root = m.dir.join("a");
+    let write = |path: &str, text: &str| {
+        std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        std::fs::write(root.join(path), text).unwrap();
+    };
+    write("settings.gradle", "include ':mobile', ':tv', ':core'");
+    let flavors = "id 'com.android.application'\nandroid { productFlavors { demo {}\n full {} } }";
+    write("mobile/build.gradle", flavors);
+    write("tv/build.gradle", "id 'com.android.application'");
+    write("core/build.gradle", "id 'com.android.library'");
+    m.switch_to(&a);
+    m.wait("modules", |m| m.tree.modules.len() == 3);
+    // There is no :app, and a flavour is needed to install anything.
+    assert_eq!(m.build_config().task("install"), ":mobile:installDemoDebug");
+    let apps: Vec<_> = m.app_modules().map(|module| module.name.clone()).collect();
+    assert_eq!(apps, [":mobile", ":tv"]);
+    assert!(m.setting::<serde_json::Value>("buildTargets").is_none());
+
+    m.select_target(":mobile", "full");
+    let config = m.build_config();
+    assert_eq!(config.task("assemble"), ":mobile:assembleFullDebug");
+    assert!(
+        config
+            .apk_dir(&root)
+            .ends_with("mobile/build/outputs/apk/full/debug")
+    );
+    m.select_target(":tv", "full");
+    assert_eq!(m.build_config().task("assemble"), ":tv:assembleDebug");
+    m.select_target(":tv", "typed");
+    assert_eq!(m.build_config().task("assemble"), ":tv:assembleTypedDebug");
+
+    // Another project has its own choice; this one is found again.
+    let b = m.project("b");
+    m.switch_to(&b);
+    assert_eq!(m.build_config().task("assemble"), ":app:assembleDebug");
+    m.switch_to(&a);
+    m.wait("modules", |m| m.tree.modules.len() == 3);
+    assert_eq!(m.build_config().task("assemble"), ":tv:assembleTypedDebug");
+    // The module is gone.
+    std::fs::remove_dir_all(root.join("tv")).unwrap();
+    m.refresh_tree();
+    m.wait("modules", |m| m.tree.modules.len() == 2);
+    assert_eq!(
+        m.build_config().task("assemble"),
+        ":mobile:assembleDemoDebug"
+    );
+}

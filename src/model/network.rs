@@ -699,7 +699,11 @@ impl Model {
         if !self.network.open {
             return;
         }
-        let work = trust::check(project.clone(), self.data_dir.clone());
+        let work = trust::check(
+            project.clone(),
+            self.build_config().folder,
+            self.data_dir.clone(),
+        );
         self.jobs.spawn(work, move |model, result| {
             if model.project.path() != Some(&project) {
                 return;
@@ -718,7 +722,7 @@ impl Model {
             return;
         };
         self.network.installing = true;
-        let work = trust::install(project, self.data_dir.clone());
+        let work = trust::install(project, self.build_config().folder, self.data_dir.clone());
         self.jobs.spawn(work, |model, result| {
             model.network.installing = false;
             match result {

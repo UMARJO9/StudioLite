@@ -1,8 +1,8 @@
 //! The bar at the top: project, device, tasks.
 
 use eframe::egui::{
-    Align, Color32, Layout, Popup, PopupCloseBehavior, Rect, RichText, Role, ScrollArea, Sense, Ui,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, Key, Layout, Popup, PopupCloseBehavior, Rect, RichText, Role, ScrollArea,
+    Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use std::time::Duration;
 
@@ -10,6 +10,7 @@ use super::theme::{self, *};
 use super::widgets::*;
 use super::{history, icons};
 use crate::backend::android::{Device, DeviceKind, DeviceState};
+use crate::backend::config::BuildConfig;
 use crate::model::Model;
 use crate::model::devices::{Devices, boot_stage_text};
 use crate::model::network::State;
@@ -30,6 +31,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             project(ui, model);
             divider(ui);
             device_selector(ui, model);
+            target(ui, model);
             build(ui, model);
             package(ui, model);
             chat(ui, model, history);
@@ -324,6 +326,122 @@ fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action
 
 // --- tasks ------------------------------------------------------------------------------------
 
+/// Which module and flavour are built and run.
+fn target(ui: &mut Ui, model: &mut Model) {
+    let has_gradle = model.project.info.as_ref().is_some_and(|i| i.has_gradlew);
+    if !has_gradle {
+        return;
+    }
+    let chosen = model.tasks.target.clone();
+    let name = chosen.module.trim_start_matches(':');
+    let label = match chosen.flavor.is_empty() {
+        true => name.to_string(),
+        false => format!("{name} · {}", chosen.flavor),
+    };
+    let running = model.tasks.running.is_some();
+    let button = Button::text(&label)
+        .with_icon(icons::PACKAGE)
+        .tail(icons::CHEVRON_DOWN)
+        .max_text(150.0)
+        .outlined()
+        .enabled(!running);
+    let config = model.build_config();
+    let hint = match running {
+        true => "Дождитесь завершения текущей задачи".to_string(),
+        false => format!("Что собирать и запускать: {}", config.task("assemble")),
+    };
+    let response = button.hint(ui, &hint);
+    let mut select: Option<(String, String)> = None;
+    Popup::from_toggle_button_response(&response)
+        .width(280.0)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(280.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let area = ScrollArea::vertical().max_height(420.0);
+            area.show(ui, |ui| {
+                menu_title(ui, "Модуль приложения");
+                let modules: Vec<_> = model.app_modules().map(|m| m.name.clone()).collect();
+                // The settings script may not have been read yet, or names them by code.
+                let known = modules.contains(&chosen.module);
+                let own = (!known).then(|| chosen.module.clone());
+                for module in own.iter().chain(&modules) {
+                    let row = MenuRow {
+                        icon: Some(icons::PACKAGE),
+                        checked: *module == chosen.module,
+                        ..MenuRow::new(module)
+                    };
+                    if row.show(ui).clicked() {
+                        select = Some((module.clone(), chosen.flavor.clone()));
+                    }
+                }
+                ui.separator();
+                menu_title(ui, "Вариант (flavor)");
+                let flavors = model.target_flavors().to_vec();
+                if flavors.is_empty() {
+                    let none = MenuRow {
+                        checked: chosen.flavor.is_empty(),
+                        hint: "в проекте их нет",
+                        ..MenuRow::new("Без вариантов")
+                    };
+                    if none.show(ui).clicked() {
+                        select = Some((chosen.module.clone(), String::new()));
+                    }
+                }
+                let typed = !chosen.flavor.is_empty() && !flavors.contains(&chosen.flavor);
+                let own = typed.then(|| chosen.flavor.clone());
+                for flavor in own.iter().chain(&flavors) {
+                    let row = MenuRow {
+                        checked: *flavor == chosen.flavor,
+                        ..MenuRow::new(flavor)
+                    };
+                    if row.show(ui).clicked() {
+                        select = Some((chosen.module.clone(), flavor.clone()));
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add_space(9.0);
+                let draft = &mut model.tasks.flavor_draft;
+                let edit = TextEdit::singleline(draft)
+                    .hint_text("другой вариант")
+                    .margin(vec2(7.0, 5.0))
+                    .desired_width(215.0);
+                let edit = ui.add(edit);
+                edit.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Другой вариант"));
+                let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let valid = draft.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                let ready = !draft.trim().is_empty() && valid;
+                let ok = Button::icon(icons::CHECK, "Выбрать этот вариант").enabled(ready);
+                if (ok.hint(ui, "Выбрать этот вариант").clicked() || entered) && ready
+                {
+                    select = Some((chosen.module.clone(), draft.trim().to_string()));
+                }
+            });
+            ui.add_space(4.0);
+            let text = format!(
+                "Run и Build собирают {}. Варианты из плагинов сборки здесь не видны: \
+                 впишите название сами.",
+                config.task("assemble")
+            );
+            let margin = eframe::egui::Margin::symmetric(9, 0);
+            eframe::egui::Frame::new()
+                .inner_margin(margin)
+                .show(ui, |ui| {
+                    let text = RichText::new(text).size(11.0).color(TEXT_DIM);
+                    ui.add(eframe::egui::Label::new(text).wrap());
+                });
+            ui.add_space(4.0);
+            if select.is_some() {
+                ui.close();
+            }
+        });
+    if let Some((module, flavor)) = select {
+        model.select_target(&module, &flavor);
+    }
+}
+
 const MAIN_ACTIONS: [(MainAction, char, &str); 2] = [
     (MainAction::Build, icons::HAMMER, "Собрать debug APK"),
     (
@@ -426,13 +544,18 @@ fn package(ui: &mut Ui, model: &mut Model) {
     let response = button.hint(ui, hint);
     Popup::menu(&response).show(|ui| {
         ui.set_width(210.0);
+        let folder = |build_type: &str| {
+            let config = BuildConfig {
+                build_type: build_type.into(),
+                ..model.build_config()
+            };
+            config.variant()
+        };
+        let debug = format!("APK → dist/{}", folder("debug"));
+        let release = format!("APK и AAB → dist/{}", folder("release"));
         for (kind, title, hint) in [
-            (TaskKind::PackageDebug, "Debug", "APK → dist/debug"),
-            (
-                TaskKind::PackageRelease,
-                "Release",
-                "APK и AAB → dist/release",
-            ),
+            (TaskKind::PackageDebug, "Debug", debug.as_str()),
+            (TaskKind::PackageRelease, "Release", release.as_str()),
         ] {
             if (MenuRow {
                 hint,

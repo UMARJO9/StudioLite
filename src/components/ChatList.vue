@@ -10,7 +10,7 @@ import {
   Settings,
   X,
 } from 'lucide-vue-next';
-import { chatTabId, useChatsStore } from '../stores/chats';
+import { chatTabId, useChatsStore, type Chat } from '../stores/chats';
 import { useViewerStore } from '../stores/viewer';
 import { formatRelative } from '../utils/time';
 
@@ -23,6 +23,17 @@ const viewer = useViewerStore();
 const showSettings = ref(false);
 const commandInput = ref(chats.command);
 const checking = ref(false);
+/** Chat whose remove button was pressed once; the second press removes it for good. */
+const confirming = ref<string | null>(null);
+
+function remove(chat: Chat) {
+  if (chat.items.length && confirming.value !== chat.id) {
+    confirming.value = chat.id;
+    return;
+  }
+  confirming.value = null;
+  chats.remove(chat.id);
+}
 
 // The model list is edited as plain text: one model per line, `id | name | description`.
 const formatModels = () =>
@@ -144,6 +155,7 @@ async function saveCommand() {
         :class="{ active: viewer.active === chatTabId(chat.id) }"
         :title="chat.title"
         @click="chats.openTab(chat.id)"
+        @mouseleave="confirming = null"
       >
         <LoaderCircle v-if="chats.runtimeOf(chat.id).running" :size="14" class="spin icon" />
         <MessageSquare v-else :size="14" class="icon" />
@@ -152,11 +164,14 @@ async function saveCommand() {
           <div class="time">{{ formatRelative(chat.updatedAt / 1000) }}</div>
         </div>
         <button
-          class="btn small icon remove"
-          title="Убрать из списка"
-          @click.stop="chats.remove(chat.id)"
+          class="btn small remove"
+          :class="confirming === chat.id ? 'confirm' : 'icon'"
+          :title="confirming === chat.id ? 'Нажмите ещё раз: историю не восстановить' : 'Удалить чат'"
+          @click.stop="remove(chat)"
+          @blur="confirming = null"
         >
-          <X :size="13" />
+          <template v-if="confirming === chat.id">Удалить?</template>
+          <X v-else :size="13" />
         </button>
       </div>
     </div>
@@ -298,6 +313,9 @@ async function saveCommand() {
 }
 .remove {
   opacity: 0;
+}
+.remove.confirm {
+  color: var(--red);
 }
 .item:hover .remove,
 .remove:focus-visible {

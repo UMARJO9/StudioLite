@@ -314,6 +314,11 @@ fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> 
 
     let dest = project.join(ARTIFACTS_DIR).join(&config.variant);
     std::fs::create_dir_all(&dest)?;
+    // Keeps the packages out of git without touching the project's own .gitignore.
+    let ignore = dest.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "*\n")?;
+    }
     for extension in ["apk", "aab"] {
         for stale in files_with_extension(&dest, extension) {
             std::fs::remove_file(stale)?;
@@ -795,6 +800,7 @@ echo "BUILD SUCCESSFUL in 1s"
             assert_eq!(
                 names,
                 vec![
+                    ".gitignore".to_string(),
                     format!("{project_name}-1.2_beta-release{suffix}.aab"),
                     format!("{project_name}-1.2_beta-release{suffix}.apk"),
                 ]

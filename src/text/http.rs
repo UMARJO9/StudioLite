@@ -234,7 +234,7 @@ pub enum Body {
 }
 
 /// Everything that can be unpacked; a body that was cut short still gives its beginning.
-fn unpack(reader: impl Read) -> Option<Vec<u8>> {
+pub(super) fn unpack(reader: impl Read) -> Option<Vec<u8>> {
     let mut result = Vec::new();
     let mut reader = reader.take(MAX_UNPACKED);
     let outcome = reader.read_to_end(&mut result);
@@ -429,7 +429,7 @@ pub fn pretty_json(text: &str) -> String {
 }
 
 /// `00000010  7b 22 61 …  {"a…`
-fn hex_table(bytes: &[u8]) -> String {
+pub fn hex_table(bytes: &[u8]) -> String {
     const MAX: usize = 64 * 1024;
     let mut result = String::new();
     for (index, row) in bytes[..bytes.len().min(MAX)].chunks(16).enumerate() {

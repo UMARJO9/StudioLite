@@ -1,10 +1,12 @@
 //! Pure text logic: no interface, no files, no processes.
 
 pub mod android_xml;
+pub mod binary;
 pub mod chat_protocol;
 pub mod completion;
 pub mod console_level;
 pub mod diff;
+pub mod events;
 pub mod git_graph;
 pub mod git_refs;
 pub mod git_status;

@@ -412,7 +412,8 @@ async fn reads_websocket_messages() {
     read_until(&mut client, "7]").await;
     drop(client);
     let seen = world.wait(1).await;
-    let expected = [(false, "hello"), (true, "join"), (false, "join")];
+    // Names that need other messages to be known are found later.
+    let expected = [(false, "{type}"), (true, "join"), (false, "join")];
     assert_eq!(
         seen[0].messages,
         expected.map(|(sent, name)| (sent, name.to_string()))

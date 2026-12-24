@@ -6,6 +6,7 @@ pub const ARROW_DOWN_TO_LINE: char = '\u{e455}';
 pub const ARROW_UP: char = '\u{e04a}';
 pub const ASTERISK: char = '\u{e1ef}';
 pub const BAN: char = '\u{e051}';
+pub const BINARY: char = '\u{e1f2}';
 pub const CHECK: char = '\u{e06c}';
 pub const CHEVRON_DOWN: char = '\u{e06d}';
 pub const CHEVRON_LEFT: char = '\u{e06e}';

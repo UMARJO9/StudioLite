@@ -4,9 +4,9 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    Align, Color32, ColorImage, CornerRadius, Id, Image, Label, Layout, Pos2, Rect, RichText, Role,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Ui,
-    WidgetInfo, pos2, vec2,
+    Align, Color32, ColorImage, CornerRadius, Id, Image, Label, Layout, Popup, Pos2, Rect,
+    RichText, Role, ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextureHandle,
+    TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 
 use super::icons;
@@ -17,6 +17,7 @@ use super::widgets::*;
 use crate::backend::network::trust::Trust;
 use crate::model::Model;
 use crate::model::network::{Exchange, Note, Part, Speed, State, View};
+use crate::text::events::Names;
 use crate::text::http;
 use crate::text::time;
 use crate::text::websocket::Kind;
@@ -61,6 +62,8 @@ pub struct NetworkView {
     service: bool,
     /// The chosen message of the selected WebSocket.
     message: Option<(u64, u64)>,
+    /// Show messages as they came, not as they were understood.
+    as_bytes: bool,
     /// The list has just become shorter, and the chosen message may be out of sight.
     reveal: bool,
     message_share: f32,
@@ -86,6 +89,7 @@ impl Default for NetworkView {
             direction: Direction::Both,
             service: false,
             message: None,
+            as_bytes: false,
             reveal: false,
             message_share: 0.5,
             share: 0.48,
@@ -627,7 +631,12 @@ impl NetworkView {
     /// What has been said over a WebSocket, and the chosen message in full.
     fn messages(&mut self, ui: &mut Ui, model: &mut Model, id: u64) {
         let chosen = self.message.filter(|(of, _)| *of == id).map(|(_, n)| n);
-        let view = chosen.and_then(|number| model.network_body(id, Part::Message(number)));
+        let part = |number| match self.as_bytes {
+            true => Part::Bytes(number),
+            false => Part::Message(number),
+        };
+        let chosen_part = chosen.map(part);
+        let view = chosen_part.and_then(|part| model.network_body(id, part));
         let Some(exchange) = model.network.get(id) else {
             return;
         };
@@ -639,7 +648,11 @@ impl NetworkView {
         ui.painter()
             .hline(strip.x_range(), strip.bottom() - 0.5, (1.0, BORDER));
         let inner = strip.shrink2(vec2(10.0, 0.0));
-        area(ui, "socket-bar", inner, |ui| self.message_bar(ui));
+        // Some if another field was chosen as the name.
+        let mut renamed = None;
+        area(ui, "socket-bar", inner, |ui| {
+            self.message_bar(ui, &socket.names, &mut renamed);
+        });
 
         let note = chosen.and_then(|number| socket.get(number));
         let rest = full.with_min_y(strip.bottom());
@@ -686,7 +699,10 @@ impl NetworkView {
                 }
             });
         });
-        let Some(note) = note else {
+        let Some((note, part)) = note.zip(chosen_part) else {
+            if let Some(path) = renamed {
+                model.name_events_by(id, path);
+            }
             return;
         };
 
@@ -704,7 +720,17 @@ impl NetworkView {
                         ui.ctx().copy_text(document.text.clone());
                     }
                 }
+                if !note.about.format.is_empty() {
+                    let raw = Button::icon(icons::BINARY, "Показать байты").small();
+                    let hint = "Показать сообщение как есть, байтами";
+                    if raw.on(self.as_bytes).hint(ui, hint).clicked() {
+                        self.as_bytes = !self.as_bytes;
+                    }
+                }
                 let mut parts = vec![time::clock(note.time), size_text(note.message.size)];
+                if !note.about.format.is_empty() {
+                    parts.push(note.about.format.into());
+                }
                 if note.message.size > note.message.data.len() as u64 {
                     parts.push("показано начало".into());
                 }
@@ -733,16 +759,55 @@ impl NetworkView {
                 empty_state(ui, &close_text(&note.about.preview), |_| {});
             });
         } else {
-            let key = (id, Part::Message(note.number));
-            self.body(ui, body, key, "Содержимое события", view.as_deref());
+            self.body(ui, body, (id, part), "Содержимое события", view.as_deref());
         }
         if let (Some(at), _) = splitter(ui, "socket-split", line_rect, false) {
             self.message_share = (at - rest.top()) / rest.height();
         }
+        if let Some(path) = renamed {
+            model.name_events_by(id, path);
+        }
     }
 
-    fn message_bar(&mut self, ui: &mut Ui) {
+    fn message_bar(&mut self, ui: &mut Ui, names: &Names, renamed: &mut Option<Option<String>>) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = Button::icon(icons::TAG, "Поле с названием события").small();
+            let hint = match names.chosen() {
+                Some(path) => format!("Название события берётся из поля «{path}»"),
+                None => "Название события определяется само. Нажмите, чтобы выбрать поле".into(),
+            };
+            let response = button.on(names.chosen().is_some()).hint(ui, &hint);
+            Popup::menu(&response).show(|ui| {
+                ui.set_width(290.0);
+                menu_title(ui, "Откуда брать название события");
+                let automatic = MenuRow {
+                    checked: names.chosen().is_none(),
+                    hint: "По значениям, которые повторяются",
+                    ..MenuRow::new("Определять автоматически")
+                };
+                if automatic.show(ui).clicked() {
+                    *renamed = Some(None);
+                }
+                let options = names.options();
+                if options.is_empty() {
+                    menu_title(ui, "Поля появятся с первыми сообщениями");
+                }
+                ScrollArea::vertical()
+                    .max_height(320.0)
+                    .min_scrolled_height(320.0)
+                    .show(ui, |ui| {
+                        for (path, examples) in &options {
+                            let row = MenuRow {
+                                checked: names.chosen() == Some(path),
+                                hint: examples,
+                                ..MenuRow::new(path)
+                            };
+                            if row.show(ui).clicked() {
+                                *renamed = Some(Some(path.clone()));
+                            }
+                        }
+                    });
+            });
             let button = Button::icon(icons::ACTIVITY, "Показывать ping и pong").small();
             let hint = "Показывать служебные сообщения: ping и pong";
             if button.on(self.service).hint(ui, hint).clicked() {

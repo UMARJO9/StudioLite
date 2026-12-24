@@ -435,6 +435,7 @@ fn chats_are_started_and_chosen_from_the_toolbar() {
 fn the_network_inspector_shows_socket_events() {
     use crate::backend::network::proxy::Event;
     use crate::model::network::Part;
+    use crate::text::events::{self, Protocol};
     use crate::text::websocket::{self, Kind};
     let mut window = Window::open("ui-socket", true, true, None);
     window.step();
@@ -472,7 +473,7 @@ fn the_network_inspector_shows_socket_events() {
             id: 1,
             sent,
             time: 0,
-            about: websocket::describe(&message, false),
+            about: events::describe(&message, Protocol::default()),
             message,
         });
     }
@@ -492,6 +493,11 @@ fn the_network_inspector_shows_socket_events() {
     window.wait("body", |m| m.network.has_body(1, Part::Message(1)));
     assert!(window.has(Role::Document, "Содержимое события"));
     window.click(Role::Button, "Копировать событие");
+    window.click(Role::Button, "Поле с названием события");
+    window.click(Role::MenuItem, "value");
+    assert!(window.has(Role::ListItem, "Получено: value: 42"));
+    window.click(Role::Button, "Поле с названием события");
+    window.click(Role::MenuItem, "Определять автоматически");
     window.click(Role::ListItem, "Получено: close");
     assert!(!window.has(Role::Document, "Содержимое события"));
     window.click(Role::Button, "Закрыть событие");

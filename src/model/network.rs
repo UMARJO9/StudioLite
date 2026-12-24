@@ -15,6 +15,7 @@ use crate::backend::network::device::Redirected;
 use crate::backend::network::proxy::Event;
 use crate::backend::network::trust::{self, Trust};
 use crate::backend::network::{self, Session, Start};
+use crate::text::events::{self, Names, Protocol};
 use crate::text::highlight::Document;
 use crate::text::http::{self, Body, Headers};
 use crate::text::time;
@@ -38,6 +39,9 @@ pub struct Message {
     pub size: u64,
 }
 
+/// Fields that the user has chosen as names of events, by the address of the WebSocket.
+const NAMES: &str = "socketNames";
+
 /// One message of a WebSocket.
 pub struct Note {
     pub number: u64,
@@ -45,7 +49,7 @@ pub struct Note {
     /// Milliseconds since 1970.
     pub time: i64,
     pub message: websocket::Message,
-    pub about: websocket::Event,
+    pub about: events::Event,
 }
 
 #[derive(Default)]
@@ -53,6 +57,7 @@ pub struct Socket {
     pub notes: VecDeque<Note>,
     /// How many there have been, also those that are forgotten.
     pub count: u64,
+    pub names: Names,
     kept: usize,
 }
 
@@ -62,7 +67,18 @@ impl Socket {
         self.notes.get(number.checked_sub(first)? as usize)
     }
 
-    fn add(&mut self, note: Note) {
+    /// What has been learned since may change the names of former messages.
+    fn rename(&mut self) {
+        for note in &mut self.notes {
+            note.about.name = self.names.name(&note.about);
+        }
+    }
+
+    fn add(&mut self, mut note: Note) {
+        if self.names.learn(&note.about) {
+            self.rename();
+        }
+        note.about.name = self.names.name(&note.about);
         self.count += 1;
         self.kept += note.message.data.len();
         self.notes.push_back(note);
@@ -104,6 +120,12 @@ impl Exchange {
     pub fn is_failed(&self) -> bool {
         self.status.is_some_and(|status| status >= 400)
             || (self.error.is_some() && !self.is_opaque())
+    }
+
+    /// What tells one WebSocket from another: the address without the query.
+    fn socket_key(&self) -> String {
+        let path = self.path.split('?').next().unwrap_or("");
+        format!("{}{path}", self.host)
     }
 
     pub fn url(&self) -> String {
@@ -210,6 +232,8 @@ pub enum Part {
     Response,
     /// Number of a WebSocket message.
     Message(u64),
+    /// The same message as it came.
+    Bytes(u64),
 }
 
 struct Prepared {
@@ -241,6 +265,8 @@ pub struct Network {
     /// Bodies of the selected exchange.
     prepared: HashMap<(u64, Part), Prepared>,
     restoring: bool,
+    /// See `NAMES`.
+    socket_names: HashMap<String, String>,
 }
 
 impl Default for Network {
@@ -261,6 +287,7 @@ impl Default for Network {
             kept: 0,
             prepared: HashMap::new(),
             restoring: false,
+            socket_names: HashMap::new(),
         }
     }
 }
@@ -361,14 +388,20 @@ impl Network {
                 status,
                 headers,
             } => {
+                let names = std::mem::take(&mut self.socket_names);
                 if let Some(exchange) = self.get_mut(base + id) {
                     exchange.responded = Some(at);
                     exchange.status = Some(status);
                     if websocket::is_websocket(status, &headers) {
-                        exchange.socket = Some(Socket::default());
+                        let chosen = names.get(&exchange.socket_key()).cloned();
+                        exchange.socket = Some(Socket {
+                            names: Names::new(chosen),
+                            ..Default::default()
+                        });
                     }
                     exchange.response.headers = headers;
                 }
+                self.socket_names = names;
             }
             Event::Finished { id, at, error } => {
                 if let Some(exchange) = self.get_mut(base + id) {
@@ -433,6 +466,13 @@ impl Network {
     }
 }
 
+fn bytes_view(bytes: &[u8]) -> View {
+    View::Text {
+        name: "body.bin",
+        document: Document::new("body.txt", &http::hex_table(bytes)),
+    }
+}
+
 fn view(headers: &Headers, bytes: &[u8]) -> View {
     match http::readable(headers, bytes) {
         Body::Empty => View::Empty,
@@ -458,8 +498,30 @@ fn view(headers: &Headers, bytes: &[u8]) -> View {
 impl Model {
     pub fn open_network(&mut self) {
         self.network.open = true;
+        self.network.socket_names = self.setting(NAMES).unwrap_or_default();
         self.viewer.active = Tab::Network;
         self.check_trust();
+    }
+
+    /// Takes this field as the name of events in this WebSocket from now on, or guesses again.
+    pub fn name_events_by(&mut self, id: u64, path: Option<String>) {
+        let Some(key) = self.network.get(id).map(Exchange::socket_key) else {
+            return;
+        };
+        match &path {
+            Some(path) => self.network.socket_names.insert(key.clone(), path.clone()),
+            None => self.network.socket_names.remove(&key),
+        };
+        // The application may have connected more than once.
+        for exchange in &mut self.network.exchanges {
+            if exchange.socket_key() == key
+                && let Some(socket) = &mut exchange.socket
+            {
+                socket.names.choose(path.clone());
+                socket.rename();
+            }
+        }
+        self.save_setting(NAMES, &self.network.socket_names);
     }
 
     /// The device must not go on sending its traffic here unseen, so closing also stops.
@@ -650,41 +712,47 @@ impl Model {
     /// A body of an exchange as it can be shown. None while it is being prepared.
     pub fn network_body(&mut self, id: u64, part: Part) -> Option<Arc<View>> {
         let exchange = self.network.get(id)?;
-        let bytes = match part {
-            Part::Request => &exchange.request.body[..],
-            Part::Response => &exchange.response.body[..],
-            Part::Message(number) => {
-                let note = exchange.socket.as_ref()?.get(number)?;
-                let socket_io = websocket::is_socket_io(&exchange.path);
-                websocket::content(&note.message.data, socket_io)
-            }
+        let note = |number| exchange.socket.as_ref()?.get(number);
+        let size = match part {
+            Part::Request => exchange.request.body.len(),
+            Part::Response => exchange.response.body.len(),
+            Part::Message(number) | Part::Bytes(number) => note(number)?.message.data.len(),
         };
-        let size = bytes.len();
         let known = self.network.prepared.get(&(id, part));
         let stale = known.is_none_or(|known| known.size != size && !known.busy);
         if stale {
-            let headers = match part {
-                Part::Request => exchange.request.headers.clone(),
-                Part::Response => exchange.response.headers.clone(),
-                Part::Message(_) => Headers::new(),
+            let prepare: Box<dyn FnOnce() -> View + Send> = match part {
+                Part::Request | Part::Response => {
+                    let message = exchange.message(part == Part::Request);
+                    let (headers, bytes) = (message.headers.clone(), message.body.clone());
+                    Box::new(move || view(&headers, &bytes))
+                }
+                Part::Message(number) => {
+                    let message = note(number)?.message.clone();
+                    let protocol = Protocol::new(&exchange.path, &exchange.response.headers);
+                    Box::new(move || match events::content(&message, protocol) {
+                        Some(text) => view(&Headers::new(), text.as_bytes()),
+                        None => bytes_view(&message.data),
+                    })
+                }
+                Part::Bytes(number) => {
+                    let data = note(number)?.message.data.clone();
+                    Box::new(move || bytes_view(&data))
+                }
             };
-            let bytes = bytes.to_vec();
             let entry = Prepared {
                 size,
                 view: known.and_then(|known| known.view.clone()),
                 busy: true,
             };
             self.network.prepared.insert((id, part), entry);
-            self.jobs.spawn_blocking(
-                move || view(&headers, &bytes),
-                move |model, view| {
-                    // Another exchange may have been selected meanwhile.
-                    if let Some(known) = model.network.prepared.get_mut(&(id, part)) {
-                        known.busy = false;
-                        known.view = Some(Arc::new(view));
-                    }
-                },
-            );
+            self.jobs.spawn_blocking(prepare, move |model, view| {
+                // Another exchange may have been selected meanwhile.
+                if let Some(known) = model.network.prepared.get_mut(&(id, part)) {
+                    known.busy = false;
+                    known.view = Some(Arc::new(view));
+                }
+            });
         }
         self.network.prepared.get(&(id, part))?.view.clone()
     }

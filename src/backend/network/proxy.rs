@@ -23,6 +23,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use super::certificate::{Authority, provider};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::events::Channel;
+use crate::text::events::{self, Protocol};
 use crate::text::http::{self, Chunks, Framing, Head, Headers};
 use crate::text::time;
 use crate::text::websocket::{self, Messages};
@@ -63,7 +64,7 @@ pub enum Event {
         /// Milliseconds since 1970.
         time: i64,
         message: websocket::Message,
-        about: websocket::Event,
+        about: events::Event,
     },
     Responded {
         id: u64,
@@ -302,7 +303,7 @@ enum Next {
 struct Sockets {
     sent: Messages,
     received: Messages,
-    socket_io: bool,
+    protocol: Protocol,
 }
 
 impl Proxy {
@@ -489,7 +490,7 @@ impl Proxy {
         sockets: Option<Box<Sockets>>,
     ) {
         let (sent, received) = match sockets {
-            Some(s) => (Some((s.sent, s.socket_io)), Some((s.received, s.socket_io))),
+            Some(s) => (Some((s.sent, s.protocol)), Some((s.received, s.protocol))),
             None => (None, None),
         };
         let up = self.copy(id, true, &mut client_reader, &mut server_writer, sent);
@@ -504,7 +505,7 @@ impl Proxy {
         sent: bool,
         reader: &mut (impl AsyncRead + Unpin),
         writer: &mut (impl AsyncWrite + Unpin),
-        mut messages: Option<(Messages, bool)>,
+        mut messages: Option<(Messages, Protocol)>,
     ) -> io::Result<()> {
         let mut buffer = Vec::with_capacity(PIECE);
         loop {
@@ -519,13 +520,13 @@ impl Proxy {
                 data: Vec::new(),
             });
             // Reported first, so that an answer never comes before its question.
-            if let Some((messages, socket_io)) = &mut messages {
+            if let Some((messages, protocol)) = &mut messages {
                 for message in messages.feed(&buffer) {
                     self.events.send(Event::Message {
                         id,
                         sent,
                         time: time::now_ms(),
-                        about: websocket::describe(&message, *socket_io),
+                        about: events::describe(&message, *protocol),
                         message,
                     });
                 }
@@ -767,7 +768,7 @@ impl Proxy {
     ) -> io::Result<Next> {
         let request = http::request_framing(&head.headers);
         let request = request.ok_or_else(|| bad("неверная длина тела запроса"))?;
-        let socket_io = websocket::is_socket_io(&head.first);
+        let address = head.first.clone();
         let recorder = |sent| Recorder {
             proxy: self,
             id,
@@ -833,7 +834,7 @@ impl Proxy {
                         Box::new(Sockets {
                             sent: Messages::new(compression, true),
                             received: Messages::new(compression, false),
-                            socket_io,
+                            protocol: Protocol::new(&address, &head.headers),
                         })
                     });
                     return Ok(Next::Switched(sockets));

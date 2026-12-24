@@ -93,6 +93,17 @@ impl World {
                     new.messages.push((true, "resent".into()));
                     (id, new)
                 }
+                Event::Http2 { id } => {
+                    let mut new = at(id).unwrap();
+                    new.messages.push((false, "http2".into()));
+                    (id, new)
+                }
+                Event::Trailers { id, headers } => {
+                    let mut new = at(id).unwrap();
+                    let status = http::header(&headers, "grpc-status").unwrap_or("?");
+                    new.messages.push((false, format!("trailers {status}")));
+                    (id, new)
+                }
                 Event::Ruled { id, rule } => {
                     let mut new = at(id).unwrap();
                     new.messages.push((false, format!("rule {rule}")));
@@ -136,7 +147,7 @@ impl World {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let answers: Vec<String> = answers.iter().map(|a| a.to_string()).collect();
-        let config = tls.map(|authority| authority.server_config("localhost").unwrap());
+        let config = tls.map(|authority| authority.server_config("localhost", false).unwrap());
         tokio::spawn(async move {
             while let Ok((stream, _)) = listener.accept().await {
                 let (config, answers) = (config.clone(), answers.clone());
@@ -636,4 +647,108 @@ async fn sends_requests_of_its_own() {
     );
     assert_eq!(seen[1].end, Some(None));
     assert!(seen[2].status.is_none() && seen[2].end.clone().unwrap().is_some());
+}
+
+#[tokio::test]
+async fn takes_http2_apart_stream_by_stream() {
+    let world = World::new("two").await;
+    // A server that says back what it was told, as a gRPC call that fails at the end.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = world.outside.server_config("localhost", true).unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let config = config.clone();
+            tokio::spawn(async move {
+                let Ok(stream) = TlsAcceptor::from(config).accept(stream).await else {
+                    return;
+                };
+                let mut connection = h2::server::handshake(stream).await.unwrap();
+                while let Some(Ok((request, mut respond))) = connection.accept().await {
+                    tokio::spawn(async move {
+                        let mut body = request.into_body();
+                        let mut all = Vec::new();
+                        while let Some(Ok(chunk)) = body.data().await {
+                            let _ = body.flow_control().release_capacity(chunk.len());
+                            all.extend_from_slice(&chunk);
+                        }
+                        let response = ::http::Response::builder()
+                            .header("content-type", "application/grpc")
+                            .body(())
+                            .unwrap();
+                        let mut send = respond.send_response(response, false).unwrap();
+                        send.send_data(all.into(), false).unwrap();
+                        let mut trailers = ::http::HeaderMap::new();
+                        trailers.insert("grpc-status", "5".parse().unwrap());
+                        send.send_trailers(trailers).unwrap();
+                    });
+                }
+            });
+        }
+    });
+
+    world.proxy.set_decrypt(true);
+    let stream = world.secure(port, &world.authority, &["h2"]).await.unwrap();
+    let (mut client, connection) = h2::client::handshake(stream).await.unwrap();
+    tokio::spawn(connection);
+    let mut call = async |path: &str, body: &'static [u8]| {
+        let request = ::http::Request::post(format!("https://localhost:{port}{path}"))
+            .header("content-type", "application/grpc")
+            .body(())
+            .unwrap();
+        let (response, mut send) = client.send_request(request, false).unwrap();
+        send.send_data(body.into(), true).unwrap();
+        let response = response.await.unwrap();
+        let status = response.status().as_u16();
+        let mut body = response.into_body();
+        let mut all = Vec::new();
+        while let Some(chunk) = body.data().await {
+            let chunk = chunk.unwrap();
+            let _ = body.flow_control().release_capacity(chunk.len());
+            all.extend_from_slice(&chunk);
+        }
+        let trailers = body.trailers().await.unwrap().unwrap();
+        (
+            status,
+            all,
+            trailers["grpc-status"].to_str().unwrap().to_string(),
+        )
+    };
+    let message = b"\0\0\0\0\x06\x0a\x02hi\x10\x07";
+    assert_eq!(
+        call("/shop.Cart/Get", message).await,
+        (200, message.to_vec(), "5".into())
+    );
+    // A rule answers the second call, on the same connection.
+    world.proxy.set_rules(vec![Rule {
+        pattern: "/shop.Cart/Add".into(),
+        status: 200,
+        body: "своё".into(),
+        ..Default::default()
+    }]);
+    let request = ::http::Request::post(format!("https://localhost:{port}/shop.Cart/Add"));
+    let (response, _) = client
+        .send_request(request.body(()).unwrap(), true)
+        .unwrap();
+    let mut body = response.await.unwrap().into_body();
+    assert_eq!(body.data().await.unwrap().unwrap(), "своё".as_bytes());
+
+    let seen = world.wait(2).await;
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(
+        seen[0].url,
+        format!("https://localhost:{port}/shop.Cart/Get")
+    );
+    assert_eq!(
+        (seen[0].status, seen[0].end.clone()),
+        (Some(200), Some(None))
+    );
+    assert_eq!(
+        (seen[0].sent.1.as_slice(), seen[0].received.1.as_slice()),
+        (&message[..], &message[..])
+    );
+    let notes: Vec<&str> = seen[0].messages.iter().map(|m| m.1.as_str()).collect();
+    assert_eq!(notes, ["http2", "trailers 5"]);
+    assert_eq!(seen[1].received.1, "своё".as_bytes());
+    assert!(seen[1].messages.iter().any(|m| m.1.starts_with("rule ")));
 }

@@ -69,6 +69,10 @@ pub enum Event {
     },
     /// The request was sent from the inspector, not by an application.
     Resent { id: u64 },
+    /// The exchange is a stream of HTTP/2.
+    Http2 { id: u64 },
+    /// Headers that came after the body of the response.
+    Trailers { id: u64, headers: Headers },
     /// A rule of the user has taken the request over.
     Ruled {
         id: u64,
@@ -101,6 +105,8 @@ pub struct Proxy {
     events: Channel<Event>,
     authority: Arc<Authority>,
     connector: TlsConnector,
+    /// For servers that are spoken to in HTTP/2.
+    connector_two: TlsConnector,
     /// Whether to open HTTPS at all.
     decrypt: AtomicBool,
     /// Hosts whose applications did not accept the certificate; they are left alone.
@@ -353,10 +359,13 @@ impl Proxy {
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let mut config_two = config.clone();
+        config_two.alpn_protocols = vec![b"h2".to_vec()];
         Ok(Self {
             events,
             authority,
             connector: TlsConnector::from(Arc::new(config)),
+            connector_two: TlsConnector::from(Arc::new(config_two)),
             decrypt: AtomicBool::new(false),
             refused: Default::default(),
             dropped: Default::default(),
@@ -549,7 +558,13 @@ impl Proxy {
     }
 
     /// The application asked for a connection to a server, most likely for HTTPS.
-    async fn tunnel(&self, mut client: TcpStream, mut first: Vec<u8>, host: String, port: u16) {
+    async fn tunnel(
+        self: &Arc<Self>,
+        mut client: TcpStream,
+        mut first: Vec<u8>,
+        host: String,
+        port: u16,
+    ) {
         let mut target = Target {
             scheme: "https",
             host,
@@ -677,11 +692,11 @@ impl Proxy {
     }
 
     /// Waits for the application's whole greeting. Returns the host it names and whether it can
-    /// speak HTTP/1.1, or None if this is not TLS after all.
+    /// speak HTTP/1.1 and HTTP/2, or None if this is not TLS after all.
     async fn greeting(
         client: &mut TcpStream,
         first: &mut Vec<u8>,
-    ) -> Option<(Option<String>, bool)> {
+    ) -> Option<(Option<String>, bool, bool)> {
         let mut acceptor = rustls::server::Acceptor::default();
         let mut fed = 0;
         loop {
@@ -694,10 +709,10 @@ impl Proxy {
             fed = first.len();
             if let Some(accepted) = acceptor.accept().ok()? {
                 let hello = accepted.client_hello();
-                let http1 = hello
-                    .alpn()
-                    .is_none_or(|mut protocols| protocols.any(|p| p == b"http/1.1"));
-                return Some((hello.server_name().map(String::from), http1));
+                let offers = |name: &[u8]| hello.alpn().map(|mut all| all.any(|p| p == name));
+                let http1 = offers(b"http/1.1").unwrap_or(true);
+                let two = offers(b"h2").unwrap_or(false);
+                return Some((hello.server_name().map(String::from), http1, two));
             }
             if first.len() > MAX_HEAD || !fill(client, first).await.ok()? {
                 return None;
@@ -706,7 +721,7 @@ impl Proxy {
     }
 
     async fn tls(
-        &self,
+        self: &Arc<Self>,
         mut client: TcpStream,
         mut first: Vec<u8>,
         target: Target,
@@ -717,26 +732,39 @@ impl Proxy {
             return self.pass(client, first, target, server, None).await;
         }
         let greeting = Self::greeting(&mut client, &mut first).await;
-        let Some((name, http1)) = greeting else {
+        let Some((name, http1, two)) = greeting else {
             return self.pass(client, first, target, server, None).await;
         };
-        if !http1 {
-            // gRPC, for example.
-            let note = "Только HTTP/2: содержимое не показывается";
+        if !http1 && !two {
+            let note = "Неизвестный протокол: содержимое не показывается";
             return self.pass(client, first, target, server, Some(note)).await;
         }
+        // HTTP/2 is spoken only with those who know nothing else: gRPC, for example.
+        let two = !http1;
         let name = name.unwrap_or_else(|| target.host.clone());
+        let connector = if two {
+            &self.connector_two
+        } else {
+            &self.connector
+        };
         let secured = match ServerName::try_from(name.clone()) {
-            Ok(server_name) => self.connector.connect(server_name, server).await,
+            Ok(server_name) => connector.connect(server_name, server).await,
             Err(e) => Err(io::Error::new(io::ErrorKind::InvalidInput, e)),
         };
-        let config = self.authority.server_config(&name);
+        // A server that does not take up HTTP/2 cannot be spoken to in the application's stead.
+        let agreed = |server: &tokio_rustls::client::TlsStream<TcpStream>| {
+            !two || server.get_ref().1.alpn_protocol() == Some(b"h2")
+        };
+        let config = self.authority.server_config(&name, two);
         let (server, config) = match (secured, config) {
-            (Ok(server), Ok(config)) => (server, config),
+            (Ok(server), Ok(config)) if agreed(&server) => (server, config),
             // The server has a certificate this computer does not trust or wants one itself.
             // Whether to accept that is up to the application.
             _ => {
-                let note = "Сертификат сервера не проверен: содержимое не показывается";
+                let note = match two {
+                    true => "Сервер не принял HTTP/2 от инспектора: содержимое не показывается",
+                    false => "Сертификат сервера не проверен: содержимое не показывается",
+                };
                 return match self.connect(&target).await {
                     Ok(server) => self.pass(client, first, target, server, Some(note)).await,
                     Err(e) => {
@@ -750,8 +778,12 @@ impl Proxy {
         match TlsAcceptor::from(config).accept(client).await {
             Ok(client) => {
                 self.dropped.lock().unwrap().remove(&target.host);
-                self.serve(client, Some(target), Some(Box::new(server)), false)
-                    .await;
+                if two {
+                    self.serve_two(client, target, server).await;
+                } else {
+                    self.serve(client, Some(target), Some(Box::new(server)), false)
+                        .await;
+                }
             }
             Err(e) => {
                 let id = self.started(&target, "CONNECT", "", Vec::new());
@@ -1203,6 +1235,9 @@ fn is_refusal(error: &io::Error) -> bool {
         ),
     }
 }
+
+#[path = "proxy_two.rs"]
+mod two;
 
 #[cfg(test)]
 #[path = "proxy_tests.rs"]

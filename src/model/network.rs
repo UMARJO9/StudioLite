@@ -120,6 +120,8 @@ pub struct Exchange {
     pub resent: bool,
     /// The name of the GraphQL operation, if this is one.
     pub operation: Option<String>,
+    /// A stream of HTTP/2.
+    pub http2: bool,
 }
 
 /// A request being changed before it is sent from the inspector.
@@ -372,6 +374,7 @@ impl Network {
                     rule: None,
                     resent: false,
                     operation: None,
+                    http2: false,
                 };
                 // Two that start at once may be reported in the other order.
                 let place = self.exchanges.partition_point(|e| e.id < id);
@@ -429,6 +432,17 @@ impl Network {
                     self.select(Some(id));
                 }
             }
+            Event::Http2 { id } => {
+                if let Some(exchange) = self.get_mut(base + id) {
+                    exchange.http2 = true;
+                }
+            }
+            Event::Trailers { id, headers } => {
+                if let Some(exchange) = self.get_mut(base + id) {
+                    exchange.error = traffic::grpc_error(&headers);
+                    exchange.response.headers.extend(headers);
+                }
+            }
             Event::Ruled { id, rule } => {
                 if let Some(exchange) = self.get_mut(base + id) {
                     exchange.rule = Some(rule);
@@ -456,6 +470,8 @@ impl Network {
                             ..Default::default()
                         });
                     }
+                    // A gRPC call that fails at once says so in its first headers.
+                    exchange.error = traffic::grpc_error(&headers);
                     exchange.response.headers = headers;
                 }
                 self.socket_names = names;
@@ -463,7 +479,10 @@ impl Network {
             Event::Finished { id, at, error } => {
                 if let Some(exchange) = self.get_mut(base + id) {
                     exchange.finished = Some(at);
-                    exchange.error = error;
+                    // A gRPC call may have told how it failed already.
+                    if error.is_some() {
+                        exchange.error = error;
+                    }
                 }
             }
         }
@@ -727,6 +746,10 @@ impl Model {
         let Some(exchange) = self.network.get(id) else {
             return;
         };
+        if http::media_type(&exchange.request.headers).starts_with("application/grpc") {
+            let text = "Вызов gRPC повторить нельзя: он идёт по HTTP/2";
+            return self.toasts.warning(text.to_string());
+        }
         if exchange.request.body.len() as u64 >= MAX_BODY {
             let text = "Тело запроса больше 2 МБ и сохранено не целиком: повторить нельзя";
             return self.toasts.warning(text.to_string());

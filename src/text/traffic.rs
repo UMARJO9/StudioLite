@@ -132,6 +132,78 @@ pub fn graphql_operation(body: &[u8]) -> Option<String> {
     valid.then(|| name.to_string())
 }
 
+/// The messages of a gRPC body as JSON. Each one comes with a mark of compression and its
+/// length before it; what is inside is Protobuf, whose fields have numbers and no names.
+pub fn grpc_messages(body: &[u8], encoding: &str) -> String {
+    let mut messages = Vec::new();
+    let mut rest = body;
+    while rest.len() >= 5 {
+        let length = u32::from_be_bytes([rest[1], rest[2], rest[3], rest[4]]) as usize;
+        // The end of a large body was not kept.
+        let Some(data) = rest.get(5..5 + length) else {
+            messages.push(serde_json::json!("…сообщение сохранено не целиком"));
+            break;
+        };
+        let unpacked = match (rest[0], encoding.trim()) {
+            (0, _) => Some(data.to_vec()),
+            (_, "gzip") => super::http::unpack(flate2::read::MultiGzDecoder::new(data)),
+            (_, "deflate") => super::http::unpack(flate2::read::ZlibDecoder::new(data)),
+            _ => None,
+        };
+        rest = &rest[5 + length..];
+        messages.push(match unpacked {
+            None => serde_json::json!(format!("сжато «{encoding}», {length} байт")),
+            Some(data) if data.is_empty() => serde_json::json!({}),
+            Some(data) => match super::binary::protobuf(&data) {
+                Some(value) => value,
+                None => serde_json::json!(format!("не Protobuf, {} байт", data.len())),
+            },
+        });
+    }
+    let value = match messages.len() {
+        1 => messages.remove(0),
+        _ => serde_json::Value::Array(messages),
+    };
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
+/// How a gRPC call has gone wrong, by the headers at its end. None if it went well or this is
+/// not gRPC.
+pub fn grpc_error(headers: &[(String, String)]) -> Option<String> {
+    let get = |name: &str| {
+        headers
+            .iter()
+            .find(|pair| pair.0.eq_ignore_ascii_case(name))
+    };
+    let status = get("grpc-status")?.1.trim();
+    let name = match status {
+        "0" => return None,
+        "1" => "CANCELLED",
+        "2" => "UNKNOWN",
+        "3" => "INVALID_ARGUMENT",
+        "4" => "DEADLINE_EXCEEDED",
+        "5" => "NOT_FOUND",
+        "6" => "ALREADY_EXISTS",
+        "7" => "PERMISSION_DENIED",
+        "8" => "RESOURCE_EXHAUSTED",
+        "9" => "FAILED_PRECONDITION",
+        "10" => "ABORTED",
+        "11" => "OUT_OF_RANGE",
+        "12" => "UNIMPLEMENTED",
+        "13" => "INTERNAL",
+        "14" => "UNAVAILABLE",
+        "15" => "DATA_LOSS",
+        "16" => "UNAUTHENTICATED",
+        _ => "",
+    };
+    let message = get("grpc-message").map(|pair| super::http::percent_decoded(&pair.1));
+    let mut text = format!("gRPC: ошибка {status} {name}").trim().to_string();
+    if let Some(message) = message.filter(|message| !message.is_empty()) {
+        text = format!("{text} — {message}");
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -187,5 +259,35 @@ mod tests {
         ] {
             assert_eq!(name(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn reads_grpc() {
+        // Field 1 is the text "hi", field 2 is the number 7.
+        let message = [0x0a, 2, b'h', b'i', 0x10, 7];
+        let mut body = vec![0, 0, 0, 0, 6];
+        body.extend(message);
+        let one: serde_json::Value = serde_json::from_str(&grpc_messages(&body, "")).unwrap();
+        assert!(one.is_object(), "{one}");
+        assert!(one.to_string().contains("hi") && one.to_string().contains('7'));
+        // Two of them, and a third that was cut.
+        body.extend([0, 0, 0, 0, 6]);
+        body.extend(message);
+        body.extend([0, 0, 0, 0, 9, 1]);
+        let many: serde_json::Value = serde_json::from_str(&grpc_messages(&body, "")).unwrap();
+        assert_eq!(many.as_array().unwrap().len(), 3);
+        assert_eq!(grpc_messages(&[], ""), "[]");
+
+        let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
+        let failed = [
+            pair("grpc-status", "5"),
+            pair("Grpc-Message", "no%20such%20cart"),
+        ];
+        assert_eq!(
+            grpc_error(&failed).as_deref(),
+            Some("gRPC: ошибка 5 NOT_FOUND — no such cart")
+        );
+        assert_eq!(grpc_error(&[pair("grpc-status", "0")]), None);
+        assert_eq!(grpc_error(&[pair("content-type", "x")]), None);
     }
 }

@@ -39,6 +39,9 @@ brotli-decompressor = "6"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case"] }
 qrcodegen = "1.8"
 getrandom = "0.4"
+h2 = "0.4"
+http = "1"
+bytes = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

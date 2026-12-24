@@ -1506,6 +1506,9 @@ fn overview(ui: &mut Ui, exchange: &Exchange) {
         if exchange.resent {
             fact("Источник", "повтор из StudioLite".into());
         }
+        if exchange.http2 {
+            fact("Протокол", "HTTP/2".into());
+        }
         fact("Всего", milliseconds(exchange.duration()));
         if let Some(responded) = exchange.responded {
             let waited = responded.saturating_duration_since(exchange.started);

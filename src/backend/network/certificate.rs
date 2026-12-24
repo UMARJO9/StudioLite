@@ -30,7 +30,8 @@ pub struct Authority {
     pem: String,
     /// One key serves all hosts: making a key for each would slow down the first request.
     host_key: KeyPair,
-    hosts: Mutex<HashMap<String, Arc<ServerConfig>>>,
+    /// By host and whether it is for HTTP/2.
+    hosts: Mutex<HashMap<(String, bool), Arc<ServerConfig>>>,
 }
 
 fn authority_params() -> AppResult<CertificateParams> {
@@ -99,8 +100,10 @@ impl Authority {
     }
 
     /// What to answer an application with that wants to talk to `host`.
-    pub fn server_config(&self, host: &str) -> AppResult<Arc<ServerConfig>> {
-        if let Some(config) = self.hosts.lock().unwrap().get(host) {
+    /// `two` is for HTTP/2 instead of HTTP/1.1.
+    pub fn server_config(&self, host: &str, two: bool) -> AppResult<Arc<ServerConfig>> {
+        let place = (host.to_string(), two);
+        if let Some(config) = self.hosts.lock().unwrap().get(&place) {
             return Ok(config.clone());
         }
         let mut params = CertificateParams::new(vec![host.to_string()]).map_err(failed)?;
@@ -121,10 +124,11 @@ impl Authority {
             .with_no_client_auth()
             .with_single_cert(vec![certificate.der().clone()], key.into())
             .map_err(failed)?;
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        let protocol: &[u8] = if two { b"h2" } else { b"http/1.1" };
+        config.alpn_protocols = vec![protocol.to_vec()];
         let config = Arc::new(config);
         let mut hosts = self.hosts.lock().unwrap();
-        hosts.insert(host.to_string(), config.clone());
+        hosts.insert(place, config.clone());
         Ok(config)
     }
 }
@@ -150,8 +154,8 @@ mod tests {
             let key = std::fs::metadata(folder.join("network-ca.key")).unwrap();
             assert_eq!(key.permissions().mode() & 0o777, 0o600);
         }
-        assert!(second.server_config("example.com").is_ok());
-        assert!(second.server_config("10.0.0.1").is_ok());
+        assert!(second.server_config("example.com", false).is_ok());
+        assert!(second.server_config("10.0.0.1", true).is_ok());
         std::fs::remove_dir_all(&folder).unwrap();
     }
 }

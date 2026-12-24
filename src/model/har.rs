@@ -48,10 +48,11 @@ fn entry(exchange: &Exchange) -> Value {
         .map_or(total, |at| at.saturating_duration_since(exchange.started));
     let query = exchange.path.split_once('?').map_or("", |(_, query)| query);
     let pair = |(name, value): (String, String)| json!({"name": name, "value": value});
+    let version = if exchange.http2 { "HTTP/2" } else { "HTTP/1.1" };
     let mut request = json!({
         "method": exchange.method,
         "url": exchange.url(),
-        "httpVersion": "HTTP/1.1",
+        "httpVersion": version,
         "headers": headers_json(&exchange.request.headers),
         "queryString": http::query_pairs(query).into_iter().map(pair).collect::<Value>(),
         "cookies": [],
@@ -71,7 +72,7 @@ fn entry(exchange: &Exchange) -> Value {
         "response": {
             "status": status,
             "statusText": http::reason(status),
-            "httpVersion": "HTTP/1.1",
+            "httpVersion": version,
             "headers": headers_json(&exchange.response.headers),
             "cookies": [],
             "content": content(&exchange.response).1,
@@ -124,6 +125,12 @@ pub fn export<'a>(exchanges: impl Iterator<Item = &'a Exchange>) -> Value {
         "creator": {"name": "StudioLite", "version": env!("CARGO_PKG_VERSION")},
         "entries": entries,
     }})
+}
+
+/// `HTTP/2`, `h2`, `http/2.0`
+fn is_two(version: &str) -> bool {
+    let version = version.to_ascii_lowercase();
+    version == "h2" || version.starts_with("http/2")
 }
 
 fn headers_of(value: &Value) -> Headers {
@@ -198,6 +205,7 @@ fn exchange_of(entry: &Value, id: u64, now: Instant) -> Option<Exchange> {
         rule: None,
         resent: false,
         operation: None,
+        http2: request["httpVersion"].as_str().is_some_and(is_two),
     };
     if let Some(messages) = entry["_webSocketMessages"].as_array() {
         let address = format!("GET {} HTTP/1.1", exchange.path);

@@ -373,6 +373,13 @@ pub fn readable(headers: &Headers, bytes: &[u8]) -> Body {
     if media.starts_with("image/") && !media.contains("svg") {
         return Body::Image(bytes);
     }
+    if media.starts_with("application/grpc") {
+        let packed = header(headers, "grpc-encoding").unwrap_or("");
+        return Body::Text {
+            name: "body.json",
+            text: super::traffic::grpc_messages(&bytes, packed),
+        };
+    }
     let text = match as_text(bytes) {
         Ok(text) => text,
         Err(bytes) => return Body::Binary(hex_table(&bytes)),
@@ -520,7 +527,7 @@ pub fn hex_table(bytes: &[u8]) -> String {
     result
 }
 
-fn percent_decoded(text: &str) -> String {
+pub(crate) fn percent_decoded(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut result = Vec::with_capacity(bytes.len());
     let mut at = 0;

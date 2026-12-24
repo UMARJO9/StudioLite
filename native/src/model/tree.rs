@@ -32,7 +32,10 @@ impl Tree {
     }
 
     pub(super) fn reset(&mut self) {
-        *self = Self { generation: self.generation + 1, ..Default::default() };
+        *self = Self {
+            generation: self.generation + 1,
+            ..Default::default()
+        };
     }
 
     fn rebuild(&mut self, root: &str) {
@@ -45,7 +48,11 @@ impl Tree {
             };
             let expanded = entry.is_dir && self.expanded.contains(&entry.path);
             let depth = stack.len() - 1;
-            self.rows.push(TreeRow { entry: entry.clone(), depth, expanded });
+            self.rows.push(TreeRow {
+                entry: entry.clone(),
+                depth,
+                expanded,
+            });
             if expanded {
                 stack.push(self.children.get(&entry.path).into_iter().flatten());
             }
@@ -62,8 +69,10 @@ impl Model {
         if self.tree.loading() {
             return;
         }
-        let folders: Vec<String> =
-            [root].into_iter().chain(self.tree.expanded.iter().cloned()).collect();
+        let folders: Vec<String> = [root]
+            .into_iter()
+            .chain(self.tree.expanded.iter().cloned())
+            .collect();
         self.tree.pending = folders.len();
         for folder in folders {
             self.load_folder(folder, |model, _| model.tree.pending -= 1);
@@ -71,18 +80,23 @@ impl Model {
     }
 
     /// `done` gets whether the folder could be read. Not called if the project was switched.
-    fn load_folder(&mut self, folder: String, done: impl FnOnce(&mut Model, bool) + Send + 'static) {
+    fn load_folder(
+        &mut self,
+        folder: String,
+        done: impl FnOnce(&mut Model, bool) + Send + 'static,
+    ) {
         let Some(root) = self.project.path().map(String::from) else {
             return;
         };
         let generation = self.tree.generation;
-        self.jobs.spawn(fs::read_dir(root, folder.clone()), move |model, result| {
-            if model.tree.generation == generation {
-                let ok = result.is_ok();
-                model.folder_loaded(folder, result);
-                done(model, ok);
-            }
-        });
+        self.jobs
+            .spawn(fs::read_dir(root, folder.clone()), move |model, result| {
+                if model.tree.generation == generation {
+                    let ok = result.is_ok();
+                    model.folder_loaded(folder, result);
+                    done(model, ok);
+                }
+            });
     }
 
     fn folder_loaded(&mut self, folder: String, result: Result<Vec<FileEntry>, AppError>) {
@@ -113,7 +127,9 @@ impl Model {
                 let name = entry.name.clone();
                 self.load_folder(path, move |model, ok| {
                     if !ok {
-                        model.toasts.warning(format!("Не удалось прочитать папку {name}"));
+                        model
+                            .toasts
+                            .warning(format!("Не удалось прочитать папку {name}"));
                     }
                 });
             }
@@ -134,21 +150,23 @@ impl Model {
 
     pub fn open_in_system(&mut self, path: String) {
         if let Some(root) = self.project.path().map(String::from) {
-            self.jobs.spawn(fs::open_in_system(root, path), |model, result| {
-                if let Err(e) = result {
-                    model.toasts.error("Открыть в системе", e);
-                }
-            });
+            self.jobs
+                .spawn(fs::open_in_system(root, path), |model, result| {
+                    if let Err(e) = result {
+                        model.toasts.error("Открыть в системе", e);
+                    }
+                });
         }
     }
 
     pub fn reveal_in_file_manager(&mut self, path: String) {
         if let Some(root) = self.project.path().map(String::from) {
-            self.jobs.spawn(fs::reveal_in_file_manager(root, path), |model, result| {
-                if let Err(e) = result {
-                    model.toasts.error("Показать в проводнике", e);
-                }
-            });
+            self.jobs
+                .spawn(fs::reveal_in_file_manager(root, path), |model, result| {
+                    if let Err(e) = result {
+                        model.toasts.error("Показать в проводнике", e);
+                    }
+                });
         }
     }
 }

@@ -10,14 +10,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use serde::{Deserialize, Serialize};
 use crate::backend::events::Channel;
+use serde::{Deserialize, Serialize};
 
+use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::project_dir;
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, command as new_command, run_streaming_with_input,
 };
-use crate::backend::error::{AppError, AppResult};
 
 /// Chats that are waiting for an answer, by chat id. Several may run at once.
 #[derive(Default)]
@@ -158,7 +158,9 @@ fn validate_images(images: &[ChatImage]) -> AppResult<()> {
             return Err(AppError::InvalidArgument("повреждённое изображение".into()));
         }
         if image.data.len() > MAX_IMAGE_BASE64_LEN {
-            return Err(AppError::InvalidArgument("изображение слишком большое".into()));
+            return Err(AppError::InvalidArgument(
+                "изображение слишком большое".into(),
+            ));
         }
     }
     Ok(())
@@ -195,7 +197,11 @@ pub struct ChatRunResult {
 
 fn executable_names(name: &str) -> Vec<String> {
     if cfg!(windows) {
-        vec![format!("{name}.exe"), format!("{name}.cmd"), name.to_string()]
+        vec![
+            format!("{name}.exe"),
+            format!("{name}.cmd"),
+            name.to_string(),
+        ]
     } else {
         vec![name.to_string()]
     }
@@ -398,7 +404,10 @@ mod tests {
                 "{bad} must be rejected"
             );
         }
-        assert!(matches!(resolve_cli("  "), Err(AppError::ChatCliNotFound(_))));
+        assert!(matches!(
+            resolve_cli("  "),
+            Err(AppError::ChatCliNotFound(_))
+        ));
         assert!(matches!(
             resolve_cli("no-such-program-studiolite"),
             Err(AppError::ChatCliNotFound(_))
@@ -466,7 +475,10 @@ mod tests {
         // An image alone is a valid message: no empty text block is added.
         let only_image: serde_json::Value =
             serde_json::from_slice(&message_with_images("  ", &images)).unwrap();
-        assert_eq!(only_image["message"]["content"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            only_image["message"]["content"].as_array().unwrap().len(),
+            1
+        );
     }
 
     #[test]

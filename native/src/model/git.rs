@@ -27,12 +27,17 @@ pub struct Git {
 
 impl Git {
     pub(super) fn reset(&mut self) {
-        *self = Self { generation: self.generation + 1, ..Default::default() };
+        *self = Self {
+            generation: self.generation + 1,
+            ..Default::default()
+        };
     }
 
     fn show(&mut self, commits: Vec<Commit>) {
         self.refs = commits.iter().map(|c| git_refs::parse(&c.refs)).collect();
-        let links = commits.iter().map(|c| (c.hash.as_str(), c.parents.as_slice()));
+        let links = commits
+            .iter()
+            .map(|c| (c.hash.as_str(), c.parents.as_slice()));
         self.graph = git_graph::layout(links);
         self.commits = commits;
     }
@@ -41,7 +46,11 @@ impl Git {
 impl Model {
     /// The open project if it is in a git repository.
     fn repository(&self) -> Option<String> {
-        self.project.info.as_ref().filter(|info| info.is_git_repo).map(|info| info.path.clone())
+        self.project
+            .info
+            .as_ref()
+            .filter(|info| info.is_git_repo)
+            .map(|info| info.path.clone())
     }
 
     pub fn refresh_git_status(&mut self) {
@@ -49,7 +58,9 @@ impl Model {
             return;
         };
         let info = self.project.info.as_ref();
-        let root = info.and_then(|info| info.git_root.clone()).unwrap_or_else(|| path.clone());
+        let root = info
+            .and_then(|info| info.git_root.clone())
+            .unwrap_or_else(|| path.clone());
         let generation = self.git.generation;
         let work = async move {
             let (branch, status) =
@@ -90,25 +101,27 @@ impl Model {
         };
         let generation = self.git.generation;
         self.git.loading = true;
-        self.jobs.spawn(git::git_log(path, skip, limit), move |model, result| {
-            if model.git.generation != generation {
-                return;
-            }
-            model.git.loading = false;
-            match result {
-                Ok(page) => {
-                    model.git.has_more = page.len() == limit as usize;
-                    let mut commits = Vec::new();
-                    if skip > 0 {
-                        commits = std::mem::take(&mut model.git.commits);
-                    }
-                    // Refs may have moved between requests; never show the same commit twice.
-                    let known: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
-                    commits.extend(page.into_iter().filter(|c| !known.contains(&c.hash)));
-                    model.git.show(commits);
+        self.jobs
+            .spawn(git::git_log(path, skip, limit), move |model, result| {
+                if model.git.generation != generation {
+                    return;
                 }
-                Err(e) => model.toasts.error("Git-граф", e),
-            }
-        });
+                model.git.loading = false;
+                match result {
+                    Ok(page) => {
+                        model.git.has_more = page.len() == limit as usize;
+                        let mut commits = Vec::new();
+                        if skip > 0 {
+                            commits = std::mem::take(&mut model.git.commits);
+                        }
+                        // Refs may have moved between requests; never show the same commit twice.
+                        let known: HashSet<String> =
+                            commits.iter().map(|c| c.hash.clone()).collect();
+                        commits.extend(page.into_iter().filter(|c| !known.contains(&c.hash)));
+                        model.git.show(commits);
+                    }
+                    Err(e) => model.toasts.error("Git-граф", e),
+                }
+            });
     }
 }

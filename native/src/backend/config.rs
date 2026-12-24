@@ -57,10 +57,16 @@ impl BuildConfig {
                 && !s.starts_with('-')
         };
         if !ok(&self.module, &[':']) {
-            return Err(AppError::InvalidArgument(format!("module «{}»", self.module)));
+            return Err(AppError::InvalidArgument(format!(
+                "module «{}»",
+                self.module
+            )));
         }
         if !ok(&self.variant, &[]) {
-            return Err(AppError::InvalidArgument(format!("variant «{}»", self.variant)));
+            return Err(AppError::InvalidArgument(format!(
+                "variant «{}»",
+                self.variant
+            )));
         }
         Ok(())
     }

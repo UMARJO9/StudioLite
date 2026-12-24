@@ -42,13 +42,20 @@ async fn load() -> ShellEnv {
     if std::env::var_os("TERM").is_some_and(|v| !v.is_empty()) {
         return ShellEnv::default();
     }
-    let default = if cfg!(target_os = "macos") { "/bin/zsh" } else { "/bin/bash" };
+    let default = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/bash"
+    };
     let shell = std::env::var("SHELL")
         .ok()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| default.into());
     match unix::read(&shell).await {
-        Some(vars) => ShellEnv { shell: Some(shell), vars },
+        Some(vars) => ShellEnv {
+            shell: Some(shell),
+            vars,
+        },
         None => ShellEnv::default(),
     }
 }
@@ -134,17 +141,22 @@ mod unix {
         use super::*;
 
         fn get<'a>(vars: &'a [(String, String)], name: &str) -> Option<&'a str> {
-            vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+            vars.iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
         }
 
         #[test]
         fn parses_both_output_formats() {
-            let zero = format!("welcome!\n{MARK}\nA=1\0KEY=line1\nX=not a variable\0PWD=/tmp\0{MARK}\n");
+            let zero =
+                format!("welcome!\n{MARK}\nA=1\0KEY=line1\nX=not a variable\0PWD=/tmp\0{MARK}\n");
             let vars = parse(&zero).unwrap();
             assert_eq!(get(&vars, "KEY"), Some("line1\nX=not a variable"));
             assert_eq!(get(&vars, "PWD"), None);
 
-            let plain = format!("{MARK}\nA=1\nKEY=line1\nline two\nBASH_FUNC_f%%=() {{ echo\n}}\nB=2\n{MARK}\n");
+            let plain = format!(
+                "{MARK}\nA=1\nKEY=line1\nline two\nBASH_FUNC_f%%=() {{ echo\n}}\nB=2\n{MARK}\n"
+            );
             let vars = parse(&plain).unwrap();
             assert_eq!(get(&vars, "A"), Some("1"));
             assert_eq!(get(&vars, "KEY"), Some("line1\nline two"));
@@ -159,7 +171,10 @@ mod unix {
         async fn reads_what_the_shell_exports() {
             let vars = read("/bin/sh").await.unwrap();
             assert!(get(&vars, "PATH").is_some());
-            assert!(read("/bin/echo").await.is_none(), "only known shells are run");
+            assert!(
+                read("/bin/echo").await.is_none(),
+                "only known shells are run"
+            );
         }
     }
 }

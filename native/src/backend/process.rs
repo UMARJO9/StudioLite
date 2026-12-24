@@ -6,8 +6,8 @@ use std::process::{ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use crate::backend::events::Channel;
+use serde::Serialize;
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
@@ -311,10 +311,13 @@ pub async fn run_streaming_with_input(
             if let Some(pid) = pid {
                 terminate_tree(pid).await;
             }
-            if tokio::time::timeout(KILL_GRACE, child.wait()).await.is_err()
-                && let Some(pid) = pid {
-                    kill_tree(pid).await;
-                }
+            if tokio::time::timeout(KILL_GRACE, child.wait())
+                .await
+                .is_err()
+                && let Some(pid) = pid
+            {
+                kill_tree(pid).await;
+            }
             child.wait().await
         }
     };
@@ -323,7 +326,10 @@ pub async fn run_streaming_with_input(
     // A surviving grandchild may keep the pipes open; don't wait for EOF forever.
     for reader in readers {
         let abort = reader.abort_handle();
-        if tokio::time::timeout(Duration::from_secs(2), reader).await.is_err() {
+        if tokio::time::timeout(Duration::from_secs(2), reader)
+            .await
+            .is_err()
+        {
             abort.abort();
         }
     }
@@ -346,11 +352,12 @@ async fn kill_tree(pid: u32) {
 fn signal_group(pid: u32, signal: libc::c_int) {
     // The task was spawned with process_group(0), so its pgid equals its pid.
     if let Ok(pgid) = libc::pid_t::try_from(pid)
-        && pgid > 1 {
-            unsafe {
-                libc::kill(-pgid, signal);
-            }
+        && pgid > 1
+    {
+        unsafe {
+            libc::kill(-pgid, signal);
         }
+    }
 }
 
 #[cfg(windows)]
@@ -399,7 +406,10 @@ pub fn is_alive(pid: libc::pid_t) -> bool {
     }
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
         // `pid (name) state ...`; the name itself may contain parentheses.
-        Ok(stat) => !stat.rsplit(')').next().is_some_and(|s| s.trim_start().starts_with('Z')),
+        Ok(stat) => !stat
+            .rsplit(')')
+            .next()
+            .is_some_and(|s| s.trim_start().starts_with('Z')),
         Err(_) => !cfg!(target_os = "linux"),
     }
 }
@@ -441,7 +451,9 @@ mod tests {
         let pid = pid.expect("the script must report a pid");
         assert!(is_alive(pid));
 
-        tokio::task::spawn_blocking(move || shutdown(&[handle])).await.unwrap();
+        tokio::task::spawn_blocking(move || shutdown(&[handle]))
+            .await
+            .unwrap();
         // What the app does next is exit, so everything must already be dead here.
         let alive = is_alive(pid);
         assert!(matches!(task.await.unwrap(), Err(AppError::Cancelled)));

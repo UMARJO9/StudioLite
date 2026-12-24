@@ -108,7 +108,11 @@ impl Model {
     ) -> Self {
         let (sender, results) = channel();
         Self {
-            jobs: Jobs { runtime, results: sender, wake: Arc::new(wake) },
+            jobs: Jobs {
+                runtime,
+                results: sender,
+                wake: Arc::new(wake),
+            },
             results,
             settings: JsonFile::new(data_dir.join("settings.json")),
             project: Default::default(),
@@ -173,10 +177,13 @@ impl Model {
 
     /// A setting, or None if it is missing or unreadable.
     pub fn setting<T: DeserializeOwned>(&self, key: &str) -> Option<T> {
-        self.settings.get::<Option<T>>(key).map(Option::flatten).unwrap_or_else(|e| {
-            eprintln!("setting {key}: {e}");
-            None
-        })
+        self.settings
+            .get::<Option<T>>(key)
+            .map(Option::flatten)
+            .unwrap_or_else(|e| {
+                eprintln!("setting {key}: {e}");
+                None
+            })
     }
 
     /// A failed save must never get in the way of what the user is doing.

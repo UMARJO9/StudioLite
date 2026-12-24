@@ -2,9 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::backend::git;
 use crate::backend::config::{HIDDEN_DIRS, MAX_VIEW_BYTES};
 use crate::backend::error::{AppError, AppResult};
+use crate::backend::git;
 
 /// Canonical project directory; every command resolves its `project` argument through this.
 pub fn project_dir(project: &str) -> AppResult<PathBuf> {
@@ -26,7 +26,11 @@ fn path_in_project(project: &str, path: &str) -> AppResult<PathBuf> {
 }
 
 pub fn gradlew_path(project: &Path) -> PathBuf {
-    project.join(if cfg!(windows) { "gradlew.bat" } else { "gradlew" })
+    project.join(if cfg!(windows) {
+        "gradlew.bat"
+    } else {
+        "gradlew"
+    })
 }
 
 #[derive(Debug, Serialize, Clone, Default)]
@@ -190,12 +194,17 @@ async fn reveal(target: &Path) -> AppResult<()> {
         "/org/freedesktop/FileManager1",
         "org.freedesktop.FileManager1.ShowItems",
     ]);
-    cmd.arg(format!("array:string:{}", file_uri(target))).arg("string:");
+    cmd.arg(format!("array:string:{}", file_uri(target)))
+        .arg("string:");
     let shown = super::process::run_capture(cmd, "dbus-send", REVEAL_TIMEOUT).await;
     if shown.is_ok_and(|output| output.status.success()) {
         return Ok(());
     }
-    let folder = if target.is_dir() { target } else { target.parent().unwrap_or(target) };
+    let folder = if target.is_dir() {
+        target
+    } else {
+        target.parent().unwrap_or(target)
+    };
     open::that_detached(folder).map_err(|e| AppError::Io(e.to_string()))
 }
 
@@ -224,14 +233,20 @@ mod tests {
         let root = std::env::temp_dir().join(format!("studiolite-tree-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let package = root.join("app/src/com/example");
-        for dir in [root.join("app/build"), package.join("build"), root.join(".git")] {
+        for dir in [
+            root.join("app/build"),
+            package.join("build"),
+            root.join(".git"),
+        ] {
             std::fs::create_dir_all(dir).unwrap();
         }
         std::fs::write(root.join("app/app.gradle.kts"), "").unwrap();
 
         let list = async |dir: &Path| -> Vec<String> {
             let path = dir.to_string_lossy().into_owned();
-            let entries = read_dir(root.to_string_lossy().into_owned(), path).await.unwrap();
+            let entries = read_dir(root.to_string_lossy().into_owned(), path)
+                .await
+                .unwrap();
             entries.into_iter().map(|e| e.name).collect()
         };
         assert_eq!(list(&root).await, ["app"]);

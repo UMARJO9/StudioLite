@@ -35,7 +35,11 @@ impl Toasts {
             ToastKind::Error => 9,
         };
         let expires = Instant::now() + Duration::from_secs(seconds);
-        self.items.push(Toast { kind, text, expires });
+        self.items.push(Toast {
+            kind,
+            text,
+            expires,
+        });
         if self.items.len() > MAX_VISIBLE {
             self.items.remove(0);
         }

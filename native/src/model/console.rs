@@ -19,6 +19,8 @@ pub struct Console {
     pub lines: VecDeque<ConsoleLine>,
     /// Length of the longest line so far, in characters.
     pub longest_line: usize,
+    /// How many old lines have been dropped from the start.
+    pub dropped: usize,
 }
 
 impl Console {
@@ -39,6 +41,7 @@ impl Console {
         self.lines.push_back(ConsoleLine { text, level });
         if self.lines.len() > MAX_LINES {
             self.lines.pop_front();
+            self.dropped += 1;
         }
     }
 

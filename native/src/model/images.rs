@@ -43,13 +43,17 @@ fn jpeg(image: &DynamicImage, quality: u8) -> Result<Vec<u8>, String> {
     });
     let mut bytes = Vec::new();
     let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
-    flat.write_with_encoder(encoder).map_err(|e| e.to_string())?;
+    flat.write_with_encoder(encoder)
+        .map_err(|e| e.to_string())?;
     Ok(bytes)
 }
 
 fn preview(image: &DynamicImage) -> Result<String, String> {
     let bytes = jpeg(&fit(image, PREVIEW_SIDE), 80)?;
-    Ok(format!("data:{JPEG};base64,{}", BASE64_STANDARD.encode(bytes)))
+    Ok(format!(
+        "data:{JPEG};base64,{}",
+        BASE64_STANDARD.encode(bytes)
+    ))
 }
 
 fn prepared(
@@ -59,15 +63,24 @@ fn prepared(
     image: &DynamicImage,
 ) -> Result<PreparedImage, String> {
     let data = BASE64_STANDARD.encode(bytes);
-    let image_data = ChatImage { media_type: media_type.into(), data };
-    Ok(PreparedImage { name, image: image_data, preview: preview(image)? })
+    let image_data = ChatImage {
+        media_type: media_type.into(),
+        data,
+    };
+    Ok(PreparedImage {
+        name,
+        image: image_data,
+        preview: preview(image)?,
+    })
 }
 
 /// From pixels, as pasted from the clipboard.
 pub fn from_pixels(name: String, image: DynamicImage) -> Result<PreparedImage, String> {
     let image = fit(&image, MAX_SIDE);
     let mut png = Vec::new();
-    image.write_to(&mut Cursor::new(&mut png), ImageFormat::Png).map_err(|e| e.to_string())?;
+    image
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
     // Screenshots keep their sharp text as PNG unless that makes them too heavy.
     if png.len() > MAX_BYTES {
         return prepared(name, JPEG, &jpeg(&image, 90)?, &image);
@@ -118,7 +131,9 @@ mod tests {
     fn png(width: u32, height: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
         let image = DynamicImage::new_rgba8(width, height);
-        image.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png).unwrap();
+        image
+            .write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)
+            .unwrap();
         bytes
     }
 
@@ -138,11 +153,19 @@ mod tests {
     fn scales_large_ones_down_and_converts_other_formats() {
         let result = from_file("a.png".into(), &png(3136, 100)).unwrap();
         let sent = image::load_from_memory(&BASE64_STANDARD.decode(&result.image.data).unwrap());
-        assert_eq!((sent.as_ref().unwrap().width(), sent.unwrap().height()), (1568, 50));
+        assert_eq!(
+            (sent.as_ref().unwrap().width(), sent.unwrap().height()),
+            (1568, 50)
+        );
 
         let mut bmp = Vec::new();
-        DynamicImage::new_rgb8(4, 4).write_to(&mut Cursor::new(&mut bmp), ImageFormat::Bmp).unwrap();
-        assert_eq!(from_file("a.bmp".into(), &bmp).unwrap().image.media_type, "image/png");
+        DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut Cursor::new(&mut bmp), ImageFormat::Bmp)
+            .unwrap();
+        assert_eq!(
+            from_file("a.bmp".into(), &bmp).unwrap().image.media_type,
+            "image/png"
+        );
     }
 
     #[test]

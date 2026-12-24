@@ -42,13 +42,22 @@ mod tests {
     #[test]
     fn classifies_build_output() {
         let cases = [
-            ("e: file:///app/Main.kt:12:5 Unresolved reference: foo", Level::Error),
+            (
+                "e: file:///app/Main.kt:12:5 Unresolved reference: foo",
+                Level::Error,
+            ),
             ("> Task :app:compileDebugKotlin FAILED", Level::Error),
             ("FAILURE: Build failed with an exception.", Level::Error),
             ("Caused by: java.lang.IllegalStateException", Level::Error),
             ("error: cannot find symbol", Level::Error),
-            ("w: file:///app/Main.kt:3:1 Parameter is never used", Level::Warning),
-            ("warning: [options] source value 8 is obsolete", Level::Warning),
+            (
+                "w: file:///app/Main.kt:3:1 Parameter is never used",
+                Level::Warning,
+            ),
+            (
+                "warning: [options] source value 8 is obsolete",
+                Level::Warning,
+            ),
             ("WARNING: API is deprecated", Level::Warning),
             ("BUILD SUCCESSFUL in 12s", Level::Success),
             ("> Task :app:mergeDebugResources UP-TO-DATE", Level::Normal),

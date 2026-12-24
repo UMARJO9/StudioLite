@@ -85,7 +85,11 @@ impl Viewer {
 
     pub(super) fn reset(&mut self) {
         self.files.clear();
-        self.active = if self.build_open { Tab::Build } else { Tab::None };
+        self.active = if self.build_open {
+            Tab::Build
+        } else {
+            Tab::None
+        };
     }
 }
 
@@ -93,7 +97,11 @@ impl Model {
     /// Every open tab, in the order they are shown.
     pub fn open_tabs(&self) -> Vec<Tab> {
         let build = self.viewer.build_open.then_some(Tab::Build);
-        let files = self.viewer.files.iter().map(|tab| Tab::File(tab.path.clone()));
+        let files = self
+            .viewer
+            .files
+            .iter()
+            .map(|tab| Tab::File(tab.path.clone()));
         let chats = self.chats.open_ids.iter().map(|id| Tab::Chat(id.clone()));
         build.into_iter().chain(files).chain(chats).collect()
     }
@@ -151,7 +159,13 @@ impl Model {
             let highlight = move || {
                 let name = file.path.rsplit(['/', '\\']).next().unwrap_or("");
                 let document = Document::new(name, if file.binary { "" } else { &file.content });
-                (FileContent { content: String::new(), ..file }, Arc::new(document))
+                (
+                    FileContent {
+                        content: String::new(),
+                        ..file
+                    },
+                    Arc::new(document),
+                )
             };
             tokio::task::spawn_blocking(highlight)
                 .await

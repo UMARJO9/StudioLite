@@ -1,0 +1,436 @@
+//! The bar at the top: project, device, tasks.
+
+use eframe::egui::{
+    Align, Color32, Layout, Popup, PopupCloseBehavior, Rect, RichText, Role, ScrollArea, Sense, Ui,
+    WidgetInfo, pos2, vec2,
+};
+use std::time::Duration;
+
+use super::icons;
+use super::theme::{self, *};
+use super::widgets::*;
+use crate::backend::android::{Device, DeviceKind, DeviceState};
+use crate::model::Model;
+use crate::model::devices::{Devices, boot_stage_text};
+use crate::model::tasks::{MainAction, Outcome, TaskKind};
+use crate::text::time;
+
+pub const HEIGHT: f32 = 40.0;
+
+pub fn show(ui: &mut Ui, model: &mut Model) {
+    let rect = ui.max_rect();
+    ui.painter().rect_filled(rect, 0.0, BG_PANEL);
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, (1.0, BORDER));
+    let inner = rect.shrink2(vec2(8.0, 0.0));
+    area(ui, "toolbar-content", inner, |ui| {
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            project(ui, model);
+            divider(ui);
+            device_selector(ui, model);
+            build(ui, model);
+            package(ui, model);
+            let has_project = model.project.info.is_some();
+            let hint = if has_project {
+                "Новый чат"
+            } else {
+                "Сначала откройте проект"
+            };
+            let chat = Button::icon(icons::ASTERISK, "Новый чат")
+                .icon_size(20.0)
+                .color(ORANGE)
+                .enabled(has_project);
+            if chat.hint(ui, hint).clicked() {
+                model.new_chat();
+            }
+            divider(ui);
+            status(ui, model);
+        });
+    });
+}
+
+fn divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
+    ui.painter()
+        .vline(rect.center().x, rect.y_range(), (1.0, BORDER_STRONG));
+}
+
+fn project(ui: &mut Ui, model: &mut Model) {
+    let open = Button::text("Открыть проект")
+        .with_icon(icons::FOLDER_OPEN)
+        .enabled(!model.project.opening);
+    if open.hint(ui, "Открыть папку Android-проекта").clicked() {
+        model.pick_project();
+    }
+    if let Some(info) = &model.project.info {
+        let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
+        ui.label(name).on_hover_text(&info.path);
+    }
+    if let Some(branch) = &model.git.branch {
+        let galley = line(ui, branch, theme::sans(12.0), TEXT_DIM, 180.0);
+        let size = vec2(galley.size().x + 18.0, 20.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, branch));
+        let y = rect.center().y;
+        draw_icon(
+            ui.painter(),
+            pos2(rect.left() + 7.0, y),
+            icons::GIT_BRANCH,
+            13.0,
+            TEXT_DIM,
+        );
+        draw_line(ui.painter(), rect.left() + 18.0, y, galley);
+        response.on_hover_text(format!("Текущая ветка: {branch}"));
+    }
+}
+
+// --- devices ----------------------------------------------------------------------------------
+
+fn state_color(state: DeviceState) -> Color32 {
+    match state {
+        DeviceState::Online => GREEN,
+        DeviceState::Unauthorized => YELLOW,
+        DeviceState::Offline => RED,
+        DeviceState::Stopped => TEXT_DIM,
+    }
+}
+
+fn device_icon(device: &Device) -> char {
+    match device.kind {
+        DeviceKind::Physical => icons::SMARTPHONE,
+        DeviceKind::Emulator => icons::MONITOR_SMARTPHONE,
+    }
+}
+
+fn selector_label(devices: &Devices) -> String {
+    if let Some(device) = devices.selected() {
+        device.name.clone()
+    } else if devices.loading && devices.list.is_empty() {
+        "Поиск устройств…".into()
+    } else if devices.error.is_some() {
+        "Устройства недоступны".into()
+    } else if let Some(name) = devices.missing() {
+        format!("{name} — не подключено")
+    } else {
+        "Нет устройств".into()
+    }
+}
+
+fn device_selector(ui: &mut Ui, model: &mut Model) {
+    let devices = &model.devices;
+    let label = selector_label(devices);
+    let selected = devices.selected();
+    let button = Button::text(&label)
+        .with_icon(selected.map_or(icons::MONITOR_SMARTPHONE, device_icon))
+        .busy(selected.is_some_and(|device| devices.is_booting(device)))
+        .dot(selected.map(|device| state_color(device.state)))
+        .tail(icons::CHEVRON_DOWN)
+        .max_text(190.0)
+        .outlined();
+    let hint = devices
+        .error
+        .clone()
+        .unwrap_or("Устройство для запуска".into());
+    let response = button.hint(ui, &hint);
+    Popup::from_toggle_button_response(&response)
+        .width(330.0)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(330.0);
+            ui.spacing_mut().item_spacing.y = 2.0;
+            device_list(ui, model);
+        });
+}
+
+fn device_list(ui: &mut Ui, model: &mut Model) {
+    let mut todo: Action = None;
+    let devices = &model.devices;
+    ui.horizontal(|ui| {
+        ui.add_space(9.0);
+        ui.label(RichText::new("Устройства").font(theme::bold(12.0)));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let refresh = Button::icon(icons::REFRESH_CW, "Обновить список").small();
+            if refresh
+                .busy(devices.loading)
+                .hint(ui, "Обновить список")
+                .clicked()
+            {
+                todo = action(|model| model.refresh_devices(true));
+            }
+        });
+    });
+    let message = match &devices.error {
+        Some(error) => Some((error.as_str(), RED)),
+        None if !devices.list.is_empty() => None,
+        None if devices.loading => Some(("Поиск устройств…", TEXT_DIM)),
+        None => Some(("Нет ни устройств, ни эмуляторов", TEXT_DIM)),
+    };
+    if let Some((text, color)) = message {
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(9.0);
+            ui.label(RichText::new(text).size(12.0).color(color));
+        });
+        ui.add_space(6.0);
+    }
+    ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for (title, stopped) in [("Запущенные", false), ("Эмуляторы (выключены)", true)]
+        {
+            let is_stopped = |device: &&Device| device.state == DeviceState::Stopped;
+            let mut group = devices
+                .list
+                .iter()
+                .filter(|device| is_stopped(device) == stopped)
+                .peekable();
+            if group.peek().is_some() {
+                menu_title(ui, title);
+            }
+            for device in group {
+                device_row(ui, devices, device, &mut todo);
+            }
+        }
+    });
+    if let Some(todo) = todo {
+        todo(model);
+    }
+}
+
+fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let is_selected = devices.selected() == Some(device);
+    response
+        .widget_info(|| WidgetInfo::selected(Role::ListBoxOption, true, is_selected, &device.name));
+    let booting = devices.is_booting(device);
+    let can_start = device.state == DeviceState::Stopped && !booting;
+    if is_selected || response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 5.0, if is_selected { BG_ACTIVE } else { BG_HOVER });
+    }
+    let y = rect.center().y;
+    draw_icon(
+        ui.painter(),
+        pos2(rect.left() + 18.0, y),
+        device_icon(device),
+        16.0,
+        TEXT,
+    );
+
+    let mut state = match device.state {
+        DeviceState::Online => "подключено".to_string(),
+        DeviceState::Offline => "не в сети".into(),
+        DeviceState::Unauthorized => "нет авторизации, подтвердите отладку на устройстве".into(),
+        DeviceState::Stopped => "выключен".into(),
+    };
+    if booting {
+        let progress = devices
+            .booting
+            .as_ref()
+            .and_then(|(_, event)| event.as_ref());
+        state = progress.map_or("запуск".into(), boot_stage_text);
+    }
+    if let Some(serial) = &device.serial {
+        state = format!("{state} · {serial}");
+    }
+    let left = rect.left() + 34.0;
+    let width = rect.right() - 34.0 - left;
+    let name = line(ui, &device.name, theme::sans(TEXT_SIZE), TEXT_BRIGHT, width);
+    draw_line(ui.painter(), left, y - 8.0, name);
+    ui.painter()
+        .circle_filled(pos2(left + 3.0, y + 9.0), 3.0, state_color(device.state));
+    let state = line(ui, &state, theme::sans(11.0), TEXT_DIM, width - 11.0);
+    draw_line(ui.painter(), left + 11.0, y + 9.0, state);
+
+    let side = pos2(rect.right() - 18.0, y);
+    let mut start_clicked = false;
+    if booting {
+        draw_spinner(ui, side, 14.0, ACCENT);
+    } else if can_start {
+        let slot = Rect::from_center_size(side, vec2(22.0, 22.0));
+        start_clicked = area(ui, &format!("start-{}", device.id), slot, |ui| {
+            let start = Button::icon(icons::PLAY, "Запустить эмулятор").small();
+            start
+                .enabled(devices.booting.is_none())
+                .hint(ui, "Запустить эмулятор")
+                .clicked()
+        });
+    } else if is_selected {
+        draw_icon(ui.painter(), side, icons::CHECK, 14.0, BLUE);
+    }
+    let device = device.clone();
+    if start_clicked {
+        *todo = action(move |model| model.start_emulator(&device));
+    } else if response.clicked() {
+        *todo = action(move |model| model.select_device(&device));
+        ui.close();
+    }
+}
+
+// --- tasks ------------------------------------------------------------------------------------
+
+const MAIN_ACTIONS: [(MainAction, char, &str); 2] = [
+    (MainAction::Build, icons::HAMMER, "Собрать debug APK"),
+    (
+        MainAction::Run,
+        icons::PLAY,
+        "Установить и запустить на устройстве",
+    ),
+];
+
+fn build(ui: &mut Ui, model: &mut Model) {
+    let current = MAIN_ACTIONS.iter().find(|a| a.0 == model.tasks.main_action);
+    let (main_action, icon, hint) = *current.unwrap_or(&MAIN_ACTIONS[1]);
+    let kind = main_action.kind();
+    let running = model.tasks.running.is_some();
+    let mut start = None;
+
+    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 1.0);
+    let blocked = model.task_blocked(kind);
+    let main = Button::text(kind.title())
+        .with_icon(icon)
+        .primary()
+        .enabled(blocked.is_none());
+    if main.hint(ui, blocked.as_deref().unwrap_or(hint)).clicked() {
+        start = Some(kind);
+    }
+    let caret = Button::icon(icons::CHEVRON_DOWN, "Выбрать действие")
+        .primary()
+        .enabled(!running);
+    let caret = caret.hint(ui, "Выбрать действие");
+    ui.spacing_mut().item_spacing.x = gap;
+    Popup::menu(&caret).show(|ui| {
+        ui.set_width(270.0);
+        for (action, icon, hint) in MAIN_ACTIONS {
+            let blocked = model.task_blocked(action.kind());
+            let row = MenuRow {
+                icon: Some(icon),
+                hint: blocked.as_deref().unwrap_or(hint),
+                checked: action == model.tasks.main_action,
+                enabled: blocked.is_none(),
+                ..MenuRow::new(action.kind().title())
+            };
+            if row.show(ui).clicked() {
+                start = Some(action.kind());
+            }
+        }
+    });
+
+    let stopping = model
+        .tasks
+        .running
+        .as_ref()
+        .is_some_and(|running| running.stopping);
+    let stop = Button::icon(icons::SQUARE, "Остановить задачу").enabled(running && !stopping);
+    let stop = if running { stop.color(RED) } else { stop };
+    let hint = if stopping {
+        "Останавливается…"
+    } else {
+        "Остановить задачу"
+    };
+    if stop.hint(ui, hint).clicked() {
+        model.stop_task();
+    }
+    let others = [
+        (
+            TaskKind::Clean,
+            icons::ERASER,
+            "Clean — удалить папки build (gradlew clean)",
+        ),
+        (
+            TaskKind::StopDaemon,
+            icons::POWER,
+            "Остановить Gradle daemon и освободить память (gradlew --stop)",
+        ),
+    ];
+    for (kind, icon, hint) in others {
+        let blocked = model.task_blocked(kind);
+        let button = Button::icon(icon, kind.title()).enabled(blocked.is_none());
+        if button
+            .hint(ui, blocked.as_deref().unwrap_or(hint))
+            .clicked()
+        {
+            start = Some(kind);
+        }
+    }
+    if let Some(kind) = start {
+        model.start_task(kind);
+    }
+}
+
+fn package(ui: &mut Ui, model: &mut Model) {
+    let blocked = model.task_blocked(TaskKind::PackageDebug);
+    let button = Button::text("Сборка APK")
+        .with_icon(icons::PACKAGE)
+        .tail(icons::CHEVRON_DOWN)
+        .outlined()
+        .enabled(blocked.is_none());
+    let hint = blocked
+        .as_deref()
+        .unwrap_or("Собрать APK / AAB в отдельную папку");
+    let response = button.hint(ui, hint);
+    Popup::menu(&response).show(|ui| {
+        ui.set_width(210.0);
+        for (kind, title, hint) in [
+            (TaskKind::PackageDebug, "Debug", "APK → dist/debug"),
+            (
+                TaskKind::PackageRelease,
+                "Release",
+                "APK и AAB → dist/release",
+            ),
+        ] {
+            if (MenuRow {
+                hint,
+                ..MenuRow::new(title)
+            })
+            .show(ui)
+            .clicked()
+            {
+                model.start_task(kind);
+            }
+        }
+    });
+}
+
+fn status(ui: &mut Ui, model: &mut Model) {
+    let (icon, color, text, time) = if let Some(task) = &model.tasks.running {
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
+        let stage = match () {
+            _ if task.stopping => "остановка…",
+            _ if task.stage.is_empty() => "запуск…",
+            _ => &task.stage,
+        };
+        let text = format!("{}: {stage}", task.kind.title());
+        (
+            None,
+            TEXT_BRIGHT,
+            text,
+            format!("{} с", task.started.elapsed().as_secs()),
+        )
+    } else if let Some(task) = &model.tasks.last {
+        let (icon, color, text) = match task.outcome {
+            Outcome::Success => (icons::CIRCLE_CHECK, GREEN, "успешно"),
+            Outcome::Failed => (icons::CIRCLE_X, RED, "ошибка"),
+            Outcome::Cancelled => (icons::BAN, YELLOW, "остановлено"),
+            Outcome::Error => (icons::CIRCLE_X, RED, "не удалось выполнить"),
+        };
+        let text = format!("{}: {text}", task.kind.title());
+        (Some(icon), color, text, time::duration(task.duration_ms))
+    } else {
+        return;
+    };
+    let time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
+    let max_width = ui.available_width() - time.size().x - 32.0;
+    let label = line(ui, &text, theme::sans(12.0), color, max_width);
+    let size = vec2(label.size().x + time.size().x + 32.0, 28.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Status, true, &text));
+    let center = pos2(rect.left() + 8.0, rect.center().y);
+    match icon {
+        Some(icon) => draw_icon(ui.painter(), center, icon, 15.0, color),
+        None => draw_spinner(ui, center, 15.0, ACCENT),
+    }
+    let x = draw_line(ui.painter(), rect.left() + 22.0, center.y, label);
+    draw_line(ui.painter(), x + 8.0, center.y, time);
+    if response.on_hover_text("Показать вывод сборки").clicked() {
+        model.viewer.show_build();
+    }
+}

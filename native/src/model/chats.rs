@@ -142,7 +142,10 @@ impl Chats {
     }
 
     pub fn list(&self) -> &[Chat] {
-        self.current.as_ref().and_then(|path| self.by_project.get(path)).map_or(&[], Vec::as_slice)
+        self.current
+            .as_ref()
+            .and_then(|path| self.by_project.get(path))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Most recent first.
@@ -177,20 +180,30 @@ impl Chats {
     }
 
     fn find_mut(&mut self, project: &str, id: &str) -> Option<&mut Chat> {
-        self.by_project.get_mut(project)?.iter_mut().find(|chat| chat.id == id)
+        self.by_project
+            .get_mut(project)?
+            .iter_mut()
+            .find(|chat| chat.id == id)
     }
 
     fn add_item(&mut self, project: &str, id: &str, item: Item) {
         let item_id = self.next_item;
         if let Some(chat) = self.find_mut(project, id) {
-            chat.items.push(ChatItem { id: item_id, item, blocks: OnceCell::new() });
+            chat.items.push(ChatItem {
+                id: item_id,
+                item,
+                blocks: OnceCell::new(),
+            });
             chat.updated_at = now_ms();
             self.next_item += 1;
         }
     }
 
     fn save(&self, project: &str) {
-        let Some(chats) = self.by_project.get(project).filter(|_| self.loaded.contains(project))
+        let Some(chats) = self
+            .by_project
+            .get(project)
+            .filter(|_| self.loaded.contains(project))
         else {
             return;
         };
@@ -201,7 +214,8 @@ impl Chats {
         let result = if chats.iter().any(|chat| chat.items.len() > MAX_STORED_ITEMS) {
             let mut chats: Vec<Chat> = chats.into_iter().cloned().collect();
             for chat in &mut chats {
-                chat.items.drain(..chat.items.len().saturating_sub(MAX_STORED_ITEMS));
+                chat.items
+                    .drain(..chat.items.len().saturating_sub(MAX_STORED_ITEMS));
             }
             self.storage.set(project, &chats)
         } else {
@@ -346,7 +360,11 @@ impl Model {
     fn chats_loaded(&mut self, project: String, mut stored: Vec<Chat>) {
         let chats = &mut self.chats;
         chats.loading.remove(&project);
-        let last = stored.iter().flat_map(|chat| &chat.items).map(|item| item.id).max();
+        let last = stored
+            .iter()
+            .flat_map(|chat| &chat.items)
+            .map(|item| item.id)
+            .max();
         // Chats started while the stored ones were being read.
         let mut started = chats.by_project.remove(&project).unwrap_or_default();
         for item in started.iter_mut().flat_map(|chat| &mut chat.items) {
@@ -377,24 +395,27 @@ impl Model {
             return;
         }
         self.chats.checking = true;
-        self.jobs.spawn(chat::chat_check(command.clone()), move |model, result| {
-            if model.chats.command != command {
-                return; // changed again meanwhile
-            }
-            model.chats.checking = false;
-            match result {
-                Ok(path) => {
-                    if notify {
-                        model.toasts.success(format!("Программа чата найдена: {path}"));
+        self.jobs
+            .spawn(chat::chat_check(command.clone()), move |model, result| {
+                if model.chats.command != command {
+                    return; // changed again meanwhile
+                }
+                model.chats.checking = false;
+                match result {
+                    Ok(path) => {
+                        if notify {
+                            model
+                                .toasts
+                                .success(format!("Программа чата найдена: {path}"));
+                        }
+                        model.chats.command_path = Some(path);
                     }
-                    model.chats.command_path = Some(path);
+                    Err(e) => {
+                        model.chats.command_path = None;
+                        model.chats.command_error = Some(e.to_string());
+                    }
                 }
-                Err(e) => {
-                    model.chats.command_path = None;
-                    model.chats.command_error = Some(e.to_string());
-                }
-            }
-        });
+            });
     }
 
     pub fn set_chat_models(&mut self, models: Vec<ChatModel>) {
@@ -437,7 +458,11 @@ impl Model {
 
     pub fn create_chat(&mut self) {
         // A new chat starts with the settings of the most recent one.
-        let latest = self.chats.sorted().first().map(|chat| (chat.model.clone(), chat.effort));
+        let latest = self
+            .chats
+            .sorted()
+            .first()
+            .map(|chat| (chat.model.clone(), chat.effort));
         let (model, effort) = latest.unwrap_or((None, default_effort()));
         let now = now_ms();
         let chat = Chat {
@@ -528,7 +553,10 @@ impl Model {
 
         let mut item = Item::new(ItemKind::User, prompt.clone());
         // Only the small previews are kept in the history, not the full pictures.
-        item.images = attachments.iter().map(|image| image.preview.clone()).collect();
+        item.images = attachments
+            .iter()
+            .map(|image| image.preview.clone())
+            .collect();
         let Some(chat) = self.chats.find_mut(&project, id) else {
             return;
         };
@@ -581,7 +609,11 @@ impl Model {
     }
 
     pub fn stop_chat(&mut self, id: &str) {
-        let running = self.chats.runtime.get_mut(id).filter(|rt| rt.running && !rt.stopping);
+        let running = self
+            .chats
+            .runtime
+            .get_mut(id)
+            .filter(|rt| rt.running && !rt.stopping);
         let Some(rt) = running else {
             return;
         };
@@ -608,7 +640,11 @@ impl Model {
             .filter(|(_, id)| self.chats.is_running(id))
             .collect();
         for (project, id) in running {
-            let result = ChatRunResult { exit_code: None, cancelled: true, duration_ms: 0 };
+            let result = ChatRunResult {
+                exit_code: None,
+                cancelled: true,
+                duration_ms: 0,
+            };
             self.chats.finish(&project, &id, &Ok(result));
         }
     }

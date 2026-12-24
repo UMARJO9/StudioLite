@@ -61,14 +61,20 @@ pub struct JsonFile(Arc<Shared>);
 impl JsonFile {
     pub fn new(path: PathBuf) -> Self {
         let content = Mutex::default();
-        Self(Arc::new(Shared { path, content, writing: Mutex::new(()) }))
+        Self(Arc::new(Shared {
+            path,
+            content,
+            writing: Mutex::new(()),
+        }))
     }
 
     /// The stored value, or None if there is none.
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> io::Result<Option<T>> {
         let content = self.0.loaded()?;
         let value = content.values.as_ref().and_then(|values| values.get(key));
-        Ok(value.map(|value| serde_json::from_str(value.get())).transpose()?)
+        Ok(value
+            .map(|value| serde_json::from_str(value.get()))
+            .transpose()?)
     }
 
     /// Changes the value now and the file shortly after.
@@ -120,7 +126,11 @@ impl Shared {
             Err(e) => {
                 // The next save would erase whatever can still be rescued from the damaged file.
                 let copy = self.path.with_extension("json.broken");
-                eprintln!("{} is damaged ({e}), kept as {}", self.path.display(), copy.display());
+                eprintln!(
+                    "{} is damaged ({e}), kept as {}",
+                    self.path.display(),
+                    copy.display()
+                );
                 std::fs::rename(&self.path, copy)?;
                 Ok(Values::new())
             }
@@ -171,7 +181,10 @@ mod tests {
         file.flush();
         let again = JsonFile::new(dir.join("a.json"));
         assert_eq!(again.get::<u32>("x").unwrap(), Some(1));
-        assert_eq!(again.get::<Vec<String>>("y").unwrap(), Some(vec!["ж".to_string()]));
+        assert_eq!(
+            again.get::<Vec<String>>("y").unwrap(),
+            Some(vec!["ж".to_string()])
+        );
         assert!(again.get::<u32>("y").is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -184,8 +197,14 @@ mod tests {
         let file = JsonFile::new(dir.join("a.json"));
         file.set("y", &1).unwrap();
         file.flush();
-        assert_eq!(std::fs::read_to_string(dir.join("a.json")).unwrap(), "{\"y\":1}");
-        assert_eq!(std::fs::read_to_string(dir.join("a.json.broken")).unwrap(), "{\"x\": [1, 2");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.json")).unwrap(),
+            "{\"y\":1}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.json.broken")).unwrap(),
+            "{\"x\": [1, 2"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -200,7 +219,10 @@ mod tests {
         assert_eq!(last.unwrap().as_deref(), Some("/a"));
         std::fs::write(new.join("settings.json"), "{}").unwrap();
         take_over(&old, &new);
-        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(new.join("settings.json")).unwrap(),
+            "{}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

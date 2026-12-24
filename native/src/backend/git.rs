@@ -3,10 +3,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tokio::process::Command;
 
-use crate::backend::fs::project_dir;
-use crate::backend::process::{command, run_capture};
 use crate::backend::config::{GIT_LOG_MAX_LIMIT, GIT_TIMEOUT};
 use crate::backend::error::{AppError, AppResult};
+use crate::backend::fs::project_dir;
+use crate::backend::process::{command, run_capture};
 
 fn git(project: &Path) -> Command {
     let mut cmd = command("git");
@@ -249,7 +249,14 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("studiolite-stash-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let config = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+        let config = [
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+        ];
         let run = async |args: &[&str]| run_git(&dir, &[&config[..], args].concat()).await.unwrap();
         run(&["init", "-q"]).await;
         std::fs::write(dir.join("f"), "1").unwrap();
@@ -258,8 +265,13 @@ mod tests {
         std::fs::write(dir.join("f"), "2").unwrap();
         run(&["stash", "-q"]).await;
 
-        let log = git_log(dir.to_string_lossy().into_owned(), 0, 10).await.unwrap();
-        assert_eq!(log.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["first"]);
+        let log = git_log(dir.to_string_lossy().into_owned(), 0, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            log.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(),
+            ["first"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

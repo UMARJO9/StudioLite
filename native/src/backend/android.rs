@@ -2,13 +2,15 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
 use crate::backend::events::Channel;
+use serde::Serialize;
 
+use crate::backend::config::{
+    ADB_QUERY_TIMEOUT, ADB_TIMEOUT, EMULATOR_BOOT_TIMEOUT, EMULATOR_POLL_INTERVAL,
+};
+use crate::backend::error::{AppError, AppResult};
 use crate::backend::process::{TaskHandle, command, run_capture};
 use crate::backend::sdk::{self, Sdk};
-use crate::backend::config::{ADB_QUERY_TIMEOUT, ADB_TIMEOUT, EMULATOR_BOOT_TIMEOUT, EMULATOR_POLL_INTERVAL};
-use crate::backend::error::{AppError, AppResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -332,12 +334,13 @@ pub async fn boot_avd(
             None => {
                 // No device yet: if the launcher has already died, there never will be one.
                 if let Some(Ok(Some(status))) = child.as_mut().map(|c| c.try_wait())
-                    && !status.success() {
-                        break Err(AppError::Emulator(format!(
-                            "процесс эмулятора «{avd}» завершился ({status}). \
+                    && !status.success()
+                {
+                    break Err(AppError::Emulator(format!(
+                        "процесс эмулятора «{avd}» завершился ({status}). \
                              Проверьте AVD в Device Manager"
-                        )));
-                    }
+                    )));
+                }
                 event(BootStage::WaitingForDevice, None);
             }
         }

@@ -38,14 +38,30 @@ impl std::ops::DerefMut for TestModel {
 
 impl TestModel {
     pub fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("studiolite-model-{name}-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("studiolite-model-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("data")).unwrap();
         // The backend reports resolved paths (/tmp is a link on macOS).
         let dir = dunce::canonicalize(dir).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let model = Model::new(&dir.join("data"), runtime.handle().clone(), || {});
-        Self { model, dir, _runtime: runtime }
+        Self {
+            model,
+            dir,
+            _runtime: runtime,
+        }
+    }
+
+    /// One more model with the same data, as if the program was started again.
+    pub fn another(&self) -> Model {
+        let mut model = Model::new(
+            &self.dir.join("data"),
+            self._runtime.handle().clone(),
+            || {},
+        );
+        model.start();
+        model
     }
 
     pub fn stored(&self, file: &str, json: &str) {
@@ -79,13 +95,22 @@ impl TestModel {
             if check(&self.model) {
                 return;
             }
-            assert!(started.elapsed() < Duration::from_secs(10), "waited too long: {what}");
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "waited too long: {what}"
+            );
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
     fn toasts(&self) -> String {
-        self.model.toasts.items.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("\n")
+        self.model
+            .toasts
+            .items
+            .iter()
+            .map(|t| t.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 
@@ -99,13 +124,22 @@ fn chat_json(id: &str, session: &str) -> String {
 }
 
 fn row_names(model: &Model) -> Vec<String> {
-    model.tree.rows.iter().map(|row| row.entry.name.clone()).collect()
+    model
+        .tree
+        .rows
+        .iter()
+        .map(|row| row.entry.name.clone())
+        .collect()
 }
 
 fn device(id: &str, avd: Option<&str>, state: DeviceState) -> Device {
     Device {
         id: id.into(),
-        kind: if avd.is_some() { DeviceKind::Emulator } else { DeviceKind::Physical },
+        kind: if avd.is_some() {
+            DeviceKind::Emulator
+        } else {
+            DeviceKind::Physical
+        },
         name: avd.unwrap_or("Pixel 7").into(),
         serial: (state != DeviceState::Stopped).then(|| id.into()),
         avd: avd.map(String::from),
@@ -155,8 +189,18 @@ fn preview_tabs_are_reused_and_closing_goes_to_a_neighbour() {
     let mut m = TestModel::new("tabs");
     let a = m.project("a");
     m.switch_to(&a);
-    let file = |name: &str| FileEntry { name: name.into(), path: format!("{a}/{name}"), is_dir: false };
-    let names = |m: &Model| m.viewer.files.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+    let file = |name: &str| FileEntry {
+        name: name.into(),
+        path: format!("{a}/{name}"),
+        is_dir: false,
+    };
+    let names = |m: &Model| {
+        m.viewer
+            .files
+            .iter()
+            .map(|t| t.name.clone())
+            .collect::<Vec<_>>()
+    };
     m.open_file(&file("a.kt"), false);
     m.open_file(&file("gradlew"), false);
     assert_eq!(names(&m), ["gradlew"]);
@@ -204,7 +248,10 @@ fn the_chosen_device_is_never_replaced() {
     assert!(m.task_blocked(TaskKind::Run).unwrap().contains("Pixel 7"));
     assert_eq!(m.task_blocked(TaskKind::Build), None);
     m.devices.show(vec![emulator.clone(), phone.clone()]);
-    assert_eq!((selected(&m).as_deref(), m.devices.missing()), (Some("PHONE"), None));
+    assert_eq!(
+        (selected(&m).as_deref(), m.devices.missing()),
+        (Some("PHONE"), None)
+    );
 
     // An emulator is followed when it stops.
     m.select_device(&emulator);
@@ -218,7 +265,11 @@ fn nothing_from_the_project_runs_until_it_is_trusted() {
     let (a, b) = (m.project("a"), m.project("b"));
     m.stored("settings.json", "{\"trustedProjects\": []}");
     m.switch_to(&a);
-    assert!(m.task_blocked(TaskKind::Build).unwrap().contains("доверяете"));
+    assert!(
+        m.task_blocked(TaskKind::Build)
+            .unwrap()
+            .contains("доверяете")
+    );
     m.trust_project();
     assert_eq!(m.task_blocked(TaskKind::Build), None);
     m.switch_to(&b);
@@ -229,7 +280,10 @@ fn nothing_from_the_project_runs_until_it_is_trusted() {
     let mut again = Model::new(&data, m.jobs.runtime.clone(), || {});
     again.restore_project();
     let path = a.clone();
-    again.project_opened(ProjectInfo { path, ..Default::default() });
+    again.project_opened(ProjectInfo {
+        path,
+        ..Default::default()
+    });
     assert!(again.project.trusted());
 }
 
@@ -282,33 +336,62 @@ echo '{{"type":"result","is_error":false}}'
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         m.stored(
             "chats.json",
-            &format!("{{\"{a}\": [{}], \"{b}\": [{}]}}", chat_json("a", "null"), chat_json("b", "null")),
+            &format!(
+                "{{\"{a}\": [{}], \"{b}\": [{}]}}",
+                chat_json("a", "null"),
+                chat_json("b", "null")
+            ),
         );
         m.set_chat_command(agent.to_string_lossy().into_owned(), false);
         m.switch_to(&a);
         m.trust_project();
-        m.wait("agent and chats", |m| m.chats.is_configured() && !m.chats.list().is_empty());
+        m.wait("agent and chats", |m| {
+            m.chats.is_configured() && !m.chats.list().is_empty()
+        });
         m.chats.runtime_mut("a").draft = " question ".into();
         m.send_message("a");
-        m.wait("answer", |m| m.chats.runtime("a").unwrap().streaming == "partial");
+        m.wait("answer", |m| {
+            m.chats.runtime("a").unwrap().streaming == "partial"
+        });
         (m, a, b)
     }
 
     fn stored_texts(m: &TestModel, project: &str) -> Vec<String> {
-        let chats = m.chats.storage.get::<Vec<super::super::chats::Chat>>(project).unwrap().unwrap();
-        chats.iter().flat_map(|c| &c.items).map(|i| i.item.text.clone()).collect()
+        let chats = m
+            .chats
+            .storage
+            .get::<Vec<super::super::chats::Chat>>(project)
+            .unwrap()
+            .unwrap();
+        chats
+            .iter()
+            .flat_map(|c| &c.items)
+            .map(|i| i.item.text.clone())
+            .collect()
     }
 
     #[test]
     fn an_answer_is_received_and_kept() {
         let (mut m, a, _) = start_answer("answer");
         // The session is saved at once, not at the end.
-        let stored = m.chats.storage.get::<serde_json::Value>(&a).unwrap().unwrap();
+        let stored = m
+            .chats
+            .storage
+            .get::<serde_json::Value>(&a)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored[0]["sessionId"], SESSION);
         std::fs::write(m.dir.join("go"), "").unwrap();
         m.wait("end", |m| !m.chats.is_running("a"));
         assert_eq!(stored_texts(&m, &a), ["hello", "question", "done"]);
-        let ids: Vec<u64> = m.chats.get("a").unwrap().items.iter().map(|i| i.id).collect();
+        let ids: Vec<u64> = m
+            .chats
+            .get("a")
+            .unwrap()
+            .items
+            .iter()
+            .map(|i| i.id)
+            .collect();
         assert!(ids.is_sorted_by(|x, y| x < y), "{ids:?}");
     }
 
@@ -316,7 +399,9 @@ echo '{{"type":"result","is_error":false}}'
     fn switching_projects_during_an_answer_keeps_both_histories() {
         let (mut m, a, b) = start_answer("mid-answer");
         m.switch_to(&b);
-        m.wait("stopped", |m| !m.chats.is_running("a") && !m.chats.list().is_empty());
+        m.wait("stopped", |m| {
+            !m.chats.is_running("a") && !m.chats.list().is_empty()
+        });
         assert_eq!(m.chats.list()[0].id, "b");
         assert_eq!(stored_texts(&m, &b), ["hello"]);
         let kept = ["hello", "question", "partial", "Ответ остановлен."];
@@ -372,7 +457,10 @@ echo '{{"type":"result","is_error":false}}'
     fn a_chat_created_while_the_stored_ones_are_read_is_kept() {
         let mut m = TestModel::new("created-early");
         let a = m.project("a");
-        m.stored("chats.json", &format!("{{\"{a}\": [{}]}}", chat_json("old", "null")));
+        m.stored(
+            "chats.json",
+            &format!("{{\"{a}\": [{}]}}", chat_json("old", "null")),
+        );
         m.switch_to(&a);
         m.create_chat();
         m.wait("chats", |m| m.chats.list().len() == 2);

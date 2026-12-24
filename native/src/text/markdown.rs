@@ -1,6 +1,8 @@
 //! A small Markdown parser for chat answers. Covers what they actually use: headings, lists,
 //! fenced and inline code, bold, italics, quotes. Links are shown, not followed.
 
+use super::highlight::Document;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Style {
     #[default]
@@ -18,8 +20,14 @@ pub enum Block {
     Paragraph(Inline),
     Heading(Inline),
     /// Items of a list; `ordered` ones are numbered from 1.
-    List { ordered: bool, items: Vec<Inline> },
-    Code { language: String, text: String },
+    List {
+        ordered: bool,
+        items: Vec<Inline>,
+    },
+    Code {
+        language: String,
+        document: Document,
+    },
     Quote(Inline),
     Rule,
 }
@@ -53,8 +61,11 @@ fn span(rest: &str, before: Option<char>) -> Option<(Style, &str, usize)> {
         let address = &body[end + 2..];
         let close = address.find(')')?;
         let valid = close > 0 && !address[..close].contains(char::is_whitespace);
-        return (valid && !body[..end].contains(']'))
-            .then_some((Style::Link, &body[..end], end + close + 4));
+        return (valid && !body[..end].contains(']')).then_some((
+            Style::Link,
+            &body[..end],
+            end + close + 4,
+        ));
     }
     None
 }
@@ -100,9 +111,14 @@ fn list_item(line: &str) -> Option<(bool, &str)> {
     let line = line.trim_start();
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let marker = if digits > 0 { digits } else { 0 };
-    let expected: &[char] = if digits > 0 { &['.', ')'] } else { &['-', '*', '+'] };
+    let expected: &[char] = if digits > 0 {
+        &['.', ')']
+    } else {
+        &['-', '*', '+']
+    };
     let rest = line[marker..].strip_prefix(expected)?;
-    rest.starts_with(char::is_whitespace).then(|| (digits > 0, rest.trim_start()))
+    rest.starts_with(char::is_whitespace)
+        .then(|| (digits > 0, rest.trim_start()))
 }
 
 fn is_rule(line: &str) -> bool {
@@ -133,7 +149,11 @@ pub fn parse(source: &str) -> Vec<Block> {
             flush(&mut blocks, &mut paragraph);
             in_list = false;
             let code: Vec<&str> = lines.by_ref().take_while(|l| l.trim() != "```").collect();
-            blocks.push(Block::Code { language: language.into(), text: code.join("\n") });
+            let document = Document::new(language, &code.join("\n"));
+            blocks.push(Block::Code {
+                language: language.into(),
+                document,
+            });
             continue;
         }
         if line.trim().is_empty() {
@@ -161,7 +181,10 @@ pub fn parse(source: &str) -> Vec<Block> {
                 Some(Block::List { ordered, items }) if in_list && *ordered == numbered => {
                     items.push(item);
                 }
-                _ => blocks.push(Block::List { ordered: numbered, items: vec![item] }),
+                _ => blocks.push(Block::List {
+                    ordered: numbered,
+                    items: vec![item],
+                }),
             }
             in_list = true;
             continue;
@@ -223,10 +246,22 @@ mod tests {
 
     #[test]
     fn leaves_ordinary_text_alone() {
-        for text in ["2 * 3 * 4", "snake_case_name", "a*b*c", "** x", "[x] (y)", "[a](b c)", "`", "*"] {
+        for text in [
+            "2 * 3 * 4",
+            "snake_case_name",
+            "a*b*c",
+            "** x",
+            "[x] (y)",
+            "[a](b c)",
+            "`",
+            "*",
+        ] {
             assert_eq!(inline(text), text);
         }
-        assert_eq!(inline("`a * b * c` and 2 * 3 * 4"), "<Code:a * b * c> and 2 * 3 * 4");
+        assert_eq!(
+            inline("`a * b * c` and 2 * 3 * 4"),
+            "<Code:a * b * c> and 2 * 3 * 4"
+        );
     }
 
     #[test]
@@ -248,19 +283,37 @@ mod tests {
     #[test]
     fn parses_lists_and_their_continuations() {
         let blocks = parse("- один\n- два\n  продолжение\n1. раз\n2) два\nтекст");
-        let [Block::List { ordered: false, items }, Block::List { ordered: true, items: numbered }, Block::Paragraph(_)] =
-            &blocks[..]
+        let [
+            Block::List {
+                ordered: false,
+                items,
+            },
+            Block::List {
+                ordered: true,
+                items: numbered,
+            },
+            Block::Paragraph(_),
+        ] = &blocks[..]
         else {
             panic!("{blocks:?}")
         };
-        assert_eq!(items.iter().map(show).collect::<Vec<_>>(), ["один", "два\nпродолжение"]);
+        assert_eq!(
+            items.iter().map(show).collect::<Vec<_>>(),
+            ["один", "два\nпродолжение"]
+        );
         assert_eq!(numbered.len(), 2);
     }
 
     #[test]
     fn keeps_code_untouched_and_closes_an_open_fence() {
-        let code = |language: &str, text: &str| Block::Code { language: language.into(), text: text.into() };
-        assert_eq!(parse("```kotlin\nval a = **1**\n\n# x\n```\n"), [code("kotlin", "val a = **1**\n\n# x")]);
+        let code = |language: &str, text: &str| Block::Code {
+            language: language.into(),
+            document: Document::new(language, text),
+        };
+        assert_eq!(
+            parse("```kotlin\nval a = **1**\n\n# x\n```\n"),
+            [code("kotlin", "val a = **1**\n\n# x")]
+        );
         assert_eq!(parse("```\nabc"), [code("", "abc")]);
     }
 }

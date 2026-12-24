@@ -2,19 +2,19 @@ use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
-use serde::{Deserialize, Serialize};
 use crate::backend::events::Channel;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use crate::backend::android::{BootStage, boot_avd};
+use crate::backend::config::{ARTIFACTS_DIR, BuildConfig};
+use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::{gradlew_path, project_dir};
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, TaskState, command, run_capture, run_streaming,
 };
 use crate::backend::sdk::{self, Sdk};
 use crate::backend::shell_env::{self, ShellEnv};
-use crate::backend::config::{ARTIFACTS_DIR, BuildConfig};
-use crate::backend::error::{AppError, AppResult};
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -87,7 +87,9 @@ fn android_studio_jbr() -> Option<PathBuf> {
     } else {
         candidates.push(PathBuf::from("/opt/android-studio/jbr"));
         candidates.push(PathBuf::from("/usr/local/android-studio/jbr"));
-        candidates.push(PathBuf::from("/snap/android-studio/current/android-studio/jbr"));
+        candidates.push(PathBuf::from(
+            "/snap/android-studio/current/android-studio/jbr",
+        ));
         if let Some(home) = &home {
             candidates.push(home.join("android-studio").join("jbr"));
         }
@@ -142,9 +144,10 @@ async fn gradle_command(
         cmd.env("JAVA_HOME", java_home);
     }
     if let Some(sdk) = sdk
-        && env.var("ANDROID_HOME").is_none_or(|v| v.is_empty()) {
-            cmd.env("ANDROID_HOME", &sdk.root);
-        }
+        && env.var("ANDROID_HOME").is_none_or(|v| v.is_empty())
+    {
+        cmd.env("ANDROID_HOME", &sdk.root);
+    }
     out.info(format!("> gradlew {} --console=plain", args.join(" ")));
     Ok(cmd)
 }
@@ -210,7 +213,9 @@ async fn run_gradle_task(
         out.stage(stage);
         let sdk = sdk::locate(Some(&project)).ok();
         let cmd = gradle_command(&project, sdk.as_ref(), args, &out).await?;
-        Ok(exit_code(run_streaming(cmd, "gradlew", &guard.handle, &out).await?))
+        Ok(exit_code(
+            run_streaming(cmd, "gradlew", &guard.handle, &out).await?,
+        ))
     }
     .await;
     drop(out);
@@ -233,7 +238,14 @@ pub async fn stop_gradle_daemons(
     on_event: Channel<TaskEvent>,
     state: &TaskState,
 ) -> AppResult<TaskResult> {
-    run_gradle_task(project, &["--stop"], "остановка Gradle daemon", on_event, state).await
+    run_gradle_task(
+        project,
+        &["--stop"],
+        "остановка Gradle daemon",
+        on_event,
+        state,
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -277,7 +289,13 @@ fn version_name(project: &Path, config: &BuildConfig) -> Option<String> {
     let version = json.get("elements")?.get(0)?.get("versionName")?.as_str()?;
     let safe: String = version
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     (!safe.is_empty()).then_some(safe)
 }
@@ -296,11 +314,21 @@ fn is_unsigned_apk(path: &Path) -> bool {
 
 /// Copies the built APK/AAB files to `<project>/dist/<variant>`, replacing what was there.
 /// A single file gets a readable name (`MyApp-1.2-release.apk`); split APKs keep theirs.
-fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> AppResult<Artifacts> {
+fn collect_artifacts(
+    project: &Path,
+    config: &BuildConfig,
+    out: &TaskOutput,
+) -> AppResult<Artifacts> {
     let outputs = project.join(config.outputs_dir());
     let sources = [
-        ("apk", files_with_extension(&outputs.join("apk").join(&config.variant), "apk")),
-        ("aab", files_with_extension(&outputs.join("bundle").join(&config.variant), "aab")),
+        (
+            "apk",
+            files_with_extension(&outputs.join("apk").join(&config.variant), "apk"),
+        ),
+        (
+            "aab",
+            files_with_extension(&outputs.join("bundle").join(&config.variant), "aab"),
+        ),
     ];
     if sources.iter().all(|(_, files)| files.is_empty()) {
         return Err(AppError::Gradle(format!(
@@ -341,7 +369,11 @@ fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> 
             let name = if files.len() == 1 {
                 format!("{base_name}.{extension}")
             } else {
-                source.file_name().unwrap_or_default().to_string_lossy().into_owned()
+                source
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .into_owned()
             };
             let target = dest.join(&name);
             let bytes = std::fs::copy(source, &target)?;
@@ -352,7 +384,10 @@ fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> 
             ));
         }
     }
-    Ok(Artifacts { dir: dest, unsigned })
+    Ok(Artifacts {
+        dir: dest,
+        unsigned,
+    })
 }
 
 async fn package_steps(
@@ -492,8 +527,21 @@ async fn adb_shell(sdk: &Sdk, serial: &str, args: &[&str]) -> AppResult<(bool, S
     Ok((output.status.success(), text))
 }
 
-async fn launch_app(sdk: &Sdk, serial: &str, application_id: &str, out: &TaskOutput) -> AppResult<()> {
-    let query = ["cmd", "package", "query-activities", "--brief", "-c", LAUNCHER, application_id];
+async fn launch_app(
+    sdk: &Sdk,
+    serial: &str,
+    application_id: &str,
+    out: &TaskOutput,
+) -> AppResult<()> {
+    let query = [
+        "cmd",
+        "package",
+        "query-activities",
+        "--brief",
+        "-c",
+        LAUNCHER,
+        application_id,
+    ];
     let (_, found) = adb_shell(sdk, serial, &query).await?;
 
     let component;
@@ -502,7 +550,16 @@ async fn launch_app(sdk: &Sdk, serial: &str, application_id: &str, out: &TaskOut
             // Quoted for the device's shell: names of nested classes contain `$`.
             component = format!("'{name}'");
             (
-                vec!["am", "start", "-n", &component, "-a", "android.intent.action.MAIN", "-c", LAUNCHER],
+                vec![
+                    "am",
+                    "start",
+                    "-n",
+                    &component,
+                    "-a",
+                    "android.intent.action.MAIN",
+                    "-c",
+                    LAUNCHER,
+                ],
                 &["Error"],
             )
         }
@@ -554,7 +611,10 @@ async fn run_steps(
                     BootStage::Booting => "загрузка Android",
                     BootStage::Ready => "готов",
                 };
-                progress.stage(format!("Эмулятор {label}: {stage}, {} с", event.elapsed_secs));
+                progress.stage(format!(
+                    "Эмулятор {label}: {stage}, {} с",
+                    event.elapsed_secs
+                ));
             })
             .await
             .inspect(|serial| out.info(format!("Эмулятор {name} загружен: {serial}")))?
@@ -603,7 +663,11 @@ pub async fn run_project(
 
 /// A failed build is a normal outcome (`success: false`), cancellation too.
 /// Only failures to run the task at all are returned as errors.
-fn finish(result: AppResult<i32>, started: Instant, serial: Option<String>) -> AppResult<TaskResult> {
+fn finish(
+    result: AppResult<i32>,
+    started: Instant,
+    serial: Option<String>,
+) -> AppResult<TaskResult> {
     let duration_ms = started.elapsed().as_millis() as u64;
     match result {
         Ok(code) => Ok(TaskResult {
@@ -695,7 +759,8 @@ echo "BUILD SUCCESSFUL in 1s"
 "#;
 
         fn fake_project(name: &str, flags: &[&str]) -> PathBuf {
-            let dir = std::env::temp_dir().join(format!("studiolite-{name}-{}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("studiolite-{name}-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("gradlew"), FAKE_GRADLEW).unwrap();
@@ -710,9 +775,9 @@ echo "BUILD SUCCESSFUL in 1s"
             let events = Arc::new(Mutex::new(Vec::new()));
             let sink = events.clone();
             let channel = Channel::new(move |event: TaskEvent| {
-            let json = serde_json::to_string(&event).unwrap();
-            sink.lock().unwrap().push(json);
-        });
+                let json = serde_json::to_string(&event).unwrap();
+                sink.lock().unwrap().push(json);
+            });
             (channel, events)
         }
 
@@ -721,8 +786,7 @@ echo "BUILD SUCCESSFUL in 1s"
             let guard = state.begin().unwrap();
             let started = Instant::now();
             let (out, forwarder) = TaskOutput::start(channel);
-            let result =
-                build_steps(project, &BuildConfig::default(), &guard.handle, &out).await;
+            let result = build_steps(project, &BuildConfig::default(), &guard.handle, &out).await;
             drop(out);
             forwarder.await.unwrap();
             let log = events.lock().unwrap().join("\n");
@@ -737,9 +801,18 @@ echo "BUILD SUCCESSFUL in 1s"
             let result = result.unwrap();
             assert!(result.success && !result.cancelled);
             assert_eq!(result.exit_code, Some(0));
-            assert!(log.contains(r#""type":"stage","label":":app:assembleDebug""#), "{log}");
-            assert!(log.contains("fake gradle :app:assembleDebug --console=plain"), "{log}");
-            assert!(log.contains(r#""stream":"stderr","text":"w: something deprecated""#), "{log}");
+            assert!(
+                log.contains(r#""type":"stage","label":":app:assembleDebug""#),
+                "{log}"
+            );
+            assert!(
+                log.contains("fake gradle :app:assembleDebug --console=plain"),
+                "{log}"
+            );
+            assert!(
+                log.contains(r#""stream":"stderr","text":"w: something deprecated""#),
+                "{log}"
+            );
             assert!(log.contains("BUILD SUCCESSFUL"), "{log}");
             // The slot is free again once the task is over.
             assert!(state.begin().is_ok());
@@ -780,7 +853,10 @@ echo "BUILD SUCCESSFUL in 1s"
 
             assert_eq!(code, 0);
             let log = events.lock().unwrap().join("\n");
-            assert!(log.contains(":app:assembleRelease :app:bundleRelease --console=plain"), "{log}");
+            assert!(
+                log.contains(":app:assembleRelease :app:bundleRelease --console=plain"),
+                "{log}"
+            );
             let Artifacts { dir, unsigned } = artifacts.unwrap();
             assert_eq!(unsigned, !suffix.is_empty());
             assert_eq!(dir, project.join("dist").join("release"));
@@ -849,25 +925,47 @@ echo "BUILD SUCCESSFUL in 1s"
             stopper.await.unwrap();
             let result = result.unwrap();
             assert!(result.cancelled && !result.success);
-            assert!(started.elapsed() < Duration::from_secs(20), "stop must not wait for the task");
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "stop must not wait for the task"
+            );
 
-            let child: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+            let child: libc::pid_t = std::fs::read_to_string(&pid_file)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(300)).await;
-            assert!(!crate::backend::process::is_alive(child), "grandchild `sleep` survived Stop");
+            assert!(
+                !crate::backend::process::is_alive(child),
+                "grandchild `sleep` survived Stop"
+            );
         }
     }
 
     #[test]
     fn launches_the_apps_own_activity() {
         let query = "2 activities found:\n  Activity #0:\n    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n    com.example/leakcanary.internal.activity.LeakLauncherActivity\n  Activity #1:\n    priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=false\n    com.example/.MainActivity\n";
-        assert_eq!(launcher_component(query, "com.example").as_deref(), Some("com.example/.MainActivity"));
+        assert_eq!(
+            launcher_component(query, "com.example").as_deref(),
+            Some("com.example/.MainActivity")
+        );
         assert_eq!(
             launcher_component("com.example/com.other.Main$Inner\r\n", "com.example").as_deref(),
             Some("com.example/com.other.Main$Inner")
         );
-        assert_eq!(launcher_component("No activities found", "com.example"), None);
-        assert_eq!(launcher_component("com.example/.A'; reboot", "com.example"), None);
-        assert_eq!(launcher_component("com.example.other/.Main", "com.example"), None);
+        assert_eq!(
+            launcher_component("No activities found", "com.example"),
+            None
+        );
+        assert_eq!(
+            launcher_component("com.example/.A'; reboot", "com.example"),
+            None
+        );
+        assert_eq!(
+            launcher_component("com.example.other/.Main", "com.example"),
+            None
+        );
     }
 
     #[test]

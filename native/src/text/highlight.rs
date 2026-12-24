@@ -21,7 +21,7 @@ pub enum Token {
 }
 
 /// A text split into lines with coloured ranges.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Document {
     pub text: String,
     pub lines: Vec<Range<usize>>,
@@ -43,12 +43,21 @@ impl Document {
             lines.push(start..start + line.len());
             start += line.len() + 1;
         }
-        let longest_line = lines.iter().map(|l| text[l.clone()].chars().count()).max().unwrap_or(0);
+        let longest_line = lines
+            .iter()
+            .map(|l| text[l.clone()].chars().count())
+            .max()
+            .unwrap_or(0);
         let spans = match language_of(file_name) {
             Some(language) if text.len() <= MAX_HIGHLIGHT_BYTES => scan(&text, language),
             _ => Vec::new(),
         };
-        Self { text, lines, spans, longest_line }
+        Self {
+            text,
+            lines,
+            spans,
+            longest_line,
+        }
     }
 
     /// The pieces of a line, in order, covering all of it.
@@ -56,7 +65,9 @@ impl Document {
         let line = self.lines[line].clone();
         let mut at = line.start;
         let mut pieces = Vec::new();
-        let first = self.spans.partition_point(|(span, _)| span.end <= line.start);
+        let first = self
+            .spans
+            .partition_point(|(span, _)| span.end <= line.start);
         for (span, token) in &self.spans[first..] {
             if span.start >= line.end {
                 break;
@@ -80,7 +91,10 @@ enum Language {
     /// XML and HTML.
     Markup,
     /// `key = value` or `key: value` lines.
-    Pairs { comment: &'static [&'static str], sections: bool },
+    Pairs {
+        comment: &'static [&'static str],
+        sections: bool,
+    },
     Markdown,
 }
 
@@ -111,7 +125,12 @@ struct Quote {
 }
 
 const fn quote(mark: &'static str, multiline: bool, escapes: bool) -> Quote {
-    Quote { open: mark, close: mark, multiline, escapes }
+    Quote {
+        open: mark,
+        close: mark,
+        multiline,
+        escapes,
+    }
 }
 
 const PLAIN: Code = Code {
@@ -129,7 +148,11 @@ const PLAIN: Code = Code {
 
 const KOTLIN: Code = Code {
     nested: true,
-    strings: &[quote("\"\"\"", true, false), quote("\"", false, true), quote("'", false, true)],
+    strings: &[
+        quote("\"\"\"", true, false),
+        quote("\"", false, true),
+        quote("'", false, true),
+    ],
     keywords: "abstract actual annotation as break by catch class companion const constructor \
         continue crossinline data delegate do dynamic else enum expect external false final finally \
         for fun get if import in infix init inline inner interface internal is lateinit noinline \
@@ -141,7 +164,11 @@ const KOTLIN: Code = Code {
 };
 
 const JAVA: Code = Code {
-    strings: &[quote("\"\"\"", true, true), quote("\"", false, true), quote("'", false, true)],
+    strings: &[
+        quote("\"\"\"", true, true),
+        quote("\"", false, true),
+        quote("'", false, true),
+    ],
     keywords: "abstract assert boolean break byte case catch char class const continue default do \
         double else enum extends false final finally float for if implements import instanceof int \
         interface long native new null package permits private protected public record return sealed \
@@ -166,7 +193,11 @@ const GROOVY: Code = Code {
     ..PLAIN
 };
 
-const JSON: Code = Code { keywords: "true false null", json: true, ..PLAIN };
+const JSON: Code = Code {
+    keywords: "true false null",
+    json: true,
+    ..PLAIN
+};
 
 const SHELL: Code = Code {
     line_comment: &["#"],
@@ -200,7 +231,11 @@ const CPP: Code = Code {
 };
 
 const SCRIPT: Code = Code {
-    strings: &[quote("\"", false, true), quote("'", false, true), quote("`", true, true)],
+    strings: &[
+        quote("\"", false, true),
+        quote("'", false, true),
+        quote("`", true, true),
+    ],
     keywords: "abstract any as async await boolean break case catch class const continue debugger \
         declare default delete do else enum export extends false finally for from function get if \
         implements import in instanceof interface let namespace never new null number of private \
@@ -276,11 +311,18 @@ const RUST: Code = Code {
     ..PLAIN
 };
 
-const CSS: Code = Code { line_comment: &[], keywords: "important", annotations: true, ..PLAIN };
+const CSS: Code = Code {
+    line_comment: &[],
+    keywords: "important",
+    annotations: true,
+    ..PLAIN
+};
 
 fn language_of(file_name: &str) -> Option<Language> {
     let lower = file_name.to_lowercase();
-    let extension = lower.rsplit_once('.').map_or(lower.as_str(), |(_, extension)| extension);
+    let extension = lower
+        .rsplit_once('.')
+        .map_or(lower.as_str(), |(_, extension)| extension);
     Some(match extension {
         "kt" | "kts" | "kotlin" => Language::Code(&KOTLIN),
         "java" => Language::Code(&JAVA),
@@ -302,11 +344,18 @@ fn language_of(file_name: &str) -> Option<Language> {
         "rs" | "rust" => Language::Code(&RUST),
         "css" => Language::Code(&CSS),
         "xml" | "html" | "svg" => Language::Markup,
-        "properties" | "pro" => Language::Pairs { comment: &["#", "!"], sections: false },
-        "yml" | "yaml" => Language::Pairs { comment: &["#"], sections: false },
-        "toml" | "ini" | "cfg" | "editorconfig" => {
-            Language::Pairs { comment: &["#", ";"], sections: true }
-        }
+        "properties" | "pro" => Language::Pairs {
+            comment: &["#", "!"],
+            sections: false,
+        },
+        "yml" | "yaml" => Language::Pairs {
+            comment: &["#"],
+            sections: false,
+        },
+        "toml" | "ini" | "cfg" | "editorconfig" => Language::Pairs {
+            comment: &["#", ";"],
+            sections: true,
+        },
         "md" | "markdown" => Language::Markdown,
         _ => return None,
     })
@@ -334,7 +383,11 @@ fn string_end(text: &str, from: usize, quote: &Quote) -> usize {
         at += c.len_utf8();
         if c == '\\' && quote.escapes {
             // A line break stays outside: it still ends a single-line string.
-            at += text[at..].chars().next().filter(|c| *c != '\n').map_or(0, char::len_utf8);
+            at += text[at..]
+                .chars()
+                .next()
+                .filter(|c| *c != '\n')
+                .map_or(0, char::len_utf8);
         }
     }
     at
@@ -365,7 +418,9 @@ fn line_end(text: &str, from: usize) -> usize {
 
 fn word_end(text: &str, from: usize) -> usize {
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    text[from..].find(|c| !word(c)).map_or(text.len(), |i| from + i)
+    text[from..]
+        .find(|c| !word(c))
+        .map_or(text.len(), |i| from + i)
 }
 
 fn scan_code(text: &str, code: &Code) -> Vec<(Range<usize>, Token)> {
@@ -387,12 +442,29 @@ fn scan_code(text: &str, code: &Code) -> Vec<(Range<usize>, Token)> {
             && (code.line_comment != ["#"] || !text[..at].ends_with(|c: char| !c.is_whitespace() && c != ';'))
         {
             Some((line_end(text, at), Token::Comment))
-        } else if let Some((open, close)) = code.block_comment.filter(|(open, _)| rest.starts_with(open)) {
-            Some((comment_end(text, at + open.len(), open, close, code.nested), Token::Comment))
-        } else if let Some(quote) = code.strings.iter().find(|quote| rest.starts_with(quote.open)) {
+        } else if let Some((open, close)) = code
+            .block_comment
+            .filter(|(open, _)| rest.starts_with(open))
+        {
+            Some((
+                comment_end(text, at + open.len(), open, close, code.nested),
+                Token::Comment,
+            ))
+        } else if let Some(quote) = code
+            .strings
+            .iter()
+            .find(|quote| rest.starts_with(quote.open))
+        {
             let end = string_end(text, at + quote.open.len(), quote);
             let is_key = code.json && text[end..].trim_start().starts_with(':');
-            Some((end, if is_key { Token::Property } else { Token::String }))
+            Some((
+                end,
+                if is_key {
+                    Token::Property
+                } else {
+                    Token::String
+                },
+            ))
         } else if code.directives && c == '#' && was_line_start {
             Some((word_end(text, at + 1), Token::Meta))
         } else if code.annotations && c == '@' {
@@ -522,7 +594,9 @@ fn scan_pairs(text: &str, comment: &[&str], sections: bool) -> Vec<(Range<usize>
         }
         // `key: value` needs the space in YAML; `a:b` there is a plain value.
         let equals = content.find('=');
-        let colon = content.find(": ").or_else(|| content.ends_with(':').then(|| content.len() - 1));
+        let colon = content
+            .find(": ")
+            .or_else(|| content.ends_with(':').then(|| content.len() - 1));
         let mut value = 0;
         if let Some(end) = [equals, colon].into_iter().flatten().min() {
             let key = if content.starts_with("- ") { 2 } else { 0 };
@@ -532,7 +606,12 @@ fn scan_pairs(text: &str, comment: &[&str], sections: bool) -> Vec<(Range<usize>
             value = end + 1;
         }
         // Strings, numbers and a trailing comment in the value.
-        let code = Code { line_comment: &["#"], block_comment: None, keywords: "true false null", ..PLAIN };
+        let code = Code {
+            line_comment: &["#"],
+            block_comment: None,
+            keywords: "true false null",
+            ..PLAIN
+        };
         let base = from + value.min(content.len());
         for (span, token) in scan_code(&text[base..to], &code) {
             if token != Token::Title && (token != Token::Comment || comment.contains(&"#")) {
@@ -561,7 +640,9 @@ fn scan_markdown(text: &str) -> Vec<(Range<usize>, Token)> {
         } else {
             let mut at = 0;
             while let Some(open) = line[at..].find('`').map(|i| at + i) {
-                let Some(close) = line[open + 1..].find('`').map(|i| open + i + 2) else { break };
+                let Some(close) = line[open + 1..].find('`').map(|i| open + i + 2) else {
+                    break;
+                };
                 spans.push((start + open..start + close, Token::String));
                 at = close;
             }
@@ -583,7 +664,9 @@ mod tests {
                 let pieces = document.pieces(i);
                 let joined: String = pieces.iter().map(|(text, _)| *text).collect();
                 assert_eq!(joined, &document.text[document.lines[i].clone()]);
-                let coloured = pieces.iter().filter_map(|(text, token)| Some(format!("{:?}({text})", (*token)?)));
+                let coloured = pieces
+                    .iter()
+                    .filter_map(|(text, token)| Some(format!("{:?}({text})", (*token)?)));
                 coloured.collect::<Vec<_>>().join(" ")
             })
             .collect()
@@ -610,14 +693,26 @@ mod tests {
     fn highlights_xml_json_properties_and_shell() {
         assert_eq!(
             show("a.xml", "<a b=\"1\"/><!-- <c>\n--> text"),
-            ["Tag(<a) Property(b) String(\"1\") Tag(/) Tag(>) Comment(<!-- <c>)", "Comment(-->)"]
+            [
+                "Tag(<a) Property(b) String(\"1\") Tag(/) Tag(>) Comment(<!-- <c>)",
+                "Comment(-->)"
+            ]
         );
-        assert_eq!(show("a.json", "{\"a\": [\"b\", 1, null]}"), ["Property(\"a\") String(\"b\") Number(1) Keyword(null)"]);
+        assert_eq!(
+            show("a.json", "{\"a\": [\"b\", 1, null]}"),
+            ["Property(\"a\") String(\"b\") Number(1) Keyword(null)"]
+        );
         assert_eq!(
             show("libs.versions.toml", "[versions]\nagp = \"8.1\" # c"),
-            ["Title([versions])", "Property(agp ) String(\"8.1\") Comment(# c)"]
+            [
+                "Title([versions])",
+                "Property(agp ) String(\"8.1\") Comment(# c)"
+            ]
         );
-        assert_eq!(show("gradlew", "if [ $# -gt 0 ]; then # c"), ["Keyword(if) Number(0) Keyword(then) Comment(# c)"]);
+        assert_eq!(
+            show("gradlew", "if [ $# -gt 0 ]; then # c"),
+            ["Keyword(if) Number(0) Keyword(then) Comment(# c)"]
+        );
     }
 
     #[test]
@@ -630,10 +725,36 @@ mod tests {
     #[test]
     fn survives_broken_input() {
         let samples = [
-            "\"", "'", "/*", "<", "<a", "<a \"", "<!--", "@", "$", "${", "\\", "\"\\", "```", "`", "[", "=", ": ",
-            "\"\"\"я", "\"я\\", "1.", "0x", "#", "- ", "é@ю$ж\"щ\\ю\n/*ф", "\"a\\\nb\"",
+            "\"",
+            "'",
+            "/*",
+            "<",
+            "<a",
+            "<a \"",
+            "<!--",
+            "@",
+            "$",
+            "${",
+            "\\",
+            "\"\\",
+            "```",
+            "`",
+            "[",
+            "=",
+            ": ",
+            "\"\"\"я",
+            "\"я\\",
+            "1.",
+            "0x",
+            "#",
+            "- ",
+            "é@ю$ж\"щ\\ю\n/*ф",
+            "\"a\\\nb\"",
         ];
-        let names = ["a.kt", "a.java", "a.xml", "a.json", "a.sh", "a.bat", "a.yml", "a.toml", "a.md", "a.py", "a.rs", "a.c"];
+        let names = [
+            "a.kt", "a.java", "a.xml", "a.json", "a.sh", "a.bat", "a.yml", "a.toml", "a.md",
+            "a.py", "a.rs", "a.c",
+        ];
         for name in names {
             for a in samples {
                 for b in samples {
@@ -641,7 +762,11 @@ mod tests {
                     let document = Document::new(name, &text);
                     let mut end = 0;
                     for (span, _) in &document.spans {
-                        assert!(span.start >= end && span.end > span.start, "{name} {text:?} {:?}", document.spans);
+                        assert!(
+                            span.start >= end && span.end > span.start,
+                            "{name} {text:?} {:?}",
+                            document.spans
+                        );
                         end = span.end;
                     }
                     show(name, &text);

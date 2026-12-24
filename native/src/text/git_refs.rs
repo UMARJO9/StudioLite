@@ -19,19 +19,31 @@ pub struct RefBadge {
 
 fn classify(full: &str, current: bool) -> Option<RefBadge> {
     let badge = |kind, name: &str, current| {
-        Some(RefBadge { kind, name: name.to_string(), current })
+        Some(RefBadge {
+            kind,
+            name: name.to_string(),
+            current,
+        })
     };
     if let Some(name) = full.strip_prefix("refs/heads/") {
         badge(RefKind::Branch, name, current)
     } else if let Some(name) = full.strip_prefix("refs/remotes/") {
         // origin/HEAD only says which remote branch is the default; it's noise in the graph.
-        if name.ends_with("/HEAD") { None } else { badge(RefKind::Remote, name, false) }
+        if name.ends_with("/HEAD") {
+            None
+        } else {
+            badge(RefKind::Remote, name, false)
+        }
     } else if let Some(name) = full.strip_prefix("refs/tags/") {
         badge(RefKind::Tag, name, false)
     } else if full == "HEAD" {
         badge(RefKind::Head, "HEAD", true)
     } else {
-        badge(RefKind::Other, full.strip_prefix("refs/").unwrap_or(full), false)
+        badge(
+            RefKind::Other,
+            full.strip_prefix("refs/").unwrap_or(full),
+            false,
+        )
     }
 }
 
@@ -55,7 +67,10 @@ mod tests {
     #[test]
     fn parses_decorations() {
         let show = |decoration: &str| -> Vec<(RefKind, String, bool)> {
-            parse(decoration).into_iter().map(|b| (b.kind, b.name, b.current)).collect()
+            parse(decoration)
+                .into_iter()
+                .map(|b| (b.kind, b.name, b.current))
+                .collect()
         };
         assert!(show("").is_empty());
         assert_eq!(
@@ -72,7 +87,10 @@ mod tests {
         );
         assert_eq!(
             show("HEAD, refs/stash"),
-            [(RefKind::Head, "HEAD".into(), true), (RefKind::Other, "stash".into(), false)]
+            [
+                (RefKind::Head, "HEAD".into(), true),
+                (RefKind::Other, "stash".into(), false)
+            ]
         );
     }
 }

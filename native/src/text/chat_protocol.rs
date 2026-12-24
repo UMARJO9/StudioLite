@@ -28,7 +28,12 @@ pub struct Item {
 
 impl Item {
     pub fn new(kind: ItemKind, text: impl Into<String>) -> Self {
-        Self { kind, text: text.into(), tool: None, images: Vec::new() }
+        Self {
+            kind,
+            text: text.into(),
+            tool: None,
+            images: Vec::new(),
+        }
     }
 }
 
@@ -46,9 +51,23 @@ const MAX_TOOL_TEXT: usize = 160;
 
 /// A one-line description of what a tool call is doing, from its input.
 fn describe_tool_input(input: &Value) -> String {
-    let keys = ["file_path", "path", "command", "pattern", "query", "url", "description"];
-    let text = keys.iter().find_map(|key| input[key].as_str().filter(|text| !text.is_empty()));
-    let line = text.unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+    let keys = [
+        "file_path",
+        "path",
+        "command",
+        "pattern",
+        "query",
+        "url",
+        "description",
+    ];
+    let text = keys
+        .iter()
+        .find_map(|key| input[key].as_str().filter(|text| !text.is_empty()));
+    let line = text
+        .unwrap_or("")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     shorten(&line, MAX_TOOL_TEXT)
 }
 
@@ -147,10 +166,18 @@ mod tests {
         assert!(run(json!({"type": "rate_limit_event", "session_id": "s"})).is_empty());
         assert!(run(json!({"type": "system", "subtype": "status"})).is_empty());
         // Thinking is not shown, nor are the internal messages of sub-agents.
-        assert!(run(json!({"type": "stream_event", "event": {"type": "content_block_delta",
-            "delta": {"type": "thinking_delta", "thinking": "x"}}})).is_empty());
-        assert!(run(json!({"type": "assistant", "parent_tool_use_id": "t",
-            "message": {"content": [{"type": "text", "text": "internal"}]}})).is_empty());
+        assert!(
+            run(
+                json!({"type": "stream_event", "event": {"type": "content_block_delta",
+            "delta": {"type": "thinking_delta", "thinking": "x"}}})
+            )
+            .is_empty()
+        );
+        assert!(
+            run(json!({"type": "assistant", "parent_tool_use_id": "t",
+            "message": {"content": [{"type": "text", "text": "internal"}]}}))
+            .is_empty()
+        );
     }
 
     #[test]
@@ -166,12 +193,14 @@ mod tests {
 
     #[test]
     fn turns_a_finished_message_into_items() {
-        let updates = run(json!({"type": "assistant", "parent_tool_use_id": null, "message": {
+        let updates = run(
+            json!({"type": "assistant", "parent_tool_use_id": null, "message": {
             "content": [
                 {"type": "thinking", "thinking": ""},
                 {"type": "text", "text": "Смотрю файл."},
                 {"type": "tool_use", "name": "Read", "input": {"file_path": "/p/Main.kt"}}
-            ]}}));
+            ]}}),
+        );
         let mut tool = Item::new(ItemKind::Tool, "/p/Main.kt");
         tool.tool = Some("Read".into());
         assert_eq!(
@@ -190,20 +219,31 @@ mod tests {
             "permission_denials": []});
         assert_eq!(run(ok), [Update::Session("s1".into()), Update::Done]);
 
-        let failed = run(json!({"type": "result", "subtype": "error_during_execution",
+        let failed = run(
+            json!({"type": "result", "subtype": "error_during_execution",
             "is_error": true, "result": "", "permission_denials":
-            [{"tool_name": "Edit"}, {"tool_name": "Edit"}, {"tool_name": "Bash"}]}));
+            [{"tool_name": "Edit"}, {"tool_name": "Edit"}, {"tool_name": "Bash"}]}),
+        );
         let [Update::Item(info), Update::Item(error), Update::Done] = &failed[..] else {
             panic!("{failed:?}")
         };
         assert!(info.kind == ItemKind::Info && info.text.contains("Edit, Bash"));
-        assert_eq!(error.text, "Запрос завершился с ошибкой (error_during_execution)");
+        assert_eq!(
+            error.text,
+            "Запрос завершился с ошибкой (error_during_execution)"
+        );
     }
 
     #[test]
     fn describes_tool_input_in_one_short_line() {
-        assert_eq!(describe_tool_input(&json!({"command": "git  status\n--short"})), "git status --short");
-        assert_eq!(describe_tool_input(&json!({"pattern": "TODO", "path": "/src"})), "/src");
+        assert_eq!(
+            describe_tool_input(&json!({"command": "git  status\n--short"})),
+            "git status --short"
+        );
+        assert_eq!(
+            describe_tool_input(&json!({"pattern": "TODO", "path": "/src"})),
+            "/src"
+        );
         assert_eq!(describe_tool_input(&json!({"other": 1})), "");
         assert_eq!(describe_tool_input(&json!("x")), "");
         let long = describe_tool_input(&json!({"command": "я".repeat(500)}));

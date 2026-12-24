@@ -53,10 +53,14 @@ impl StatusIndex {
 
     pub fn get(&self, path: &str) -> Option<Kind> {
         let path = Path::new(path);
-        self.files.get(path).or_else(|| self.dirs.get(path)).copied().or_else(|| {
-            let inside = self.untracked_dirs.iter().any(|dir| path.starts_with(dir));
-            inside.then_some(Kind::Untracked)
-        })
+        self.files
+            .get(path)
+            .or_else(|| self.dirs.get(path))
+            .copied()
+            .or_else(|| {
+                let inside = self.untracked_dirs.iter().any(|dir| path.starts_with(dir));
+                inside.then_some(Kind::Untracked)
+            })
     }
 }
 

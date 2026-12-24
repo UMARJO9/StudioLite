@@ -101,12 +101,20 @@ impl Model {
             "Сначала откройте проект"
         } else if !self.project.trusted() {
             "Сначала подтвердите, что доверяете проекту"
-        } else if self.project.info.as_ref().is_some_and(|info| !info.has_gradlew) {
+        } else if self
+            .project
+            .info
+            .as_ref()
+            .is_some_and(|info| !info.has_gradlew)
+        {
             "В проекте нет gradlew"
         } else if kind != TaskKind::Run {
             return None;
         } else {
-            match (self.devices.selected().map(|d| d.state), self.devices.missing()) {
+            match (
+                self.devices.selected().map(|d| d.state),
+                self.devices.missing(),
+            ) {
                 (None, Some(name)) => {
                     return Some(format!(
                         "«{name}» не подключено. Подключите его или выберите другое устройство"
@@ -126,7 +134,10 @@ impl Model {
         if device.state == DeviceState::Stopped {
             device.avd.clone().map(|name| RunTarget::Avd { name })
         } else {
-            device.serial.clone().map(|serial| RunTarget::Device { serial })
+            device
+                .serial
+                .clone()
+                .map(|serial| RunTarget::Device { serial })
         }
     }
 
@@ -190,7 +201,9 @@ impl Model {
                 }
             }
         };
-        self.jobs.spawn(work, move |model, result| model.task_finished(kind, project, result));
+        self.jobs.spawn(work, move |model, result| {
+            model.task_finished(kind, project, result)
+        });
     }
 
     pub(super) fn task_finished(
@@ -209,14 +222,16 @@ impl Model {
                     self.console.push(text, Level::Warning);
                     Outcome::Cancelled
                 } else if result.success {
-                    self.console.push(format!("{title}: успешно за {time}"), Level::Success);
+                    self.console
+                        .push(format!("{title}: успешно за {time}"), Level::Success);
                     self.show_packages(&project, &result);
                     Outcome::Success
                 } else {
                     let code = result.exit_code.map_or("?".into(), |code| code.to_string());
                     let text = format!("{title}: ошибка (код {code}) за {time}");
                     self.console.push(text, Level::Error);
-                    self.toasts.error(title, "завершился с ошибкой, подробности в консоли");
+                    self.toasts
+                        .error(title, "завершился с ошибкой, подробности в консоли");
                     Outcome::Failed
                 };
                 (outcome, result.duration_ms)
@@ -224,10 +239,17 @@ impl Model {
             Err(e) => {
                 self.console.push(format!("{title}: {e}"), Level::Error);
                 self.toasts.error(title, e);
-                (Outcome::Error, started.map_or(0, |at| at.elapsed().as_millis() as u64))
+                (
+                    Outcome::Error,
+                    started.map_or(0, |at| at.elapsed().as_millis() as u64),
+                )
             }
         };
-        self.tasks.last = Some(FinishedTask { kind, outcome, duration_ms });
+        self.tasks.last = Some(FinishedTask {
+            kind,
+            outcome,
+            duration_ms,
+        });
 
         // The build may have changed generated or tracked files, and Run may have booted a device.
         self.refresh_git_status();
@@ -252,18 +274,26 @@ impl Model {
     }
 
     pub fn stop_task(&mut self) {
-        let Some(running) = self.tasks.running.as_mut().filter(|running| !running.stopping) else {
+        let Some(running) = self
+            .tasks
+            .running
+            .as_mut()
+            .filter(|running| !running.stopping)
+        else {
             return;
         };
         running.stopping = true;
         let state = self.tasks.state.clone();
-        self.jobs.spawn(async move { process::stop_task(&state).await }, |model, result| {
-            if let Err(e) = result {
-                if let Some(running) = &mut model.tasks.running {
-                    running.stopping = false;
+        self.jobs.spawn(
+            async move { process::stop_task(&state).await },
+            |model, result| {
+                if let Err(e) = result {
+                    if let Some(running) = &mut model.tasks.running {
+                        running.stopping = false;
+                    }
+                    model.toasts.error("Stop", e);
                 }
-                model.toasts.error("Stop", e);
-            }
-        });
+            },
+        );
     }
 }

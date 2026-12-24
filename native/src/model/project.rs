@@ -18,7 +18,8 @@ impl Project {
     /// Building and chatting run code from the project (Gradle scripts, the agent's hooks and
     /// settings), so both wait until the user has said once that the project is trusted.
     pub fn trusted(&self) -> bool {
-        self.path().is_some_and(|path| self.trusted_paths.iter().any(|p| p == path))
+        self.path()
+            .is_some_and(|path| self.trusted_paths.iter().any(|p| p == path))
     }
 
     /// What is missing for the project to be fully usable.
@@ -89,16 +90,19 @@ impl Model {
 
     fn open_project_at(&mut self, path: String, restoring: bool) {
         self.project.opening = true;
-        self.jobs.spawn(fs::open_project(path.clone()), move |model, result| {
-            model.project.opening = false;
-            match result {
-                Ok(info) => model.project_opened(info),
-                Err(_) if restoring => {
-                    model.toasts.warning(format!("Не удалось открыть последний проект: {path}"));
+        self.jobs
+            .spawn(fs::open_project(path.clone()), move |model, result| {
+                model.project.opening = false;
+                match result {
+                    Ok(info) => model.project_opened(info),
+                    Err(_) if restoring => {
+                        model
+                            .toasts
+                            .warning(format!("Не удалось открыть последний проект: {path}"));
+                    }
+                    Err(e) => model.toasts.error("Не удалось открыть проект", e),
                 }
-                Err(e) => model.toasts.error("Не удалось открыть проект", e),
-            }
-        });
+            });
     }
 
     pub(super) fn project_opened(&mut self, info: ProjectInfo) {

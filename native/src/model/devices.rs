@@ -56,7 +56,11 @@ impl Devices {
     /// Name of the chosen device while it is not connected.
     pub fn missing(&self) -> Option<&str> {
         let selection = self.selection.as_ref().filter(|_| self.chosen)?;
-        let name = selection.name.as_deref().or(selection.avd.as_deref()).unwrap_or(&selection.id);
+        let name = selection
+            .name
+            .as_deref()
+            .or(selection.avd.as_deref())
+            .unwrap_or(&selection.id);
         self.selected().is_none().then_some(name)
     }
 
@@ -98,7 +102,10 @@ impl Model {
 
     /// The SDK a project points at is run to list devices, so only a trusted project has a say.
     fn sdk_project(&self) -> Option<String> {
-        self.project.path().filter(|_| self.project.trusted()).map(String::from)
+        self.project
+            .path()
+            .filter(|_| self.project.trusted())
+            .map(String::from)
     }
 
     /// `notify` shows a failure as a message; otherwise it is only seen in the selector.
@@ -108,31 +115,36 @@ impl Model {
         }
         self.devices.loading = true;
         let from = self.sdk_project();
-        self.jobs.spawn(android::list_devices(from.clone()), move |model, result| {
-            model.devices.loading = false;
-            match result {
-                Ok(list) => {
-                    model.devices.error = None;
-                    model.devices.show(list);
-                }
-                Err(e) => {
-                    model.devices.list.clear();
-                    model.devices.error = Some(e.to_string());
-                    if notify {
-                        model.toasts.error("Устройства", e);
+        self.jobs
+            .spawn(android::list_devices(from.clone()), move |model, result| {
+                model.devices.loading = false;
+                match result {
+                    Ok(list) => {
+                        model.devices.error = None;
+                        model.devices.show(list);
+                    }
+                    Err(e) => {
+                        model.devices.list.clear();
+                        model.devices.error = Some(e.to_string());
+                        if notify {
+                            model.toasts.error("Устройства", e);
+                        }
                     }
                 }
-            }
-            // The project changed meanwhile and may use another SDK.
-            if model.sdk_project() != from {
-                model.refresh_devices(notify);
-            }
-        });
+                // The project changed meanwhile and may use another SDK.
+                if model.sdk_project() != from {
+                    model.refresh_devices(notify);
+                }
+            });
     }
 
     /// Starts an emulator that is not running.
     pub fn start_emulator(&mut self, device: &Device) {
-        let Some(avd) = device.avd.clone().filter(|_| self.devices.booting.is_none()) else {
+        let Some(avd) = device
+            .avd
+            .clone()
+            .filter(|_| self.devices.booting.is_none())
+        else {
             return;
         };
         self.select_device(device);

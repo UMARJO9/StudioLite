@@ -2,8 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::backend::fs::project_dir;
 use crate::backend::error::{AppError, AppResult};
+use crate::backend::fs::project_dir;
 
 pub struct Sdk {
     pub root: PathBuf,
@@ -63,7 +63,12 @@ fn default_locations() -> Vec<PathBuf> {
             paths.push(PathBuf::from(local).join("Android").join("Sdk"));
         }
         if let Some(home) = &home {
-            paths.push(home.join("AppData").join("Local").join("Android").join("Sdk"));
+            paths.push(
+                home.join("AppData")
+                    .join("Local")
+                    .join("Android")
+                    .join("Sdk"),
+            );
         }
     } else {
         if let Some(home) = &home {

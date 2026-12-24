@@ -12,6 +12,7 @@ mod icons;
 mod lines;
 mod markdown;
 mod network;
+mod network_rules;
 mod search;
 mod settings;
 mod sidebar;

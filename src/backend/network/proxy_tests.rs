@@ -1,6 +1,7 @@
 //! The proxy between a small client and a small server, with and without encryption.
 
 use super::*;
+use crate::backend::network::rules::{Action, Rule, Shaping};
 use crate::text::websocket::tests::frame;
 use rustls::pki_types::pem::PemObject;
 use std::path::PathBuf;
@@ -85,6 +86,11 @@ impl World {
                 } => {
                     let mut new = at(id).unwrap();
                     new.messages.push((sent, about.name));
+                    (id, new)
+                }
+                Event::Ruled { id, rule } => {
+                    let mut new = at(id).unwrap();
+                    new.messages.push((false, format!("rule {rule}")));
                     (id, new)
                 }
                 Event::Responded { id, status, .. } => (
@@ -474,4 +480,109 @@ async fn keeps_only_the_beginning_of_large_bodies() {
     let seen = world.wait(1).await;
     assert_eq!(seen[0].received.0, large.len() as u64);
     assert_eq!(seen[0].received.1.len() as u64, MAX_BODY);
+}
+
+#[tokio::test]
+async fn answers_in_place_of_the_server_and_slows_the_network() {
+    let world = World::new("rules").await;
+    let port = world.server(None, &[OK, OK]).await;
+    let rule = |pattern: &str, action| Rule {
+        pattern: pattern.into(),
+        action,
+        status: 503,
+        content_type: "text/plain".into(),
+        body: "занято".into(),
+        ..Default::default()
+    };
+    let fail = Rule {
+        method: "DELETE".into(),
+        ..rule("/gone", Action::Fail)
+    };
+    let slow = Rule {
+        delay_ms: 150,
+        ..rule("/slow", Action::Pass)
+    };
+    world
+        .proxy
+        .set_rules(vec![rule("localhost:*/mock", Action::Respond), fail, slow]);
+    let mut client = world.client().await;
+    let ask = |method: &str, path: &str, rest: &str| {
+        format!("{method} http://localhost:{port}{path} HTTP/1.1\r\nHost: x\r\n{rest}\r\n")
+    };
+    // The body of the request is read, and the connection goes on.
+    let post = ask("POST", "/mock?a=1", "Content-Length: 3\r\n") + "abc";
+    client.write_all(post.as_bytes()).await.unwrap();
+    let answer = read_until(&mut client, "занято").await;
+    assert!(
+        answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"),
+        "{answer}"
+    );
+    assert!(answer.contains("Content-Length: 12\r\n") && answer.contains("text/plain"));
+    let started = Instant::now();
+    client
+        .write_all(ask("GET", "/slow", "").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(read_until(&mut client, "hello").await, OK);
+    assert!(started.elapsed() >= Duration::from_millis(150));
+    client
+        .write_all(ask("DELETE", "/gone", "").as_bytes())
+        .await
+        .unwrap();
+    let mut rest = Vec::new();
+    assert_eq!(client.read_to_end(&mut rest).await.unwrap(), 0);
+
+    // Two kilobytes a second: five bytes are not held, a larger answer is.
+    let shaping = Shaping {
+        down: 2000,
+        ..Default::default()
+    };
+    world.proxy.set_shaping(shaping);
+    world.proxy.set_rules(vec![Rule {
+        body: "x".repeat(1000),
+        ..rule("/big", Action::Respond)
+    }]);
+    let mut client = world.client().await;
+    let started = Instant::now();
+    client
+        .write_all(ask("GET", "/big", "").as_bytes())
+        .await
+        .unwrap();
+    client
+        .write_all(ask("GET", "/after", "").as_bytes())
+        .await
+        .unwrap();
+    read_until(&mut client, "hello").await;
+    assert!(
+        started.elapsed() >= Duration::from_millis(450),
+        "{:?}",
+        started.elapsed()
+    );
+    // An application that leaves as soon as it has the whole answer has not given up waiting.
+    drop(client);
+
+    world.proxy.set_shaping(Shaping {
+        offline: true,
+        ..Default::default()
+    });
+    let mut client = world.client().await;
+    client
+        .write_all(ask("GET", "/x", "").as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(client.read_to_end(&mut rest).await.unwrap(), 0);
+
+    let seen = world.wait(6).await;
+    assert_eq!(seen[0].status, Some(503));
+    assert_eq!(seen[0].sent.1, b"abc");
+    assert_eq!(seen[0].received.1, "занято".as_bytes());
+    assert_eq!(seen[0].messages[0].1, "rule localhost:*/mock");
+    assert_eq!(seen[0].end, Some(None));
+    assert_eq!(seen[1].status, Some(200));
+    assert_eq!(
+        (seen[4].status, seen[4].end.clone()),
+        (Some(200), Some(None))
+    );
+    assert!(seen[2].end.clone().unwrap().unwrap().contains("правилом"));
+    assert!(seen[5].end.clone().unwrap().unwrap().contains("Нет сети"));
 }

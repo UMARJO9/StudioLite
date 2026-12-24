@@ -985,3 +985,45 @@ fn the_target_is_chosen_in_the_toolbar() {
     window.click(Role::Button, "Выбрать этот вариант");
     assert!(window.has(Role::Button, "wear · stage"));
 }
+
+#[test]
+fn answers_are_replaced_by_rules_and_the_network_is_slowed() {
+    let mut window = Window::open("ui-rules", true, true, None);
+    window.model().open_network();
+    window.step();
+    window.click(Role::Button, "Подмена ответов");
+    window.click(Role::Button, "Добавить правило");
+    window
+        .harness
+        .get_by_role_and_label(Role::TextInput, "Адрес содержит")
+        .focus();
+    window.step();
+    window.harness.event(Event::Text("/cart".into()));
+    window.step();
+    window.click(Role::Button, "DELETE");
+    window.click(Role::Button, "Оборвать связь");
+    let rules = window.model().network.rules.clone();
+    assert_eq!(rules.len(), 1);
+    assert!(rules[0].matches("DELETE", "https://shop/cart/1"));
+    assert!(window.has(Role::ListItem, "DELETE /cart"));
+    window.click(Role::Button, "Включить: DELETE /cart");
+    assert!(!window.model().network.rules[0].enabled);
+    window.click(Role::Button, "Закрыть правила");
+
+    // Kept for the project.
+    let saved = window.model().setting::<serde_json::Value>("networkRules");
+    let saved = saved
+        .unwrap()
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .clone();
+    assert_eq!(saved[0]["action"], "fail");
+
+    window.click(Role::Button, "Скорость сети");
+    window.click(Role::MenuItem, "Медленный 3G");
+    assert_eq!(window.model().network.shaping.latency_ms, 400);
+    assert!(window.has(Role::Button, "Медленный 3G"));
+}

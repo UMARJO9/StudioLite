@@ -3,6 +3,7 @@
 pub mod certificate;
 pub mod device;
 pub mod proxy;
+pub mod rules;
 pub mod trust;
 
 use std::path::PathBuf;
@@ -17,6 +18,7 @@ use crate::backend::sdk;
 use certificate::Authority;
 use device::{Adb, Redirected};
 use proxy::{Event, Proxy};
+use rules::{Rule, Shaping};
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// Closing the window must not take long, even if the device does not answer.
@@ -32,6 +34,14 @@ pub struct Session {
 impl Session {
     pub fn set_decrypt(&self, decrypt: bool) {
         self.proxy.set_decrypt(decrypt);
+    }
+
+    pub fn set_rules(&self, rules: Vec<Rule>) {
+        self.proxy.set_rules(rules);
+    }
+
+    pub fn set_shaping(&self, shaping: Shaping) {
+        self.proxy.set_shaping(shaping);
     }
 
     fn abort(&self) {
@@ -64,6 +74,8 @@ pub struct Start {
     pub serial: String,
     pub data_dir: PathBuf,
     pub decrypt: bool,
+    pub rules: Vec<Rule>,
+    pub shaping: Shaping,
     pub events: Channel<Event>,
     /// Told whether the device is within reach.
     pub connected: Channel<bool>,
@@ -84,6 +96,8 @@ pub async fn start(options: Start) -> AppResult<Session> {
     let proxy = proxy.await.map_err(|e| AppError::Io(e.to_string()))??;
     let proxy = Arc::new(proxy);
     proxy.set_decrypt(options.decrypt);
+    proxy.set_rules(options.rules);
+    proxy.set_shaping(options.shaping);
 
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();

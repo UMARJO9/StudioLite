@@ -13,6 +13,7 @@ use crate::backend::android::{self, DeviceState};
 use crate::backend::error::AppResult;
 use crate::backend::network::device::Redirected;
 use crate::backend::network::proxy::Event;
+use crate::backend::network::rules::{Rule, Shaping};
 use crate::backend::network::trust::{self, Trust};
 use crate::backend::network::{self, Session, Start};
 use crate::text::events::{self, Names, Protocol};
@@ -111,6 +112,8 @@ pub struct Exchange {
     /// Some if the connection became a WebSocket.
     pub socket: Option<Socket>,
     pub error: Option<String>,
+    /// The rule of the user that took the request over.
+    pub rule: Option<String>,
 }
 
 impl Exchange {
@@ -269,7 +272,14 @@ pub struct Network {
     restoring: bool,
     /// See `NAMES`.
     socket_names: HashMap<String, String>,
+    /// Answers given in place of the server, in this project.
+    pub rules: Vec<Rule>,
+    /// A network made worse; forgotten when the program is closed.
+    pub shaping: Shaping,
 }
+
+/// Rules by project.
+const RULES: &str = "networkRules";
 
 impl Default for Network {
     fn default() -> Self {
@@ -290,6 +300,8 @@ impl Default for Network {
             prepared: HashMap::new(),
             restoring: false,
             socket_names: HashMap::new(),
+            rules: Vec::new(),
+            shaping: Shaping::default(),
         }
     }
 }
@@ -337,6 +349,7 @@ impl Network {
                     response: Message::default(),
                     socket: None,
                     error: None,
+                    rule: None,
                 };
                 // Two that start at once may be reported in the other order.
                 let place = self.exchanges.partition_point(|e| e.id < id);
@@ -382,6 +395,11 @@ impl Network {
                     let after = socket.kept;
                     self.kept = self.kept + after - before;
                     self.forget_old();
+                }
+            }
+            Event::Ruled { id, rule } => {
+                if let Some(exchange) = self.get_mut(base + id) {
+                    exchange.rule = Some(rule);
                 }
             }
             Event::Responded {
@@ -505,6 +523,36 @@ impl Model {
         self.check_trust();
     }
 
+    /// The rules made for the open project.
+    pub(super) fn load_rules(&mut self) {
+        let all: HashMap<String, Vec<Rule>> = self.setting(RULES).unwrap_or_default();
+        let own = self.project.path().and_then(|path| all.get(path));
+        self.network.rules = own.cloned().unwrap_or_default();
+        if let Some(session) = &self.network.session {
+            session.set_rules(self.network.rules.clone());
+        }
+    }
+
+    /// Takes effect at once, for the requests that come next.
+    pub fn set_rules(&mut self, rules: Vec<Rule>) {
+        if let Some(project) = self.project.path().map(String::from) {
+            let mut all: HashMap<String, Vec<Rule>> = self.setting(RULES).unwrap_or_default();
+            all.insert(project, rules.clone());
+            self.save_setting(RULES, &all);
+        }
+        if let Some(session) = &self.network.session {
+            session.set_rules(rules.clone());
+        }
+        self.network.rules = rules;
+    }
+
+    pub fn set_shaping(&mut self, shaping: Shaping) {
+        self.network.shaping = shaping;
+        if let Some(session) = &self.network.session {
+            session.set_shaping(shaping);
+        }
+    }
+
     /// Takes this field as the name of events in this WebSocket from now on, or guesses again.
     pub fn name_events_by(&mut self, id: u64, path: Option<String>) {
         let Some(key) = self.network.get(id).map(Exchange::socket_key) else {
@@ -575,6 +623,8 @@ impl Model {
             serial,
             data_dir: self.data_dir.clone(),
             decrypt: self.network.trust == Some(Trust::Ready),
+            rules: self.network.rules.clone(),
+            shaping: self.network.shaping,
             events: self
                 .jobs
                 .channel(move |model, event| model.network.receive(base, event)),

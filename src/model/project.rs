@@ -128,6 +128,7 @@ impl Model {
             self.viewer.reset();
             self.search.reset();
             self.network.trust = None;
+            self.load_rules();
             self.network.retry_https();
             self.load_chats();
             self.refresh_devices(false);

@@ -11,6 +11,7 @@ use eframe::egui::{
 
 use super::icons;
 use super::lines::{LineView, Selection};
+use super::network_rules::{self, RulesWindow};
 use super::theme::{self, *};
 use super::viewer::{size_text, with_spaces};
 use super::widgets::*;
@@ -132,6 +133,14 @@ pub struct NetworkView {
     shown: Option<(u64, Page, Option<u64>)>,
     texture: Option<TextureHandle>,
     explain_https: bool,
+    rules: RulesWindow,
+}
+
+/// What was asked for in the menu of a request.
+enum Wish {
+    Select,
+    /// A rule that answers as the server did.
+    Mock,
 }
 
 impl Default for NetworkView {
@@ -157,6 +166,7 @@ impl Default for NetworkView {
             shown: None,
             texture: None,
             explain_https: false,
+            rules: RulesWindow::default(),
         }
     }
 }
@@ -182,37 +192,6 @@ fn status_color(status: u16) -> Color32 {
 }
 
 /// The usual words for a status, which HTTP/2 does not even send any more.
-fn status_text(status: u16) -> &'static str {
-    match status {
-        101 => "Switching Protocols",
-        200 => "OK",
-        201 => "Created",
-        202 => "Accepted",
-        204 => "No Content",
-        206 => "Partial Content",
-        301 => "Moved Permanently",
-        302 => "Found",
-        304 => "Not Modified",
-        307 => "Temporary Redirect",
-        308 => "Permanent Redirect",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        413 => "Payload Too Large",
-        415 => "Unsupported Media Type",
-        422 => "Unprocessable Content",
-        429 => "Too Many Requests",
-        500 => "Internal Server Error",
-        502 => "Bad Gateway",
-        503 => "Service Unavailable",
-        504 => "Gateway Timeout",
-        _ => "",
-    }
-}
-
 fn milliseconds(duration: Duration) -> String {
     time::duration(duration.as_millis() as u64)
 }
@@ -246,6 +225,8 @@ impl NetworkView {
                 self.bar(ui, model);
             });
         });
+        // Rules can be made before anything is recorded.
+        self.rules.show(ui, model);
         if model.network.state == State::Off && model.network.exchanges.is_empty() {
             ui.painter()
                 .hline(bar.x_range(), bar.bottom() - 0.5, (1.0, BORDER));
@@ -302,6 +283,21 @@ impl NetworkView {
             let clear = Button::icon(icons::TRASH_2, "Очистить список запросов").small();
             if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
                 model.network.clear();
+            }
+            network_rules::speed(ui, model);
+            let active = model
+                .network
+                .rules
+                .iter()
+                .filter(|rule| rule.enabled)
+                .count();
+            let rules = Button::icon(icons::REPLACE, "Подмена ответов").small();
+            let hint = match active {
+                0 => "Подмена ответов: свой ответ, задержка или обрыв связи".to_string(),
+                count => format!("Подмена ответов — включено правил: {count}"),
+            };
+            if rules.on(active > 0).hint(ui, &hint).clicked() {
+                self.rules.open = true;
             }
             let hidden = Button::icon(icons::LOCK, "Скрыть нерасшифрованные").small();
             let hint = "Скрыть нерасшифрованные соединения. Обычно это другие приложения и \
@@ -463,17 +459,22 @@ impl NetworkView {
             };
             return empty_state(ui, &text, |_| {});
         }
-        let mut chosen = None;
+        let (mut chosen, mut mock) = (None, None);
         let numbers: Vec<u64> = shown.iter().map(|exchange| exchange.id).collect();
         self.requests.show(ui, 0, ROW, &numbers, None, |ui, index| {
             let exchange = shown[index];
             let selected = network.selected == Some(exchange.id);
-            if row(ui, exchange, selected) {
-                chosen = Some((!selected).then_some(exchange.id));
+            match row(ui, exchange, selected) {
+                Some(Wish::Select) => chosen = Some((!selected).then_some(exchange.id)),
+                Some(Wish::Mock) => mock = Some(network_rules::rule_from(exchange)),
+                None => {}
             }
         });
         if let Some(chosen) = chosen {
             model.network.select(chosen);
+        }
+        if let Some(rule) = mock {
+            self.rules.add(model, rule);
         }
     }
 
@@ -1067,8 +1068,8 @@ fn graph(ui: &mut Ui, model: &Model, rect: Rect) {
     draw_line(ui.painter(), x, plot.top() - 6.0, galley);
 }
 
-/// Returns whether it was clicked.
-fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
+/// Returns what was asked for with a click or in its menu.
+fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> Option<Wish> {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
     let id = Id::unique(("exchange", exchange.id));
     let response = ui.interact(rect, id, Sense::click());
@@ -1143,6 +1144,9 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
         (None, true) => "HTTPS без расшифровки".into(),
         (None, false) => exchange.host.clone(),
     };
+    if exchange.rule.is_some() {
+        below = format!("подмена · {below}");
+    }
     if !kind.is_empty() {
         below = format!("{below} · {kind}");
     }
@@ -1154,12 +1158,22 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
     let below = line(ui, &below, theme::sans(11.0), color, edge - left);
     draw_line(ui.painter(), left, bottom, below);
 
-    let clicked = response.clicked();
+    let mut wish = response.clicked().then_some(Wish::Select);
     response.context_menu(|ui| {
-        ui.set_width(200.0);
+        ui.set_width(210.0);
         copy_menu(ui, exchange);
+        if !opaque {
+            let row = MenuRow {
+                icon: Some(icons::REPLACE),
+                ..MenuRow::new("Подменить ответ…")
+            };
+            if row.show(ui).clicked() {
+                wish = Some(Wish::Mock);
+                ui.close();
+            }
+        }
     });
-    clicked
+    wish
 }
 
 fn copy_menu(ui: &mut Ui, exchange: &Exchange) {
@@ -1180,7 +1194,7 @@ fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
     let y = rect.top() + 20.0;
     let mut x = rect.left();
     if let Some(status) = exchange.status {
-        let text = format!("{status} {}", status_text(status));
+        let text = format!("{status} {}", http::reason(status));
         x = pill(ui, x, y, text.trim(), status_color(status)) + 6.0;
     }
     let method = if exchange.is_opaque() {
@@ -1329,6 +1343,9 @@ fn overview(ui: &mut Ui, exchange: &Exchange) {
         timeline(ui, exchange);
         let mut facts = vec![("Начало".to_string(), time::date_time(exchange.time / 1000))];
         let mut fact = |name: &str, value: String| facts.push((name.into(), value));
+        if let Some(rule) = &exchange.rule {
+            fact("Правило подмены", rule.clone());
+        }
         fact("Всего", milliseconds(exchange.duration()));
         if let Some(responded) = exchange.responded {
             let waited = responded.saturating_duration_since(exchange.started);

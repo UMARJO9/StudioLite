@@ -21,6 +21,7 @@ use tokio::task::JoinSet;
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 
 use super::certificate::{Authority, provider};
+use super::rules::{Action, Rule, Shaping};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::events::Channel;
 use crate::text::events::{self, Protocol};
@@ -66,6 +67,12 @@ pub enum Event {
         message: websocket::Message,
         about: events::Event,
     },
+    /// A rule of the user has taken the request over.
+    Ruled {
+        id: u64,
+        /// The title of the rule.
+        rule: String,
+    },
     Responded {
         id: u64,
         at: Instant,
@@ -92,7 +99,13 @@ pub struct Proxy {
     next_id: AtomicU64,
     /// On an emulator this computer has an address of its own.
     emulator: bool,
+    rules: Mutex<Arc<Vec<Rule>>>,
+    shaping: Mutex<Shaping>,
+    /// When the next bytes may go up and down under the limit of speed.
+    free_at: [Mutex<Instant>; 2],
 }
+
+const OFFLINE: &str = "включён режим «Нет сети»";
 
 trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
@@ -248,6 +261,8 @@ async fn copy_body<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
                 used
             }
         };
+        // Held before they go on, so that the end of a body is not followed by a wait.
+        recorder.proxy.pace(recorder.sent, used).await;
         writer.write_all(&buffer[..used]).await?;
         writer.flush().await?;
         buffer.drain(..used);
@@ -336,6 +351,9 @@ impl Proxy {
             dropped: Default::default(),
             next_id: AtomicU64::new(1),
             emulator,
+            rules: Default::default(),
+            shaping: Default::default(),
+            free_at: [Mutex::new(Instant::now()), Mutex::new(Instant::now())],
         })
     }
 
@@ -345,6 +363,47 @@ impl Proxy {
         self.decrypt.store(decrypt, Ordering::Relaxed);
         self.refused.lock().unwrap().clear();
         self.dropped.lock().unwrap().clear();
+    }
+
+    pub fn set_rules(&self, rules: Vec<Rule>) {
+        *self.rules.lock().unwrap() = Arc::new(rules);
+    }
+
+    pub fn set_shaping(&self, shaping: Shaping) {
+        *self.shaping.lock().unwrap() = shaping;
+    }
+
+    fn shaping(&self) -> Shaping {
+        *self.shaping.lock().unwrap()
+    }
+
+    /// The first rule for this request.
+    fn rule_for(&self, method: &str, url: &str) -> Option<Rule> {
+        let rules = self.rules.lock().unwrap().clone();
+        rules.iter().find(|rule| rule.matches(method, url)).cloned()
+    }
+
+    /// Holds the bytes that are about to go as long as the limit of speed asks for. The limit is
+    /// for all connections together, as it is in a real network.
+    async fn pace(&self, sent: bool, size: usize) {
+        let shaping = self.shaping();
+        let rate = if sent { shaping.up } else { shaping.down };
+        if rate == 0 || size == 0 {
+            return;
+        }
+        let taken = Duration::from_secs_f64(size as f64 / f64::from(rate));
+        let until = {
+            let mut free_at = self.free_at[usize::from(!sent)].lock().unwrap();
+            *free_at = (*free_at).max(Instant::now()) + taken;
+            *free_at
+        };
+        tokio::time::sleep_until(until.into()).await;
+    }
+
+    async fn wait(&self, milliseconds: u32) {
+        if milliseconds > 0 {
+            tokio::time::sleep(Duration::from_millis(milliseconds.into())).await;
+        }
     }
 
     /// Serves until dropped, together with every open connection.
@@ -425,6 +484,10 @@ impl Proxy {
             host,
             port,
         };
+        if self.shaping().offline {
+            let id = self.started(&target, "CONNECT", "", Vec::new());
+            return self.finished(id, Some(OFFLINE.into()));
+        }
         let server = match self.connect(&target).await {
             Ok(server) => server,
             Err(e) => {
@@ -468,6 +531,7 @@ impl Proxy {
         note: Option<&str>,
     ) {
         let id = self.started(&target, "CONNECT", "", Vec::new());
+        self.wait(self.shaping().latency_ms).await;
         let client = Replay::new(first, client);
         let (client_reader, client_writer) = split(client);
         let (server_reader, server_writer) = split(server);
@@ -535,6 +599,7 @@ impl Proxy {
                     });
                 }
             }
+            self.pace(sent, buffer.len()).await;
             writer.write_all(&buffer).await?;
             writer.flush().await?;
         }
@@ -695,6 +760,39 @@ impl Proxy {
                 server = None;
             }
             let id = self.started(&target, method, &path, head.headers.clone());
+            let shaping = self.shaping();
+            if shaping.offline {
+                self.finished(id, Some(OFFLINE.into()));
+                break;
+            }
+            let url = format!("{}://{}{path}", target.scheme, target.shown_host());
+            let rule = self.rule_for(method, &url);
+            if let Some(rule) = &rule {
+                let rule = rule.title();
+                self.events.send(Event::Ruled { id, rule });
+            }
+            let delay = rule.as_ref().map_or(0, |rule| rule.delay_ms);
+            self.wait(shaping.latency_ms.saturating_add(delay)).await;
+            match rule.as_ref().map(|rule| &rule.action) {
+                Some(Action::Fail) => {
+                    self.finished(id, Some("соединение оборвано правилом подмены".into()));
+                    break;
+                }
+                Some(Action::Respond) => {
+                    let rule = rule.as_ref().unwrap();
+                    let answered = self.respond(id, method, &head, raw.len(), &mut client, rule);
+                    match answered.await {
+                        Ok(true) => {
+                            self.finished(id, None);
+                            continue;
+                        }
+                        Ok(false) => self.finished(id, None),
+                        Err(e) => self.finished(id, Some(explain(&e))),
+                    }
+                    break;
+                }
+                Some(Action::Pass) | None => {}
+            }
             let connected = match &mut server {
                 Some(server) => server,
                 None => match self.connect(&target).await {
@@ -741,6 +839,84 @@ impl Proxy {
         if let Some(mut server) = server {
             let _ = server.writer.shutdown().await;
         }
+    }
+
+    /// Answers in place of the server. Returns whether the connection can be used again.
+    async fn respond<C: Stream>(
+        &self,
+        id: u64,
+        method: &str,
+        head: &Head,
+        head_size: usize,
+        client: &mut Side<C>,
+        rule: &Rule,
+    ) -> io::Result<bool> {
+        let framing = http::request_framing(&head.headers);
+        let framing = framing.ok_or_else(|| bad("неверная длина тела запроса"))?;
+        let expects = http::header(&head.headers, "Expect");
+        if expects.is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
+            client
+                .writer
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .await?;
+            client.writer.flush().await?;
+        }
+        let mut recorder = Recorder {
+            proxy: self,
+            id,
+            sent: true,
+            kept: 0,
+        };
+        recorder.add(head_size, Vec::new());
+        let (reader, buffer) = (&mut client.reader, &mut client.buffer);
+        copy_body(
+            reader,
+            buffer,
+            &mut tokio::io::sink(),
+            framing,
+            &mut recorder,
+        )
+        .await?;
+
+        let status = rule.status.clamp(200, 599);
+        let bodiless = method == "HEAD" || matches!(status, 204 | 304);
+        let body = if bodiless { "" } else { rule.body.as_str() };
+        let mut headers: Headers = Vec::new();
+        // A line break in what the user typed would end the headers too early.
+        let kind = rule.content_type.replace(['\r', '\n'], " ");
+        if !kind.trim().is_empty() && !bodiless {
+            headers.push(("Content-Type".into(), kind.trim().into()));
+        }
+        headers.push(("Content-Length".into(), body.len().to_string()));
+        headers.push(("X-StudioLite".into(), "mock".into()));
+        let mut answer = format!("HTTP/1.1 {status} {}\r\n", http::reason(status));
+        for (name, value) in &headers {
+            answer.push_str(&format!("{name}: {value}\r\n"));
+        }
+        answer.push_str("\r\n");
+        let at = Instant::now();
+        self.events.send(Event::Responded {
+            id,
+            at,
+            status,
+            headers,
+        });
+        let mut recorder = Recorder {
+            proxy: self,
+            id,
+            sent: false,
+            kept: 0,
+        };
+        client.writer.write_all(answer.as_bytes()).await?;
+        recorder.add(answer.len(), Vec::new());
+        for piece in body.as_bytes().chunks(PIECE) {
+            self.pace(false, piece.len()).await;
+            client.writer.write_all(piece).await?;
+            client.writer.flush().await?;
+            recorder.add(piece.len(), piece.to_vec());
+        }
+        client.writer.flush().await?;
+        Ok(head.keeps_alive())
     }
 
     /// What has been read ahead belongs to the new protocol.

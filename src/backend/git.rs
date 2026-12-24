@@ -6,10 +6,11 @@ use tokio::process::Command;
 use crate::backend::config::{GIT_LOG_MAX_LIMIT, GIT_TIMEOUT};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::{path_in_project, project_dir};
+use crate::backend::paths;
 use crate::backend::process::{command, run_capture};
 
 fn git(project: &Path) -> Command {
-    let mut cmd = command("git");
+    let mut cmd = command(paths::git());
     cmd.arg("-C").arg(project);
     // Background refreshes must not take index.lock away from a git the user runs by hand.
     cmd.env("GIT_OPTIONAL_LOCKS", "0");

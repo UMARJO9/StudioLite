@@ -9,6 +9,7 @@ use crate::backend::config::{
     ADB_QUERY_TIMEOUT, ADB_TIMEOUT, EMULATOR_BOOT_TIMEOUT, EMULATOR_POLL_INTERVAL,
 };
 use crate::backend::error::{AppError, AppResult};
+use crate::backend::paths::{self, Place};
 use crate::backend::process::{TaskHandle, command, run_capture};
 use crate::backend::sdk::{self, Sdk};
 
@@ -123,6 +124,9 @@ async fn avd_name(sdk: &Sdk, serial: &str) -> Option<String> {
 async fn list_avds(emulator: &Path) -> AppResult<Vec<String>> {
     let mut cmd = command(emulator);
     cmd.arg("-list-avds");
+    if let Some(avds) = paths::chosen(Place::Avds)? {
+        cmd.env("ANDROID_AVD_HOME", avds);
+    }
     let out = run_capture(cmd, "emulator", ADB_TIMEOUT).await?;
     if !out.status.success() {
         return Err(AppError::Emulator(
@@ -225,11 +229,15 @@ pub struct BootEvent {
 fn spawn_detached(sdk: &Sdk, emulator: &Path, avd: &str) -> AppResult<std::process::Child> {
     let mut cmd = std::process::Command::new(emulator);
     cmd.args(["-avd", avd])
-        .env("ANDROID_SDK_ROOT", &sdk.root)
-        .env("ANDROID_HOME", &sdk.root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if let Some(root) = &sdk.root {
+        cmd.env("ANDROID_SDK_ROOT", root).env("ANDROID_HOME", root);
+    }
+    if let Some(avds) = paths::chosen(Place::Avds)? {
+        cmd.env("ANDROID_AVD_HOME", avds);
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;

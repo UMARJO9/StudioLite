@@ -8,6 +8,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::App;
 use super::theme;
+use crate::backend::paths::{Paths, Place, Status};
 use crate::model::Model;
 use crate::model::testing::TestModel;
 use crate::model::viewer::{Authors, Tab};
@@ -714,4 +715,57 @@ fn lines_are_signed_by_their_authors() {
         tab.is_some_and(|tab| matches!(tab.authors, Authors::Missing(_)))
     });
     assert!(window.has(Role::Document, "new.kt"));
+}
+
+#[test]
+fn paths_are_chosen_in_the_settings() {
+    let mut window = Window::open("ui-paths", true, true, None);
+    let folder = window.files.dir.join("gradle home");
+    std::fs::create_dir_all(&folder).unwrap();
+    window.click(Role::Button, "Настройки путей");
+    let checked = |m: &Model| {
+        let window = &m.settings_window;
+        window.open && !window.checking && !window.statuses.is_empty()
+    };
+    window.wait("paths", checked);
+    assert!(!window.model().settings_window.can_save());
+
+    let type_path = |window: &mut Window, text: &str| {
+        let label = "Папка Gradle";
+        window
+            .harness
+            .get_by_role_and_label(Role::TextInput, label)
+            .focus();
+        window.step();
+        window
+            .harness
+            .key_press_modifiers(Modifiers::COMMAND, Key::A);
+        window.harness.event(Event::Text(text.into()));
+        window.step();
+        window.wait("check", checked);
+    };
+    type_path(&mut window, "/nowhere/at/all");
+    let status = |window: &mut Window| {
+        let statuses = &window.model().settings_window.statuses;
+        statuses[&Place::GradleHome].clone()
+    };
+    assert!(matches!(status(&mut window), Status::Wrong(_)));
+    window.click(Role::Button, "Сохранить");
+    assert!(window.model().settings_window.open);
+
+    let path = folder.to_string_lossy().into_owned();
+    type_path(&mut window, &format!("\"{path}\""));
+    assert_eq!(status(&mut window), Status::Chosen(path.clone()));
+    window.click(Role::Button, "Сохранить");
+    assert!(!window.model().settings_window.open);
+    let saved: Option<Paths> = window.model().setting("paths");
+    assert_eq!(saved, Some(Paths::from([(Place::GradleHome, path)])));
+
+    // An empty field means looking for it again.
+    window.click(Role::Button, "Настройки путей");
+    window.wait("paths", checked);
+    window.click(Role::Button, "Очистить: Папка Gradle");
+    window.wait("check", checked);
+    window.click(Role::Button, "Сохранить");
+    assert_eq!(window.model().setting("paths"), Some(Paths::new()));
 }

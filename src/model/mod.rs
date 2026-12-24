@@ -11,6 +11,7 @@ pub mod images;
 pub mod network;
 pub mod project;
 pub mod search;
+pub mod settings;
 pub mod tasks;
 pub mod toasts;
 pub mod tree;
@@ -101,6 +102,7 @@ pub struct Model {
     pub chats: chats::Chats,
     pub network: network::Network,
     pub search: search::Search,
+    pub settings_window: settings::Settings,
     pub toasts: toasts::Toasts,
     last_focus_refresh: Option<Instant>,
 }
@@ -131,6 +133,7 @@ impl Model {
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
             search: Default::default(),
+            settings_window: Default::default(),
             toasts: Default::default(),
             last_focus_refresh: None,
         }
@@ -138,6 +141,7 @@ impl Model {
 
     /// Restores the last session.
     pub fn start(&mut self) {
+        self.restore_paths();
         self.restore_device();
         self.restore_main_action();
         self.restore_chat_settings();

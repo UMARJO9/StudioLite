@@ -34,6 +34,11 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             package(ui, model);
             chat(ui, model, history);
             network(ui, model);
+            let settings = Button::icon(icons::SETTINGS, "Настройки путей");
+            let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
+            if settings.hint(ui, hint).clicked() {
+                model.open_settings();
+            }
             divider(ui);
             status(ui, model);
         });
@@ -162,6 +167,16 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
             ui.add_space(9.0);
             ui.label(RichText::new(text).size(12.0).color(color));
         });
+        if devices.error.is_some() {
+            ui.horizontal(|ui| {
+                ui.add_space(9.0);
+                let button = Button::text("Указать пути…").with_icon(icons::SETTINGS);
+                if button.small().outlined().show(ui).clicked() {
+                    todo = action(|model| model.open_settings());
+                    ui.close();
+                }
+            });
+        }
         ui.add_space(6.0);
     }
     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {

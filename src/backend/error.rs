@@ -19,10 +19,12 @@ pub enum AppError {
     #[error("git: {0}")]
     Git(String),
     #[error(
-        "Android SDK не найден. Задайте ANDROID_HOME или sdk.dir в local.properties, \
+        "Android SDK не найден. Укажите его папку в настройках (шестерёнка вверху) \
          либо установите SDK через Android Studio"
     )]
     SdkNotFound,
+    #[error("Неверный путь в настройках: {0}")]
+    Setting(String),
     #[error("В Android SDK нет «{0}». Установите компонент через SDK Manager")]
     SdkToolMissing(String),
     #[error("adb: {0}")]
@@ -56,6 +58,7 @@ impl AppError {
             AppError::NotGitRepo => "notGitRepo",
             AppError::Git(_) => "git",
             AppError::SdkNotFound => "sdkNotFound",
+            AppError::Setting(_) => "setting",
             AppError::SdkToolMissing(_) => "sdkToolMissing",
             AppError::Adb(_) => "adb",
             AppError::Network(_) => "network",

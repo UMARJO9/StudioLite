@@ -12,6 +12,7 @@ mod lines;
 mod markdown;
 mod network;
 mod search;
+mod settings;
 mod sidebar;
 mod suggest;
 mod tabs;
@@ -80,8 +81,14 @@ impl App {
             self.toggle_sidebar();
         }
 
+        if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Comma)) {
+            self.model.open_settings();
+        }
+
         // As in the IDEs of JetBrains.
-        if ui.input(|i| self.double_shift.pressed(&i.events, i.time)) {
+        if ui.input(|i| self.double_shift.pressed(&i.events, i.time))
+            && !self.model.settings_window.open
+        {
             match self.model.search.open {
                 true => self.model.close_search(),
                 false => self.model.open_search(),
@@ -135,6 +142,7 @@ impl App {
             area(ui, "welcome", rest, |ui| self.welcome(ui));
         }
         self.search.show(ui, &mut self.model);
+        settings::show(ui, &mut self.model);
         toasts::show(ui, &mut self.model);
         // What was just done may have closed the selected tab.
         self.model.update();

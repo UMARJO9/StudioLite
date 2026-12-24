@@ -11,6 +11,7 @@ pub mod git;
 pub mod gradle;
 pub mod modules;
 pub mod network;
+pub mod paths;
 pub mod process;
 pub mod sdk;
 pub mod search;

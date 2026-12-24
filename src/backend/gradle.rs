@@ -10,6 +10,7 @@ use crate::backend::android::{BootStage, boot_avd};
 use crate::backend::config::{ARTIFACTS_DIR, BuildConfig};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::{gradlew_path, project_dir};
+use crate::backend::paths::{self, Place};
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, TaskState, command, run_capture, run_streaming,
 };
@@ -44,25 +45,26 @@ pub struct TaskResult {
 // Environment for Gradle
 // ---------------------------------------------------------------------------
 
+const STUDIO: &str = "из Android Studio";
+
 fn java_exe() -> &'static str {
     if cfg!(windows) { "java.exe" } else { "java" }
 }
 
-fn is_java_home(dir: &Path) -> bool {
+pub fn is_java_home(dir: &Path) -> bool {
     dir.join("bin").join(java_exe()).is_file()
 }
 
-fn java_on_path(env: &ShellEnv) -> bool {
-    let Some(path) = env.var("PATH") else {
-        return false;
-    };
-    std::env::split_paths(&path).any(|dir| {
+fn java_on_path(env: &ShellEnv) -> Option<PathBuf> {
+    let path = env.var("PATH")?;
+    let mut files = std::env::split_paths(&path).map(|dir| dir.join(java_exe()));
+    files.find(|file| {
         // macOS ships /usr/bin/java as a stub that only works when a system JDK is installed,
         // so its presence proves nothing.
-        if cfg!(target_os = "macos") && dir == Path::new("/usr/bin") {
+        if cfg!(target_os = "macos") && file.starts_with("/usr/bin") {
             return false;
         }
-        dir.join(java_exe()).is_file()
+        file.is_file()
     })
 }
 
@@ -97,16 +99,14 @@ fn android_studio_jbr() -> Option<PathBuf> {
     candidates.into_iter().find(|dir| is_java_home(dir))
 }
 
-/// If no usable Java is visible, fall back to the JDK Android Studio itself builds with.
-fn fallback_java_home(env: &ShellEnv) -> Option<PathBuf> {
-    let configured = env
-        .var("JAVA_HOME")
-        .map(PathBuf::from)
-        .is_some_and(|dir| is_java_home(&dir));
-    if configured || java_on_path(env) {
-        return None;
-    }
-    android_studio_jbr()
+/// The Java Gradle will use if none is chosen in the settings, and where it is from.
+pub fn find_java(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
+    let configured = env.var("JAVA_HOME").map(PathBuf::from);
+    let configured = configured.filter(|dir| is_java_home(dir));
+    configured
+        .map(|dir| (dir, "JAVA_HOME"))
+        .or_else(|| Some((java_on_path(env)?, "PATH")))
+        .or_else(|| Some((android_studio_jbr()?, STUDIO)))
 }
 
 async fn gradle_command(
@@ -136,17 +136,39 @@ async fn gradle_command(
         out.info(format!("Переменные окружения взяты из {shell}"));
     }
     cmd.envs(env.vars.iter().map(|(key, value)| (key, value)));
-    if let Some(java_home) = fallback_java_home(env) {
+    if let Some(java_home) = paths::chosen(Place::Java)? {
+        out.info(format!("JDK из настроек: {}", java_home.display()));
+        cmd.env("JAVA_HOME", java_home);
+    } else if let Some((java_home, STUDIO)) = find_java(env) {
         out.info(format!(
             "JAVA_HOME не задан, используется JDK из Android Studio: {}",
             java_home.display()
         ));
         cmd.env("JAVA_HOME", java_home);
     }
+    if let Some(folder) = paths::chosen(Place::GradleHome)? {
+        out.info(format!("Папка Gradle из настроек: {}", folder.display()));
+        cmd.env("GRADLE_USER_HOME", folder);
+    }
     if let Some(sdk) = sdk
-        && env.var("ANDROID_HOME").is_none_or(|v| v.is_empty())
+        && let Some(root) = &sdk.root
     {
-        cmd.env("ANDROID_HOME", &sdk.root);
+        if sdk.chosen {
+            out.info(format!("Android SDK из настроек: {}", root.display()));
+            // Gradle refuses to work when these two differ.
+            cmd.env("ANDROID_HOME", root).env("ANDROID_SDK_ROOT", root);
+            if let Some(own) = sdk::sdk_dir_from_local_properties(project)
+                && own != *root
+            {
+                out.info(format!(
+                    "Внимание: в local.properties проекта указан другой SDK, и Gradle возьмёт \
+                     его: {}",
+                    own.display()
+                ));
+            }
+        } else if env.var("ANDROID_HOME").is_none_or(|v| v.is_empty()) {
+            cmd.env("ANDROID_HOME", root);
+        }
     }
     out.info(format!("> gradlew {} --console=plain", args.join(" ")));
     Ok(cmd)

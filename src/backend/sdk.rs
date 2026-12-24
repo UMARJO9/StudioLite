@@ -4,26 +4,22 @@ use serde::Serialize;
 
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::project_dir;
+use crate::backend::paths::{self, Paths, Place, exe};
 
 pub struct Sdk {
-    pub root: PathBuf,
+    /// None if only adb is known, from the settings.
+    pub root: Option<PathBuf>,
     pub adb: PathBuf,
     /// The emulator package is optional: a machine may only ever use physical devices.
     pub emulator: Option<PathBuf>,
     /// Where the path came from, for diagnostics.
-    pub source: String,
-}
-
-fn exe(name: &str) -> String {
-    if cfg!(windows) {
-        format!("{name}.exe")
-    } else {
-        name.to_string()
-    }
+    pub source: &'static str,
+    /// The user has named the folder in the settings.
+    pub chosen: bool,
 }
 
 /// `sdk.dir` from local.properties. Java properties escape `\` and `:` (`C\:\\Users\\me`).
-fn sdk_dir_from_local_properties(project: &Path) -> Option<PathBuf> {
+pub fn sdk_dir_from_local_properties(project: &Path) -> Option<PathBuf> {
     let text = std::fs::read_to_string(project.join("local.properties")).ok()?;
     text.lines()
         .map(str::trim)
@@ -80,37 +76,47 @@ fn default_locations() -> Vec<PathBuf> {
     paths
 }
 
-/// Search order: ANDROID_HOME, ANDROID_SDK_ROOT, sdk.dir of the project, OS defaults.
+/// Search order: the settings, ANDROID_HOME, ANDROID_SDK_ROOT, sdk.dir of the project, OS defaults.
 pub fn locate(project: Option<&Path>) -> AppResult<Sdk> {
-    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
-    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Some(value) = std::env::var_os(var).filter(|v| !v.is_empty()) {
-            candidates.push((var.to_string(), PathBuf::from(value)));
-        }
-    }
-    if let Some(dir) = project.and_then(sdk_dir_from_local_properties) {
-        candidates.push(("local.properties".to_string(), dir));
-    }
-    for dir in default_locations() {
-        candidates.push(("стандартный путь".to_string(), dir));
-    }
+    locate_in(&paths::current(), project)
+}
 
+pub fn locate_in(paths: &Paths, project: Option<&Path>) -> AppResult<Sdk> {
+    let chosen = paths::chosen_in(paths, Place::Sdk)?;
+    let adb = paths::chosen_in(paths, Place::Adb)?;
+    let emulator = paths::chosen_in(paths, Place::Emulator)?;
+    let is_chosen = chosen.is_some();
+    let candidates = match chosen {
+        Some(dir) => vec![("настройки", dir)],
+        None => candidates(project),
+    };
     let mut sdk_without_adb = false;
     for (source, root) in candidates {
         if !root.is_dir() {
             continue;
         }
-        let adb = root.join("platform-tools").join(exe("adb"));
+        let own = || root.join("platform-tools").join(exe("adb"));
+        let adb = adb.clone().unwrap_or_else(own);
         if !adb.is_file() {
             sdk_without_adb = true;
             continue;
         }
-        let emulator = root.join("emulator").join(exe("emulator"));
+        let own = root.join("emulator").join(exe("emulator"));
         return Ok(Sdk {
-            emulator: emulator.is_file().then_some(emulator),
+            emulator: emulator.or_else(|| own.is_file().then_some(own)),
             adb,
-            root,
+            root: Some(root),
             source,
+            chosen: is_chosen,
+        });
+    }
+    if let Some(adb) = adb {
+        return Ok(Sdk {
+            root: None,
+            adb,
+            emulator,
+            source: "настройки",
+            chosen: false,
         });
     }
     Err(if sdk_without_adb {
@@ -118,6 +124,22 @@ pub fn locate(project: Option<&Path>) -> AppResult<Sdk> {
     } else {
         AppError::SdkNotFound
     })
+}
+
+fn candidates(project: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
+    let mut candidates = Vec::new();
+    for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+        if let Some(value) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            candidates.push((var, PathBuf::from(value)));
+        }
+    }
+    if let Some(dir) = project.and_then(sdk_dir_from_local_properties) {
+        candidates.push(("local.properties", dir));
+    }
+    for dir in default_locations() {
+        candidates.push(("стандартный путь", dir));
+    }
+    candidates
 }
 
 /// `project` is optional so devices can be listed before any project is open.
@@ -129,7 +151,7 @@ pub fn locate_for(project: Option<&str>) -> AppResult<Sdk> {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SdkInfo {
-    pub path: String,
+    pub path: Option<String>,
     pub adb: String,
     pub emulator: Option<String>,
     pub source: String,
@@ -138,10 +160,10 @@ pub struct SdkInfo {
 pub async fn find_sdk(project: Option<String>) -> AppResult<SdkInfo> {
     let sdk = locate_for(project.as_deref())?;
     Ok(SdkInfo {
-        path: sdk.root.to_string_lossy().into_owned(),
+        path: sdk.root.map(|p| p.to_string_lossy().into_owned()),
         adb: sdk.adb.to_string_lossy().into_owned(),
         emulator: sdk.emulator.map(|p| p.to_string_lossy().into_owned()),
-        source: sdk.source,
+        source: sdk.source.into(),
     })
 }
 

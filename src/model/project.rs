@@ -32,7 +32,7 @@ impl Project {
             list.push("В папке нет gradlew — сборка и запуск недоступны.");
         }
         if !info.git_available {
-            list.push("git не найден в PATH — git-статус и граф недоступны.");
+            list.push("git не найден — git-статус и граф недоступны. Путь к нему можно указать в настройках.");
         } else if !info.is_git_repo {
             list.push("Папка не является git-репозиторием — git-статус и граф недоступны.");
         }

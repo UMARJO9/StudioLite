@@ -9,6 +9,8 @@ use crate::backend::android::{self, BootEvent, BootStage, Device, DeviceState};
 pub struct Devices {
     pub list: Vec<Device>,
     pub loading: bool,
+    /// What is being loaded is out of date already.
+    again: bool,
     /// Why the list is empty (e.g. SDK not found). Shown inside the selector.
     pub error: Option<String>,
     selection: Option<Selection>,
@@ -108,6 +110,12 @@ impl Model {
             .map(String::from)
     }
 
+    /// The programs that list devices have changed.
+    pub(super) fn refresh_devices_anew(&mut self) {
+        self.devices.again = self.devices.loading;
+        self.refresh_devices(false);
+    }
+
     /// `notify` shows a failure as a message; otherwise it is only seen in the selector.
     pub fn refresh_devices(&mut self, notify: bool) {
         if self.devices.loading {
@@ -133,7 +141,8 @@ impl Model {
                     }
                 }
                 // The project changed meanwhile and may use another SDK.
-                if model.sdk_project() != from {
+                let again = std::mem::take(&mut model.devices.again);
+                if again || model.sdk_project() != from {
                     model.refresh_devices(notify);
                 }
             });

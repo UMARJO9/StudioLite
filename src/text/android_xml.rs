@@ -123,6 +123,66 @@ pub fn security_config(clear: Option<&str>) -> String {
     )
 }
 
+/// The class of the helper that tells StudioLite about screens.
+pub const PROBE_CLASS: &str = "studiolite.probe.StudioLiteProbe";
+
+fn probe_provider() -> String {
+    format!(
+        "<provider\n            android:name=\"{PROBE_CLASS}\"\n            \
+         android:authorities=\"${{applicationId}}.studiolite-probe\"\n            \
+         android:exported=\"false\" />"
+    )
+}
+
+const INTERNET: &str = "<uses-permission android:name=\"android.permission.INTERNET\" />";
+
+/// A debug manifest that starts the helper with the application, made of the one there is
+/// (or of nothing). None if the manifest is not understood. The same text if it is there already.
+pub fn with_probe(manifest: Option<&str>) -> Option<String> {
+    let Some(manifest) = manifest else {
+        return Some(format!(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n    \
+             {INTERNET}\n    <application>\n        {}\n    </application>\n</manifest>\n",
+            probe_provider()
+        ));
+    };
+    let text = without_comments(manifest);
+    if !text.contains("xmlns:android") {
+        return None;
+    }
+    if text.contains(PROBE_CLASS) {
+        return Some(manifest.to_string());
+    }
+    let provider = probe_provider();
+    let mut result = match tag(&text, "application") {
+        // `<application … />` has nothing inside yet.
+        Some((_, end)) if text[..end].ends_with("/>") => {
+            let inside = format!(">\n        {provider}\n    </application>");
+            format!(
+                "{}{inside}{}",
+                manifest[..end - 2].trim_end(),
+                &manifest[end..]
+            )
+        }
+        Some(_) => {
+            let end = text.rfind("</application>")?;
+            insert(manifest, end, &format!("    {provider}\n    "))
+        }
+        None => {
+            let end = text.rfind("</manifest>")?;
+            let addition = format!("    <application>\n        {provider}\n    </application>\n");
+            insert(manifest, end, &addition)
+        }
+    };
+    // The helper reaches StudioLite through a socket, which is not allowed without it.
+    if !text.contains("android.permission.INTERNET") {
+        let end = without_comments(&result).rfind("</manifest>")?;
+        result = insert(&result, end, &format!("    {INTERNET}\n"));
+    }
+    Some(result)
+}
+
 /// A manifest with nothing but this attribute.
 pub fn manifest(attribute: &str) -> String {
     format!(
@@ -176,5 +236,33 @@ mod tests {
         assert_eq!(trust_certificate("<network-security-config/>"), None);
         let config = security_config(Some("true"));
         assert_eq!(trust_certificate(&config), Some(config.clone()));
+    }
+
+    #[test]
+    fn starts_the_helper_from_the_debug_manifest() {
+        let new = with_probe(None).unwrap();
+        assert!(new.contains(PROBE_CLASS) && new.contains("permission.INTERNET"));
+        assert!(new.contains("${applicationId}.studiolite-probe"));
+        // Nothing is added twice.
+        assert_eq!(with_probe(Some(&new)).unwrap(), new);
+
+        let head = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">";
+        let closed = format!("{head}\n    <application android:label=\"x\" />\n</manifest>");
+        let opened = with_probe(Some(&closed)).unwrap();
+        assert!(opened.contains("<application android:label=\"x\">\n        <provider"));
+        assert!(opened.contains("</application>") && opened.ends_with("</manifest>"));
+        assert_eq!(opened.matches("<provider").count(), 1);
+
+        let full = format!(
+            "{head}\n    <uses-permission android:name=\"android.permission.INTERNET\" />\n    \
+             <application>\n        <activity android:name=\".A\" />\n    </application>\n</manifest>"
+        );
+        let added = with_probe(Some(&full)).unwrap();
+        assert!(added.contains("<activity android:name=\".A\" />\n        <provider"));
+        assert_eq!(added.matches("permission.INTERNET").count(), 1);
+
+        let bare = with_probe(Some(&format!("{head}\n</manifest>"))).unwrap();
+        assert!(bare.contains("<application>") && bare.contains("permission.INTERNET"));
+        assert!(with_probe(Some("<manifest></manifest>")).is_none());
     }
 }

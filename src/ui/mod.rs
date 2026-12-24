@@ -15,6 +15,7 @@ mod network;
 mod network_filter;
 mod network_rules;
 mod network_send;
+mod screens;
 mod search;
 mod settings;
 mod sidebar;

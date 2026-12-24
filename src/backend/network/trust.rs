@@ -34,7 +34,7 @@ fn read(path: &Path) -> Option<String> {
 }
 
 /// The folder of the module that Run installs.
-async fn application(root: &Path, chosen: Option<PathBuf>) -> AppResult<PathBuf> {
+pub(crate) async fn application(root: &Path, chosen: Option<PathBuf>) -> AppResult<PathBuf> {
     let usual = chosen.unwrap_or_else(|| root.join(BuildConfig::default().module));
     if usual.join("src/main/AndroidManifest.xml").is_file() {
         return Ok(usual);

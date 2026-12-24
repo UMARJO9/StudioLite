@@ -13,6 +13,7 @@ pub mod modules;
 pub mod network;
 pub mod paths;
 pub mod process;
+pub mod screens;
 pub mod sdk;
 pub mod search;
 pub mod shell_env;

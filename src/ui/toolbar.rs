@@ -36,6 +36,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             package(ui, model);
             chat(ui, model, history);
             network(ui, model);
+            screens(ui, model);
             let settings = Button::icon(icons::SETTINGS, "Настройки путей");
             let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
             if settings.hint(ui, hint).clicked() {
@@ -631,6 +632,23 @@ fn network(ui: &mut Ui, model: &mut Model) {
     };
     if button.hint(ui, hint).clicked() {
         model.open_network();
+    }
+}
+
+fn screens(ui: &mut Ui, model: &mut Model) {
+    let measuring = model.screens.state != crate::model::screens::State::Off;
+    let connected = model.screens.app.is_some();
+    let button = Button::text("Экраны")
+        .with_icon(icons::SMARTPHONE)
+        .dot(measuring.then_some(if connected { GREEN } else { YELLOW }))
+        .outlined()
+        .enabled(model.project.info.is_some());
+    let hint = match model.project.info.is_some() {
+        false => "Сначала откройте проект",
+        true => "Экраны приложения: снимок, запросы, кадры и рекомпозиции каждого",
+    };
+    if button.hint(ui, hint).clicked() {
+        model.open_screens();
     }
 }
 

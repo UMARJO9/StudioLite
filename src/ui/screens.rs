@@ -1,0 +1,685 @@
+//! The "Screens" tab: the screens the application has shown, with a picture of each and what
+//! it cost in requests, frames and Compose functions run.
+
+use std::sync::Arc;
+
+use eframe::egui::{
+    Align, ColorImage, Id, Image, Label, Layout, Rect, RichText, Role, ScrollArea, Sense,
+    TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
+};
+use image::RgbaImage;
+
+use super::icons;
+use super::theme::{self, *};
+use super::viewer::{size_text, with_spaces};
+use super::widgets::*;
+use crate::backend::screens::Helper;
+use crate::model::Model;
+use crate::model::screens::{State, Visit};
+use crate::text::screens::Function;
+use crate::text::time;
+
+const BAR: f32 = 42.0;
+const ROW: f32 = 46.0;
+const NARROW: f32 = 720.0;
+/// More functions than this are not listed.
+const MAX_FUNCTIONS: usize = 200;
+
+pub struct ScreensView {
+    /// The part of the space the list takes.
+    share: f32,
+    /// The picture being shown and what it was made of.
+    texture: Option<(Arc<RgbaImage>, TextureHandle)>,
+    /// Functions of libraries are listed too.
+    libraries: bool,
+    explain: bool,
+}
+
+impl Default for ScreensView {
+    fn default() -> Self {
+        Self {
+            share: 0.36,
+            texture: None,
+            libraries: false,
+            explain: false,
+        }
+    }
+}
+
+/// `1 мин 05 с`, `12,4 с`
+fn stay(ms: i64) -> String {
+    match ms {
+        ..60_000 => format!("{:.1} с", ms as f64 / 1000.0).replace('.', ","),
+        _ => format!("{} мин {:02} с", ms / 60_000, ms / 1000 % 60),
+    }
+}
+
+impl ScreensView {
+    pub fn show(&mut self, ui: &mut Ui, model: &mut Model) {
+        if model.screens.state == State::On {
+            model.refresh_picture();
+            // Durations and requests go on while nothing else changes.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        let mut rest = ui.max_rect();
+        let mut take = |height: f32| {
+            let part = Rect::from_min_size(rest.min, vec2(rest.width(), height));
+            rest.min.y += height;
+            part
+        };
+        let bar = take(BAR);
+        ui.painter()
+            .hline(bar.x_range(), bar.bottom() - 0.5, (1.0, BORDER));
+        area(ui, "screens-bar", bar.shrink2(vec2(10.0, 0.0)), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                self.bar(ui, model)
+            });
+        });
+        if !matches!(model.screens.helper, None | Some(Helper::Ready)) {
+            let height = if self.explain { 122.0 } else { 34.0 };
+            let strip = take(height);
+            self.helper(ui, model, strip);
+        }
+        if model.screens.visits.is_empty() {
+            return area(ui, "screens-start", rest, |ui| start(ui, model));
+        }
+        let selected = model.screens.selected;
+        if selected.is_none_or(|id| model.screens.get(id).is_none()) {
+            return area(ui, "screens-list", rest, |ui| list(ui, model));
+        }
+        let vertical = rest.width() >= NARROW;
+        let share = self.share.clamp(0.2, 0.8);
+        let (list_rect, line, details) = if vertical {
+            let x = rest.left() + rest.width() * share;
+            (
+                rest.with_max_x(x),
+                Rect::from_x_y_ranges(x..=x + 1.0, rest.y_range()),
+                rest.with_min_x(x + 1.0),
+            )
+        } else {
+            let y = rest.top() + rest.height() * share;
+            (
+                rest.with_max_y(y),
+                Rect::from_x_y_ranges(rest.x_range(), y..=y + 1.0),
+                rest.with_min_y(y + 1.0),
+            )
+        };
+        area(ui, "screens-list", list_rect, |ui| list(ui, model));
+        area(ui, "screens-details", details, |ui| self.details(ui, model));
+        let (pointer, _) = splitter(ui, "screens-split", line, vertical);
+        if let Some(at) = pointer {
+            self.share = match vertical {
+                true => (at - rest.left()) / rest.width(),
+                false => (at - rest.top()) / rest.height(),
+            };
+        }
+    }
+
+    fn bar(&mut self, ui: &mut Ui, model: &mut Model) {
+        let state = model.screens.state;
+        if state == State::Off {
+            let blocked = model.screens_blocked();
+            let start = Button::text("Начать замер")
+                .with_icon(icons::PLAY)
+                .primary()
+                .enabled(blocked.is_none());
+            let hint = blocked.unwrap_or("Следить за экранами приложения на выбранном устройстве");
+            if start.hint(ui, hint).clicked() {
+                model.start_screens();
+            }
+        } else {
+            let stop = Button::text("Остановить")
+                .with_icon(icons::SQUARE)
+                .color(RED)
+                .outlined()
+                .busy(state == State::Starting);
+            if stop.hint(ui, "Остановить замер").clicked() {
+                model.stop_screens();
+            }
+            let (color, text) = match &model.screens.app {
+                Some(app) => (GREEN, format!("{} · {app}", model.screens.device)),
+                None => (
+                    YELLOW,
+                    format!("{} — ждём приложение", model.screens.device),
+                ),
+            };
+            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, color);
+            let galley = line(ui, &text, theme::sans(12.0), TEXT_DIM, 300.0);
+            let waiting = "Запустите на устройстве отладочную сборку приложения (Run). Она \
+                           сама свяжется со StudioLite за несколько секунд.";
+            let label = ui.label(galley);
+            if model.screens.app.is_none() {
+                label.on_hover_text(waiting);
+            }
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let empty = model.screens.visits.is_empty();
+            let clear = Button::icon(icons::TRASH_2, "Очистить список экранов").small();
+            if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
+                model.screens.clear();
+            }
+            let open = model
+                .screens
+                .visits
+                .last()
+                .is_some_and(|v| v.ended.is_none());
+            let mark = Button::text("Отметка")
+                .with_icon(icons::PLUS)
+                .small()
+                .outlined();
+            let hint = "Начать новый замер на том же экране: например, перед прокруткой списка";
+            if mark.enabled(open).hint(ui, hint).clicked() {
+                model.mark_screen();
+            }
+            if model.network.state != crate::model::network::State::On {
+                let button = Button::text("Считать запросы").with_icon(icons::ACTIVITY);
+                let hint = model.network_blocked().unwrap_or(
+                    "Запросы экранов видны, пока идёт запись инспектора сети. Нажмите, чтобы \
+                     её начать",
+                );
+                let enabled = model.network_blocked().is_none();
+                if button
+                    .small()
+                    .outlined()
+                    .enabled(enabled)
+                    .hint(ui, hint)
+                    .clicked()
+                {
+                    model.start_network();
+                }
+            }
+        });
+    }
+
+    /// What is missing in the project for screens to be told apart, and the way to add it.
+    fn helper(&mut self, ui: &mut Ui, model: &mut Model, rect: Rect) {
+        ui.painter().rect_filled(rect, 0.0, BG_BANNER);
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 0.5, (1.0, BORDER));
+        let head = rect.with_max_y(rect.top() + 34.0).shrink2(vec2(12.0, 0.0));
+        area(ui, "screens-helper", head, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let title = if self.explain {
+                    "Свернуть"
+                } else {
+                    "Добавить помощника"
+                };
+                if Button::text(title).small().outlined().show(ui).clicked() {
+                    self.explain = !self.explain;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let icon = RichText::new(icons::INFO).font(theme::icon_font(14.0));
+                    ui.label(icon.color(YELLOW));
+                    let text = "В отладочной сборке проекта нет помощника StudioLite: без него \
+                                экраны и рекомпозиции не видны.";
+                    let galley = line(ui, text, theme::sans(12.0), YELLOW, ui.available_width());
+                    ui.label(galley).on_hover_text(text);
+                });
+            });
+        });
+        if !self.explain {
+            return;
+        }
+        let body = rect.with_min_y(head.bottom()).shrink2(vec2(12.0, 0.0));
+        area(ui, "screens-helper-body", body, |ui| {
+            let small = |text: String| RichText::new(text).size(12.0).color(TEXT);
+            match model.screens.helper.clone() {
+                Some(Helper::Possible(files)) => {
+                    let text = "Помощник — один файл на Java, который сообщает StudioLite, \
+                                какой экран открыт, как он рисуется и какие функции Compose \
+                                запускаются. Он попадает только в debug-сборку, релиз не \
+                                меняется. В проект добавятся файлы:";
+                    ui.add(Label::new(small(text.into())).wrap());
+                    let list = files.join(", ");
+                    let galley = line(ui, &list, theme::mono(11.0), TEXT_DIM, ui.available_width());
+                    ui.label(galley).on_hover_text(files.join("\n"));
+                    let add = Button::text("Добавить в проект")
+                        .with_icon(icons::PLUS)
+                        .small()
+                        .primary();
+                    let busy = model.screens.installing;
+                    if add.busy(busy).enabled(!busy).show(ui).clicked() {
+                        model.install_helper();
+                    }
+                }
+                Some(Helper::Impossible(reason)) => {
+                    let text = format!("Добавить помощника автоматически не получилось: {reason}.");
+                    ui.add(Label::new(small(text)).wrap());
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn details(&mut self, ui: &mut Ui, model: &mut Model) {
+        let Some(visit) = model.screens.selected.and_then(|id| model.screens.get(id)) else {
+            return;
+        };
+        let now = time::now_ms();
+        let full = ui.max_rect();
+        let head = Rect::from_min_size(full.min, vec2(full.width(), 52.0));
+        ui.painter()
+            .hline(head.x_range(), head.bottom() - 0.5, (1.0, BORDER));
+        let mut close = false;
+        area(ui, "screens-head", head.shrink2(vec2(12.0, 0.0)), |ui| {
+            let rect = ui.max_rect();
+            let title = line(
+                ui,
+                &visit.place.title(),
+                theme::bold(14.5),
+                TEXT_BRIGHT,
+                rect.width() - 40.0,
+            );
+            draw_line(ui.painter(), rect.left(), rect.top() + 18.0, title);
+            let mut about = format!(
+                "{} · {} · {}",
+                visit.place.activity,
+                time::clock(visit.started),
+                stay(visit.duration_ms(now))
+            );
+            if visit.ended.is_none() {
+                about.push_str(" · открыт сейчас");
+            }
+            let about = line(ui, &about, theme::sans(11.5), TEXT_DIM, rect.width() - 40.0);
+            draw_line(ui.painter(), rect.left(), rect.top() + 37.0, about);
+            let slot = Rect::from_center_size(
+                pos2(rect.right() - 12.0, rect.center().y),
+                vec2(24.0, 24.0),
+            );
+            area(ui, "screens-close", slot, |ui| {
+                let button = Button::icon(icons::X, "Закрыть экран").small();
+                close = button.hint(ui, "Закрыть").clicked();
+            });
+        });
+        let body = full.with_min_y(head.bottom());
+        // The picture takes a third at most, and nothing if the tab is narrow.
+        let picture = visit.image.clone().filter(|_| body.width() > 520.0);
+        let facts = match &picture {
+            Some(image) => {
+                let ratio = image.width() as f32 / image.height().max(1) as f32;
+                let width = (body.height() * ratio).min(body.width() * 0.38) + 24.0;
+                let place = body.with_max_x(body.left() + width);
+                ui.painter().rect_filled(place, 0.0, BG_CODE);
+                self.picture(ui, image, place.shrink(12.0));
+                ui.painter()
+                    .vline(place.right(), body.y_range(), (1.0, BORDER));
+                body.with_min_x(place.right() + 1.0)
+            }
+            None => body,
+        };
+        let mut open = None;
+        area(ui, "screens-facts", facts, |ui| {
+            open = self.facts(ui, model, visit, now);
+        });
+        if close {
+            model.screens.selected = None;
+        }
+        if let Some(id) = open {
+            model.open_network();
+            model.network.select(Some(id));
+        }
+    }
+
+    fn picture(&mut self, ui: &mut Ui, image: &Arc<RgbaImage>, rect: Rect) {
+        let same = self
+            .texture
+            .as_ref()
+            .is_some_and(|(of, _)| Arc::ptr_eq(of, image));
+        if !same {
+            let size = [image.width() as usize, image.height() as usize];
+            let pixels = ColorImage::from_rgba_unmultiplied(size, image);
+            let texture = ui
+                .ctx()
+                .load_texture("screen", pixels, TextureOptions::LINEAR);
+            self.texture = Some((image.clone(), texture));
+        }
+        let Some((_, texture)) = &self.texture else {
+            return;
+        };
+        let size = texture.resolution_vec2();
+        let scale = (rect.size() / size).min_elem().clamp(0.01, 1.0);
+        let place = Rect::from_center_size(rect.center(), size * scale);
+        Image::new(texture).paint_at(ui, place);
+        let response = ui.allocate_rect(place, Sense::hover());
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Снимок экрана"));
+    }
+
+    /// Returns a request to show in the inspector.
+    fn facts(&mut self, ui: &mut Ui, model: &Model, visit: &Visit, now: i64) -> Option<u64> {
+        let mut open = None;
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let requests = model.requests_of(visit);
+            let recording = model.network.state == crate::model::network::State::On;
+            section(ui, "Запросы");
+            if requests.list.is_empty() {
+                let text = match recording {
+                    true => "На этом экране запросов не было.",
+                    false => {
+                        "Запросы считаются, пока идёт запись инспектора сети (кнопка \
+                              «Считать запросы» вверху)."
+                    }
+                };
+                note(ui, text);
+            } else {
+                let mut text = format!(
+                    "{} · {}",
+                    with_spaces(requests.list.len()),
+                    size_text(requests.bytes)
+                );
+                if requests.failed > 0 {
+                    text.push_str(&format!(" · с ошибкой: {}", requests.failed));
+                }
+                fact(ui, "Всего", &text, None);
+                if let Some(slowest) = requests.slowest {
+                    let text = format!("{} мс — {}", slowest.duration().as_millis(), slowest.path);
+                    fact(ui, "Самый долгий", &text, None);
+                }
+                ui.add_space(4.0);
+                for exchange in requests.list.iter().take(100) {
+                    let status = exchange
+                        .status
+                        .map_or("—".into(), |status| status.to_string());
+                    let name = format!("{status}  {} {}", exchange.method, exchange.path);
+                    let value = format!("{} мс", exchange.duration().as_millis());
+                    let color = exchange.is_failed().then_some(RED);
+                    if request(ui, exchange.id, &name, &value, color) {
+                        open = Some(exchange.id);
+                    }
+                }
+            }
+
+            section(ui, "Кадры");
+            if visit.frames == 0 {
+                note(ui, "Данных нет: помощник ещё ничего не сообщил.");
+            } else {
+                let share = f64::from(visit.slow) * 100.0 / f64::from(visit.frames);
+                let color = (share >= 10.0).then_some(YELLOW);
+                fact(ui, "Нарисовано", &with_spaces(visit.frames as usize), None);
+                let text = format!("{} — {share:.1} %", with_spaces(visit.slow as usize));
+                fact(ui, "Пропущено", &text.replace('.', ","), color);
+                let color = (visit.frozen > 0).then_some(RED);
+                let text = with_spaces(visit.frozen as usize);
+                fact(ui, "Зависаний (от 0,7 с)", &text, color);
+            }
+
+            section(ui, "Функции Compose");
+            let top = visit.top(self.libraries);
+            if !model.screens.compose && visit.composed.is_empty() {
+                note(
+                    ui,
+                    "Приложение не использует Compose, или его функции ещё не запускались.",
+                );
+            } else {
+                let text = format!(
+                    "{} запусков своих функций. Запуск — это первый показ или рекомпозиция; \
+                     функция, которая запускается чаще других, перерисовывается зря.",
+                    with_spaces(visit.runs as usize)
+                );
+                note(ui, &text);
+                ui.horizontal(|ui| {
+                    ui.add_space(12.0);
+                    let button = Button::text("Показывать библиотечные").small().outlined();
+                    if button.on(self.libraries).show(ui).clicked() {
+                        self.libraries = !self.libraries;
+                    }
+                });
+                ui.add_space(4.0);
+                let most = top.first().map_or(1, |first| first.1).max(1);
+                for (info, count) in top.iter().take(MAX_FUNCTIONS) {
+                    function(ui, info, *count, most);
+                }
+                if top.len() > MAX_FUNCTIONS {
+                    note(ui, &format!("…и ещё {}", top.len() - MAX_FUNCTIONS));
+                }
+            }
+            ui.add_space(12.0);
+            let _ = now;
+        });
+        open
+    }
+}
+
+fn section(ui: &mut Ui, title: &str) {
+    ui.add_space(10.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    let title = line(
+        ui,
+        &title.to_uppercase(),
+        theme::bold(11.0),
+        TEXT_DIM,
+        rect.width(),
+    );
+    draw_line(ui.painter(), rect.left() + 12.0, rect.center().y, title);
+}
+
+fn note(ui: &mut Ui, text: &str) {
+    let margin = eframe::egui::Margin::symmetric(12, 2);
+    eframe::egui::Frame::new()
+        .inner_margin(margin)
+        .show(ui, |ui| {
+            ui.add(Label::new(RichText::new(text).size(12.0).color(TEXT_DIM)).wrap());
+        });
+}
+
+fn fact(ui: &mut Ui, name: &str, value: &str, color: Option<eframe::egui::Color32>) {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, format!("{name}: {value}")));
+    let y = rect.center().y;
+    let column = (rect.width() * 0.4).min(190.0);
+    let galley = line(ui, name, theme::sans(12.0), TEXT_DIM, column - 8.0);
+    draw_line(ui.painter(), rect.left() + 12.0, y, galley);
+    let x = rect.left() + 12.0 + column;
+    let color = color.unwrap_or(TEXT_BRIGHT);
+    let galley = line(ui, value, theme::sans(12.0), color, rect.right() - x - 10.0);
+    draw_line(ui.painter(), x, y, galley);
+}
+
+/// A request of the screen; a click shows it in the inspector.
+fn request(
+    ui: &mut Ui,
+    id: u64,
+    name: &str,
+    value: &str,
+    color: Option<eframe::egui::Color32>,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::hover());
+    let response = ui.interact(rect, Id::unique(("screen-request", id)), Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+    }
+    let y = rect.center().y;
+    let time = line(ui, value, theme::sans(11.5), TEXT_DIM, 90.0);
+    let right = rect.right() - 12.0 - time.size().x;
+    draw_line(ui.painter(), right, y, time);
+    let color = color.unwrap_or(TEXT);
+    let left = rect.left() + 12.0;
+    let galley = line(ui, name, theme::mono(11.5), color, right - left - 8.0);
+    draw_line(ui.painter(), left, y, galley);
+    response
+        .on_hover_text("Показать в инспекторе сети")
+        .clicked()
+}
+
+/// A Compose function with the number of its runs, as a bar against the busiest one.
+fn function(ui: &mut Ui, info: &str, count: u64, most: u64) {
+    let function = Function::new(info);
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
+    let label = format!("{}: {count}", function.name);
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &label));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+    }
+    let y = rect.center().y;
+    let number = line(
+        ui,
+        &with_spaces(count as usize),
+        theme::bold(11.5),
+        TEXT_BRIGHT,
+        80.0,
+    );
+    let right = rect.right() - 12.0;
+    draw_line(ui.painter(), right - number.size().x, y, number);
+    let track = Rect::from_x_y_ranges(right - 150.0..=right - 62.0, y - 3.0..=y + 3.0);
+    ui.painter().rect_filled(track, 3.0, BG_INPUT);
+    let part = (count as f32 / most as f32).clamp(0.02, 1.0);
+    let color = if function.is_own() {
+        ACCENT
+    } else {
+        BORDER_STRONG
+    };
+    let filled = track.with_max_x(track.left() + track.width() * part);
+    ui.painter().rect_filled(filled, 3.0, color);
+    let left = rect.left() + 12.0;
+    let color = if function.is_own() {
+        TEXT_BRIGHT
+    } else {
+        TEXT_DIM
+    };
+    let name = line(
+        ui,
+        function.name,
+        theme::mono(12.0),
+        color,
+        track.left() - left - 12.0,
+    );
+    let end = draw_line(ui.painter(), left, y, name);
+    let place = line(
+        ui,
+        function.place,
+        theme::sans(11.0),
+        TEXT_DIM,
+        track.left() - end - 20.0,
+    );
+    draw_line(ui.painter(), end + 8.0, y, place);
+    if response.clicked() {
+        ui.ctx()
+            .copy_text(format!("{}.{}", function.package, function.name));
+    }
+    response.on_hover_text(format!(
+        "{}.{}\n{}\nЗапусков: {count}\n\nНажмите, чтобы скопировать имя",
+        function.package, function.name, function.place
+    ));
+}
+
+/// What the tab is for, before anything is measured.
+fn start(ui: &mut Ui, model: &Model) {
+    let text = match (model.screens.state, &model.screens.app) {
+        (State::Off, _) => {
+            "Откройте экран в приложении — здесь появится его снимок и то, во что он обошёлся: \
+             запросы, кадры и запуски функций Compose. Нажмите «Начать замер» и запустите \
+             отладочную сборку через Run."
+        }
+        (_, None) => {
+            "Ждём приложение. Запустите на устройстве отладочную сборку (Run): она сама \
+             свяжется со StudioLite за несколько секунд."
+        }
+        (_, Some(_)) => "Приложение на связи. Откройте в нём любой экран.",
+    };
+    empty_state(ui, "", |ui| {
+        let icon = RichText::new(icons::SMARTPHONE).font(theme::icon_font(34.0));
+        ui.label(icon.color(ACCENT));
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Экраны")
+                .font(theme::bold(17.0))
+                .color(TEXT_BRIGHT),
+        );
+        ui.add_space(2.0);
+        ui.allocate_ui(vec2(460.0, 0.0), |ui| {
+            ui.set_max_width(460.0);
+            let text = RichText::new(text).size(12.5).color(TEXT_DIM);
+            ui.add(Label::new(text).wrap().halign(Align::Center));
+        });
+    });
+}
+
+/// The visits, the latest first.
+fn list(ui: &mut Ui, model: &mut Model) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let now = time::now_ms();
+    let mut chosen = None;
+    let count = model.screens.visits.len();
+    let rows = ScrollArea::vertical().auto_shrink(false);
+    rows.show_rows(ui, ROW, count, |ui, range| {
+        for index in range {
+            let visit = &model.screens.visits[count - 1 - index];
+            let selected = model.screens.selected == Some(visit.id);
+            let requests = model.requests_of(visit).list.len();
+            if row(ui, visit, selected, requests, now) {
+                chosen = Some((!selected).then_some(visit.id));
+            }
+        }
+    });
+    if let Some(chosen) = chosen {
+        model.screens.selected = chosen;
+    }
+}
+
+fn row(ui: &mut Ui, visit: &Visit, selected: bool, requests: usize, now: i64) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+    let response = ui.interact(rect, Id::unique(("visit", visit.id)), Sense::click());
+    let title = visit.place.title();
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &title));
+    if selected || response.hovered() {
+        let fill = if selected { BG_ACTIVE } else { BG_HOVER };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom() - 0.5, (1.0, BORDER));
+    let (top, bottom) = (rect.top() + 15.0, rect.top() + 32.0);
+    let mark = pos2(rect.left() + 20.0, rect.center().y);
+    match visit.ended {
+        None => {
+            ui.painter().circle_filled(mark, 4.0, GREEN);
+        }
+        Some(_) => draw_icon(ui.painter(), mark, icons::SMARTPHONE, 14.0, TEXT_DIM),
+    }
+    let time = line(
+        ui,
+        &stay(visit.duration_ms(now)),
+        theme::sans(11.5),
+        TEXT,
+        90.0,
+    );
+    let clock = time::clock(visit.started);
+    let clock = line(
+        ui,
+        &clock[..8.min(clock.len())],
+        theme::sans(11.0),
+        TEXT_DIM,
+        90.0,
+    );
+    let right = rect.right() - 12.0;
+    let edge = right - time.size().x.max(clock.size().x) - 10.0;
+    draw_line(ui.painter(), right - time.size().x, top, time);
+    draw_line(ui.painter(), right - clock.size().x, bottom, clock);
+    let left = rect.left() + 40.0;
+    let name = line(ui, &title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, edge - left);
+    draw_line(ui.painter(), left, top, name);
+    let mut below = vec![format!("запросов: {requests}")];
+    if visit.runs > 0 {
+        below.push(format!(
+            "запусков Compose: {}",
+            with_spaces(visit.runs as usize)
+        ));
+    }
+    if visit.slow > 0 {
+        below.push(format!("пропущено кадров: {}", visit.slow));
+    }
+    if visit.marked {
+        below.insert(0, "отметка".into());
+    }
+    let below = line(
+        ui,
+        &below.join(" · "),
+        theme::sans(11.0),
+        TEXT_DIM,
+        edge - left,
+    );
+    draw_line(ui.painter(), left, bottom, below);
+    response.clicked()
+}

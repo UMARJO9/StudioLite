@@ -31,6 +31,8 @@ pub enum AppError {
     Adb(String),
     #[error("Wi‑Fi: {0}")]
     Wireless(String),
+    #[error("Экраны: {0}")]
+    Screens(String),
     #[error("Инспектор сети: {0}")]
     Network(String),
     #[error("Эмулятор: {0}")]
@@ -64,6 +66,7 @@ impl AppError {
             AppError::SdkToolMissing(_) => "sdkToolMissing",
             AppError::Adb(_) => "adb",
             AppError::Network(_) => "network",
+            AppError::Screens(_) => "screens",
             AppError::Wireless(_) => "wireless",
             AppError::Emulator(_) => "emulator",
             AppError::GradlewNotFound => "gradlewNotFound",

@@ -18,6 +18,8 @@ pub enum Tab {
     Build,
     /// The network inspector.
     Network,
+    /// The screens of the application being measured.
+    Screens,
     /// The graph of commits.
     History,
     /// By path.
@@ -139,6 +141,7 @@ impl Model {
     pub fn open_tabs(&self) -> Vec<Tab> {
         let build = self.viewer.build_open.then_some(Tab::Build);
         let network = self.network.open.then_some(Tab::Network);
+        let screens = self.screens.open.then_some(Tab::Screens);
         let history = self.git.history.open.then_some(Tab::History);
         let files = self
             .viewer
@@ -149,6 +152,7 @@ impl Model {
         build
             .into_iter()
             .chain(network)
+            .chain(screens)
             .chain(history)
             .chain(files)
             .chain(chats)

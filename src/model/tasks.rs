@@ -199,8 +199,9 @@ impl Model {
         self.save_setting(TARGETS, &targets);
         self.tasks.target = target;
         self.tasks.flavor_draft.clear();
-        // HTTPS is made readable in the module that is run.
+        // HTTPS is made readable in the module that is run, and the helper is added to it.
         self.check_trust();
+        self.check_helper();
     }
 
     /// What Gradle is asked to build.

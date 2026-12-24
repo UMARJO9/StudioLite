@@ -1187,3 +1187,30 @@ fn a_request_is_taken_apart() {
     assert!(window.has(Role::Button, "sub: 42"));
     assert!(window.has(Role::Button, "алгоритм подписи: HS256"));
 }
+
+#[test]
+fn the_helper_for_screens_is_added_to_debug_builds() {
+    use crate::backend::screens::Helper;
+    let mut window = Window::open("ui-screens", true, true, None);
+    let app = window.files.dir.join("shop/app");
+    std::fs::create_dir_all(app.join("src/main")).unwrap();
+    let manifest = "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"/>";
+    std::fs::write(app.join("src/main/AndroidManifest.xml"), manifest).unwrap();
+    window.click(Role::Button, "Экраны");
+    window.wait("check", |m| {
+        matches!(m.screens.helper, Some(Helper::Possible(_)))
+    });
+    window.click(Role::Button, "Добавить помощника");
+    window.click(Role::Button, "Добавить в проект");
+    window.wait("install", |m| m.screens.helper == Some(Helper::Ready));
+    let probe = app.join("src/debug/java/studiolite/probe/StudioLiteProbe.java");
+    assert!(
+        std::fs::read_to_string(probe)
+            .unwrap()
+            .contains("class StudioLiteProbe")
+    );
+    let debug = std::fs::read_to_string(app.join("src/debug/AndroidManifest.xml")).unwrap();
+    assert!(debug.contains("studiolite.probe.StudioLiteProbe"));
+    assert!(!window.has(Role::Button, "Добавить помощника"));
+    assert!(window.has(Role::Button, "Начать замер"));
+}

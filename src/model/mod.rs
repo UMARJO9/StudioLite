@@ -11,6 +11,7 @@ mod har;
 pub mod images;
 pub mod network;
 pub mod project;
+pub mod screens;
 pub mod search;
 pub mod settings;
 pub mod tasks;
@@ -103,6 +104,7 @@ pub struct Model {
     pub viewer: viewer::Viewer,
     pub chats: chats::Chats,
     pub network: network::Network,
+    pub screens: screens::Screens,
     pub search: search::Search,
     pub settings_window: settings::Settings,
     pub wireless: wireless::Wireless,
@@ -135,6 +137,7 @@ impl Model {
             viewer: Default::default(),
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
+            screens: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
             wireless: Default::default(),
@@ -189,6 +192,7 @@ impl Model {
         handles.extend(self.chats.state.handles());
         process::shutdown(&handles);
         self.shutdown_network();
+        self.stop_screens();
         self.close_wireless();
         self.save_interrupted_answers();
         self.settings.flush();

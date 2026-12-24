@@ -58,7 +58,7 @@ StudioLite не заменяет редактор кода. Он закрыва�
 - **Android SDK** с `platform-tools` (adb); для эмуляторов — пакет `emulator`. SDK ищется в настройках, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `sdk.dir` из `local.properties` проекта и в стандартных папках.
 - **git**: в `PATH` или в стандартных папках.
 - **JDK** для Gradle. Если `JAVA_HOME` не задан и `java` не найдена, используется JDK из установленной Android Studio.
-- Проект с Gradle wrapper (`gradlew`). Сборка и запуск рассчитаны на модуль `app`.
+- Проект с Gradle wrapper (`gradlew`). Что собирать, выбирается кнопкой слева от Run: модуль приложения и вариант (flavor).
 
 Если что-то лежит в другом месте, укажите путь в настройках (шестерёнка вверху или Ctrl+, / ⌘,): Android SDK, JDK, git, adb, эмулятор, папка AVD, папка Gradle и программа чата. Пустое поле — искать автоматически; под ним видно, что найдено. Если в `local.properties` проекта есть `sdk.dir`, Gradle берёт SDK оттуда.
 

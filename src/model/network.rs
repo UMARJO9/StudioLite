@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use image::RgbaImage;
 
 use super::Model;
+use super::har;
 use super::viewer::Tab;
 use crate::backend::android::{self, DeviceState};
 use crate::backend::error::AppResult;
@@ -62,7 +63,7 @@ pub struct Socket {
     /// How many there have been, also those that are forgotten.
     pub count: u64,
     pub names: Names,
-    kept: usize,
+    pub(super) kept: usize,
 }
 
 impl Socket {
@@ -78,7 +79,7 @@ impl Socket {
         }
     }
 
-    fn add(&mut self, mut note: Note) {
+    pub(super) fn add(&mut self, mut note: Note) {
         if self.names.learn(&note.about) {
             self.rename();
         }
@@ -482,6 +483,15 @@ impl Network {
         }
     }
 
+    /// Shows what was read from a file in place of what is there.
+    fn load(&mut self, exchanges: Vec<Exchange>) {
+        self.clear();
+        self.kept = exchanges.iter().map(Exchange::kept).sum();
+        self.last_id = exchanges.last().map_or(self.last_id, |last| last.id);
+        self.exchanges = exchanges.into();
+        self.forget_old();
+    }
+
     /// Whether a body is ready to be shown.
     pub fn has_body(&self, id: u64, part: Part) -> bool {
         let known = self.prepared.get(&(id, part));
@@ -557,6 +567,123 @@ impl Model {
         self.network.socket_names = self.setting(NAMES).unwrap_or_default();
         self.viewer.active = Tab::Network;
         self.check_trust();
+    }
+
+    /// Writes the exchanges with these ids to a HAR file the user chooses.
+    pub fn save_har(&mut self, ids: &[u64]) {
+        let exchanges = ids.iter().filter_map(|id| self.network.get(*id));
+        let har = har::export(exchanges);
+        let count = har["log"]["entries"].as_array().map_or(0, Vec::len);
+        if count == 0 {
+            let text = "Сохранять нечего: в списке нет запросов с видимым содержимым";
+            return self.toasts.warning(text.to_string());
+        }
+        let name = format!(
+            "studiolite-{}.har",
+            time::iso(time::now_ms())[..10].replace('-', "")
+        );
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Сохранить запись")
+            .add_filter("HAR", &["har"])
+            .set_file_name(name);
+        let work = async move {
+            let file = dialog.save_file().await?;
+            let text = serde_json::to_vec_pretty(&har).unwrap_or_default();
+            Some((file.write(&text).await, file.path().to_path_buf()))
+        };
+        self.jobs.spawn(work, move |model, result| match result {
+            Some((Ok(()), path)) => {
+                let text = format!("Запросов сохранено: {count} — {}", path.display());
+                model.toasts.success(text);
+            }
+            Some((Err(e), _)) => model.toasts.error("Сохранение записи", e),
+            None => {}
+        });
+    }
+
+    /// Why a file cannot be opened in the inspector right now.
+    pub fn open_har_blocked(&self) -> Option<&'static str> {
+        match self.network.state {
+            State::Off => None,
+            _ => Some("Сначала остановите запись"),
+        }
+    }
+
+    /// Shows a HAR file in place of the list.
+    pub fn open_har(&mut self) {
+        if self.open_har_blocked().is_some() {
+            return;
+        }
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Открыть запись")
+            .add_filter("HAR", &["har", "json"]);
+        let first_id = self.network.last_id + 1;
+        let work = async move {
+            let file = dialog.pick_file().await?;
+            let bytes = file.read().await;
+            let read = move || {
+                let har: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|e| format!("это не HAR-файл: {e}"))?;
+                Ok(har::import(&har, first_id, MAX_EXCHANGES)?)
+            };
+            let exchanges: Result<Vec<Exchange>, String> = tokio::task::spawn_blocking(read)
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+            Some((exchanges, file.file_name()))
+        };
+        self.jobs.spawn(work, |model, result| match result {
+            Some((Ok(exchanges), name)) if model.network.state == State::Off => {
+                let text = format!("Открыто запросов: {} — {name}", exchanges.len());
+                model.network.load(exchanges);
+                model.toasts.success(text);
+            }
+            Some((Ok(_), _)) => {}
+            Some((Err(e), _)) => model.toasts.error("Открытие записи", e),
+            None => {}
+        });
+    }
+
+    /// Writes the body of a request or a response, uncompressed, to a file the user chooses.
+    pub fn save_body(&mut self, id: u64, sent: bool) {
+        let Some(exchange) = self.network.get(id) else {
+            return;
+        };
+        let message = exchange.message(sent);
+        let bytes = http::decoded_body(&message.headers, &message.body);
+        // The last part of the address, with what the content is as the extension.
+        let path = exchange.path.split('?').next().unwrap_or("");
+        let last = path
+            .rsplit('/')
+            .find(|part| !part.is_empty())
+            .unwrap_or("body");
+        let safe = |c: char| c.is_alphanumeric() || "._-".contains(c);
+        let mut name: String = last.chars().filter(|c| safe(*c)).take(80).collect();
+        let kind = http::short_type(&message.headers);
+        let is_word = !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric());
+        if !name.contains('.') && is_word {
+            name = format!(
+                "{name}.{}",
+                if kind == "plain" {
+                    "txt"
+                } else {
+                    kind.as_str()
+                }
+            );
+        }
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Сохранить тело")
+            .set_file_name(name);
+        let work = async move {
+            let file = dialog.save_file().await?;
+            Some((file.write(&bytes).await, file.path().to_path_buf()))
+        };
+        self.jobs.spawn(work, |model, result| match result {
+            Some((Ok(()), path)) => model
+                .toasts
+                .success(format!("Сохранено: {}", path.display())),
+            Some((Err(e), _)) => model.toasts.error("Сохранение тела", e),
+            None => {}
+        });
     }
 
     /// Why a request cannot be sent from the inspector right now.

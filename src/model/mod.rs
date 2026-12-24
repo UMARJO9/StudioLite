@@ -7,6 +7,7 @@ pub mod chats;
 pub mod console;
 pub mod devices;
 pub mod git;
+mod har;
 pub mod images;
 pub mod network;
 pub mod project;

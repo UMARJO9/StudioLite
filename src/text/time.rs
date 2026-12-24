@@ -58,6 +58,55 @@ pub fn clock(ms: i64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{rest:03}")
 }
 
+/// `2026-12-24T09:05:12.345Z`, from milliseconds since 1970.
+pub fn iso(ms: i64) -> String {
+    let seconds = ms.div_euclid(1000);
+    let (year, month, day) = civil(seconds.div_euclid(86400));
+    let time = seconds.rem_euclid(86400);
+    let (hours, minutes) = (time / 3600, time / 60 % 60);
+    let rest = ms.rem_euclid(1000);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hours:02}:{minutes:02}:{:02}.{rest:03}Z",
+        time % 60
+    )
+}
+
+/// Reads what `iso` writes, also with another zone at the end. Milliseconds since 1970.
+pub fn parse_iso(text: &str) -> Option<i64> {
+    let (date, time) = text.trim().split_once(['T', 't', ' '])?;
+    let mut date = date.split('-').map(|part| part.parse::<i64>().ok());
+    let (year, month, day) = (date.next()??, date.next()??, date.next()??);
+    // The zone begins at the first letter or sign after the digits.
+    let end = time.find(['Z', 'z', '+', '-']).unwrap_or(time.len());
+    let (clock, zone) = time.split_at(end);
+    let mut parts = clock.split(':');
+    let hours: i64 = parts.next()?.parse().ok()?;
+    let minutes: i64 = parts.next()?.parse().ok()?;
+    let seconds: f64 = parts.next().unwrap_or("0").parse().ok()?;
+    let offset = match zone.trim_start_matches(['Z', 'z']) {
+        "" => 0,
+        zone => {
+            let sign = if zone.starts_with('-') { -1 } else { 1 };
+            let digits: String = zone.chars().filter(char::is_ascii_digit).collect();
+            let (hours, minutes) = digits.split_at_checked(2)?;
+            sign * (hours.parse::<i64>().ok()? * 60 + minutes.parse::<i64>().unwrap_or(0))
+        }
+    };
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !seconds.is_finite() {
+        return None;
+    }
+    // Days from a Gregorian date (Howard Hinnant's `days_from_civil`).
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let whole = days * 86400 + hours * 3600 + (minutes - offset) * 60;
+    Some(whole * 1000 + (seconds * 1000.0).round() as i64)
+}
+
 /// Days since 1970-01-01 to a Gregorian date (Howard Hinnant's `civil_from_days`).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -120,5 +169,15 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(11_016), (2000, 2, 29));
         assert_eq!(civil(20_811), (2026, 12, 24));
+        let moment = 1_798_103_112_345;
+        assert_eq!(iso(moment), "2026-12-24T09:05:12.345Z");
+        assert_eq!(parse_iso(&iso(moment)), Some(moment));
+        assert_eq!(parse_iso("2026-12-24T12:05:12.345+03:00"), Some(moment));
+        assert_eq!(parse_iso("2000-02-29T00:00:00Z"), Some(11_016 * 86_400_000));
+        assert_eq!(parse_iso("1969-12-31T23:59:59Z"), Some(-1000));
+        assert_eq!(
+            (parse_iso("вчера"), parse_iso("2026-13-01T00:00:00Z")),
+            (None, None)
+        );
     }
 }

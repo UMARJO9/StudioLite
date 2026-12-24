@@ -319,6 +319,11 @@ fn decoded(headers: &Headers, bytes: &[u8]) -> Result<Vec<u8>, String> {
     unpacked.ok_or_else(|| encoding.to_string())
 }
 
+/// The body as it was before it was compressed for the way; as it is if that cannot be undone.
+pub fn decoded_body(headers: &Headers, bytes: &[u8]) -> Vec<u8> {
+    decoded(headers, bytes).unwrap_or_else(|_| bytes.to_vec())
+}
+
 /// `application/json`, in small letters and without parameters.
 pub fn media_type(headers: &Headers) -> String {
     let value = header(headers, "Content-Type").unwrap_or("");

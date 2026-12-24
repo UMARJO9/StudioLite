@@ -303,6 +303,7 @@ impl NetworkView {
             if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
                 model.network.clear();
             }
+            self.files(ui, model);
             network_rules::speed(ui, model);
             let active = model
                 .network
@@ -343,6 +344,36 @@ impl NetworkView {
                 response.widget_info(|| {
                     WidgetInfo::labeled(Role::TextInput, true, "Поиск по запросам")
                 });
+            }
+        });
+    }
+
+    /// Saving what is listed and opening what was saved.
+    fn files(&mut self, ui: &mut Ui, model: &mut Model) {
+        let button = Button::icon(icons::SAVE, "Сохранить или открыть запись").small();
+        let response = button.hint(ui, "Сохранить запись в файл или открыть сохранённую");
+        Popup::menu(&response).show(|ui| {
+            ui.set_width(270.0);
+            let shown = model.network.exchanges.iter().filter(|e| self.matches(e));
+            let ids: Vec<u64> = shown.map(|exchange| exchange.id).collect();
+            let save = MenuRow {
+                icon: Some(icons::SAVE),
+                enabled: !ids.is_empty(),
+                hint: "то, что сейчас в списке; формат понимают браузеры и другие инспекторы",
+                ..MenuRow::new("Сохранить в HAR…")
+            };
+            if save.show(ui).clicked() {
+                model.save_har(&ids);
+            }
+            let blocked = model.open_har_blocked();
+            let open = MenuRow {
+                icon: Some(icons::FOLDER_OPEN),
+                enabled: blocked.is_none(),
+                hint: blocked.unwrap_or("показать сохранённую запись вместо списка"),
+                ..MenuRow::new("Открыть HAR…")
+            };
+            if open.show(ui).clicked() {
+                model.open_har();
             }
         });
     }
@@ -665,6 +696,7 @@ impl NetworkView {
             Some(View::Text { document, .. }) => Some(&document.text),
             _ => None,
         };
+        let mut save = false;
         area(
             ui,
             "network-body-bar",
@@ -676,6 +708,10 @@ impl NetworkView {
                         if button.hint(ui, "Копировать тело").clicked() {
                             ui.ctx().copy_text(text.clone());
                         }
+                    }
+                    if !message.body.is_empty() {
+                        let button = Button::icon(icons::DOWNLOAD, "Сохранить тело в файл");
+                        save = button.small().hint(ui, "Сохранить тело в файл").clicked();
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         ui.label(RichText::new("Тело").size(12.0).color(TEXT));
@@ -709,6 +745,9 @@ impl NetworkView {
             "Тело ответа"
         };
         self.body(ui, rest, (id, part), name, view.as_deref());
+        if save {
+            model.save_body(id, sent);
+        }
     }
 
     fn body(&mut self, ui: &mut Ui, rect: Rect, key: (u64, Part), name: &str, view: Option<&View>) {

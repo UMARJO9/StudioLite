@@ -1,18 +1,26 @@
 //! A file, read-only.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use eframe::egui::{
-    Align, Id, Label, Layout, Rect, RichText, Ui, text::LayoutJob, text::TextFormat, vec2,
+    Align, Color32, Id, Label, Layout, Rect, RichText, Role, Sense, Ui, WidgetInfo,
+    text::LayoutJob, text::TextFormat, vec2,
 };
 
 use super::icons;
-use super::lines::{LineView, Lines, Selection};
+use super::lines::{LineView, Lines, Selection, Side};
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::model::Model;
+use crate::model::viewer::Authors;
+use crate::text::git_blame::{Author, Blame};
 use crate::text::highlight::Document;
+use crate::text::time;
 
 const BAR: f32 = 28.0;
 const FONT: f32 = 12.5;
+const AUTHORS: f32 = 210.0;
+const DATE: f32 = 82.0;
 
 /// Colours a line of a document.
 pub fn layout_line(document: &Document, line: usize, font_size: f32, job: &mut LayoutJob) {
@@ -77,7 +85,86 @@ pub fn with_spaces(number: usize) -> String {
     result
 }
 
+/// The same colour for the same person everywhere.
+fn author_color(author: &Author) -> Color32 {
+    if author.hash.is_none() {
+        return TEXT_DIM;
+    }
+    let mut hasher = DefaultHasher::new();
+    author.name.hash(&mut hasher);
+    // Red would look like an error.
+    let colors = LANES.iter().filter(|color| **color != RED);
+    let index = hasher.finish() as usize % (LANES.len() - 1);
+    colors.copied().nth(index).unwrap_or(TEXT)
+}
+
+/// Who wrote a line and how long ago; the whole story is in the hint.
+fn author_tag(ui: &mut Ui, blame: &Blame, line_index: usize, rect: Rect, first: bool, now: i64) {
+    let Some(author) = blame.line(line_index) else {
+        return;
+    };
+    let name = match author.hash {
+        Some(_) => &author.name,
+        None => "Не закоммичено",
+    };
+    let id = Id::unique(("line-author", line_index));
+    let response = ui.interact(rect, id, Sense::hover());
+    let label = || format!("{}: {name}", line_index + 1);
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label()));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+        ui.set_cursor_icon(eframe::egui::CursorIcon::Default);
+    }
+    let color = author_color(author);
+    let bar = Rect::from_min_size(rect.min, vec2(3.0, rect.height()));
+    ui.painter().rect_filled(bar, 0.0, color);
+    // Every line is signed, but where a commit begins stands out.
+    let begins = first || !blame.continues(line_index);
+    let [bright, dim] = match begins {
+        true => [color, TEXT_DIM],
+        false => [color.gamma_multiply(0.45), TEXT_DIM.gamma_multiply(0.45)],
+    };
+    let y = rect.center().y;
+    let font = theme::sans(11.0);
+    let mut right = rect.right() - 4.0;
+    if author.hash.is_some() && rect.width() > DATE * 1.8 {
+        let date = line(
+            ui,
+            &time::relative(author.time, now),
+            font.clone(),
+            dim,
+            DATE,
+        );
+        right -= date.size().x;
+        draw_line(ui.painter(), right, y, date);
+        right -= 8.0;
+    }
+    let left = rect.left() + 10.0;
+    let name = line(ui, name, font, bright, right - left);
+    draw_line(ui.painter(), left, y, name);
+
+    response.on_hover_ui(|ui| {
+        ui.set_max_width(420.0);
+        let Some(hash) = &author.hash else {
+            ui.label("Эта строка изменена и ещё не попала в коммит.");
+            return;
+        };
+        ui.label(RichText::new(&author.name).strong().color(color));
+        ui.label(&author.subject);
+        let when = time::date_time(author.time);
+        let short = hash.get(..8).unwrap_or(hash);
+        ui.label(
+            RichText::new(format!("{when} · {short}"))
+                .size(11.0)
+                .color(TEXT_DIM),
+        );
+    });
+}
+
 pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
+    model.load_authors();
+    let shows_authors = model.shows_authors();
+    let mut toggle = false;
     let reveal = model.viewer.take_reveal();
     if let Some((line, range)) = &reveal {
         *selection = Selection::within(*line, range.clone());
@@ -103,6 +190,12 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                 .small()
                 .hint(ui, "Открыть в программе по умолчанию")
                 .clicked();
+            if let Some(shown) = shows_authors.filter(|_| !tab.binary) {
+                let button = Button::icon(icons::USER, "Авторы строк").small().on(shown);
+                toggle = button
+                    .hint(ui, "Кто написал каждую строку (git blame)")
+                    .clicked();
+            }
             let small = |text: String| RichText::new(text).size(11.0).color(TEXT_DIM);
             if !tab.loading && tab.error.is_none() {
                 let mut text = size_text(tab.size);
@@ -111,6 +204,14 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                     text = format!("{count} строк · {text}");
                 }
                 ui.label(small(text));
+            }
+            if shows_authors == Some(true)
+                && let Authors::Missing(reason) = &tab.authors
+            {
+                let text = ui.label(small("авторов строк в git нет ·".into()));
+                text.on_hover_text(format!(
+                    "Скорее всего, файл ещё ни разу не попал в коммит.\n{reason}"
+                ));
             }
             let read_only = ui.label(small("только чтение ·".into()));
             read_only.on_hover_text("StudioLite не редактирует файлы");
@@ -159,6 +260,18 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
         } else if tab.loading && tab.document.lines.is_empty() {
             empty_state(ui, "Загрузка…", |_| {});
         } else {
+            let now = time::now_ms() / 1000;
+            let draw = |ui: &mut Ui, line: usize, rect: Rect, first: bool| {
+                if let Authors::Known(blame) = &tab.authors {
+                    author_tag(ui, blame, line, rect, first, now);
+                }
+            };
+            // The place is kept while git is thinking, or the text would jump.
+            let missing = matches!(tab.authors, Authors::Missing(_));
+            let side = (shows_authors == Some(true) && !missing).then(|| Side {
+                width: AUTHORS.min(ui.available_width() * 0.3),
+                draw: &draw,
+            });
             let view = LineView {
                 id: Id::unique(("file", &tab.path)),
                 name: &tab.name,
@@ -168,11 +281,15 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                 follow: false,
                 scroll_to_end: false,
                 scroll_to: reveal.map(|(line, range)| (line, range.end)),
+                side,
             };
             view.show(ui, tab.document.as_ref(), selection);
         }
     });
     let path = tab.path.clone();
+    if toggle {
+        model.show_authors(shows_authors == Some(false));
+    }
     if open {
         model.open_in_system(path);
     }

@@ -29,6 +29,13 @@ pub trait Lines {
     }
 }
 
+/// Something said about each line, to the left of its number.
+pub struct Side<'a> {
+    pub width: f32,
+    /// Draws what belongs to a line; true for the first one on the screen.
+    pub draw: &'a dyn Fn(&mut Ui, usize, Rect, bool),
+}
+
 /// Line number and character in it.
 type Position = (usize, usize);
 
@@ -94,6 +101,7 @@ pub struct LineView<'a> {
     pub scroll_to_end: bool,
     /// A line and a character in it to bring into the middle.
     pub scroll_to: Option<(usize, usize)>,
+    pub side: Option<Side<'a>>,
 }
 
 /// The word around a character, or the single character if it is not part of one.
@@ -147,11 +155,13 @@ impl LineView<'_> {
         }
         let char_width = ui.fonts_mut(|f| f.glyph_width(&theme::mono(self.font_size), '0'));
         let digits = (lines.first() + count).to_string().len().max(2);
-        let gutter = if self.numbers {
+        let side = self.side.as_ref().map_or(0.0, |side| side.width);
+        let numbers = if self.numbers {
             (digits as f32 + 2.0) * char_width
         } else {
             0.0
         };
+        let gutter = side + numbers;
         let left = if self.numbers { gutter + 10.0 } else { 12.0 };
         let height = count as f32 * self.row_height;
         let width = left + lines.longest() as f32 * char_width + 24.0;
@@ -204,6 +214,15 @@ impl LineView<'_> {
             }
             if self.numbers {
                 self.draw_numbers(ui, &geometry, first..end.min(count), gutter);
+            }
+            if let Some(side) = &self.side {
+                let clip = ui.clip_rect();
+                for line in first..end.min(count) {
+                    let top = rect.top() + line as f32 * self.row_height;
+                    let size = vec2(side.width, self.row_height);
+                    let row = Rect::from_min_size(pos2(clip.left(), top), size);
+                    (side.draw)(ui, line, row, line == first);
+                }
             }
         });
         let bottom = output.state.clamped_offset().y + output.inner_rect.height();

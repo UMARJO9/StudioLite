@@ -16,7 +16,7 @@ pub fn project_dir(project: &str) -> AppResult<PathBuf> {
 }
 
 /// Resolves `path` and makes sure it stays inside the project.
-fn path_in_project(project: &str, path: &str) -> AppResult<PathBuf> {
+pub fn path_in_project(project: &str, path: &str) -> AppResult<PathBuf> {
     let root = project_dir(project)?;
     let target = dunce::canonicalize(path).map_err(|_| AppError::InvalidPath(path.into()))?;
     if !target.starts_with(&root) {

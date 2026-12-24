@@ -609,6 +609,7 @@ impl NetworkView {
                     follow: false,
                     scroll_to_end: false,
                     scroll_to: None,
+                    side: None,
                 };
                 view.show(ui, document, &mut self.selection);
             }

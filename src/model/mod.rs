@@ -141,6 +141,7 @@ impl Model {
         self.restore_device();
         self.restore_main_action();
         self.restore_chat_settings();
+        self.viewer.hide_authors = self.setting("showLineAuthors") == Some(false);
         self.restore_project();
         self.refresh_devices(false);
     }

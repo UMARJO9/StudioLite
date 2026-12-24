@@ -5,7 +5,7 @@ use tokio::process::Command;
 
 use crate::backend::config::{GIT_LOG_MAX_LIMIT, GIT_TIMEOUT};
 use crate::backend::error::{AppError, AppResult};
-use crate::backend::fs::project_dir;
+use crate::backend::fs::{path_in_project, project_dir};
 use crate::backend::process::{command, run_capture};
 
 fn git(project: &Path) -> Command {
@@ -236,6 +236,24 @@ pub async fn git_log(project: String, skip: u32, limit: u32) -> AppResult<Vec<Co
         Err(stderr) if stderr.contains("does not have any commits") => Ok(Vec::new()),
         Err(stderr) => Err(AppError::Git(stderr)),
     }
+}
+
+/// Who wrote each line of a file, as `git blame --porcelain` says it.
+pub async fn git_blame(project: String, file: String) -> AppResult<String> {
+    let file = path_in_project(&project, &file)?;
+    let (Some(folder), Some(name)) = (file.parent(), file.file_name()) else {
+        return Err(AppError::InvalidPath(file.to_string_lossy().into_owned()));
+    };
+    // From the file's own folder, since it may be in a submodule.
+    let mut cmd = git(folder);
+    cmd.args(["blame", "--porcelain", "--no-textconv", "--"]);
+    cmd.arg(name);
+    let out = run_capture(cmd, "git", GIT_TIMEOUT).await?;
+    if !out.status.success() {
+        let message = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        return Err(AppError::Git(message));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
 #[cfg(test)]

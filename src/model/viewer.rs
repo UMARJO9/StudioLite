@@ -6,6 +6,8 @@ use std::sync::Arc;
 use super::Model;
 use crate::backend::error::AppResult;
 use crate::backend::fs::{self, FileContent, FileEntry};
+use crate::backend::git;
+use crate::text::git_blame::Blame;
 use crate::text::highlight::Document;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -22,6 +24,16 @@ pub enum Tab {
     Chat(String),
 }
 
+/// What is known about the authors of a file's lines.
+#[derive(Default)]
+pub enum Authors {
+    #[default]
+    Unknown,
+    Known(Blame),
+    /// Git cannot tell, and why.
+    Missing(String),
+}
+
 pub struct FileTab {
     pub path: String,
     pub name: String,
@@ -33,6 +45,10 @@ pub struct FileTab {
     pub binary: bool,
     pub truncated: bool,
     pub size: u64,
+    pub authors: Authors,
+    /// Git has to be asked about the authors, again or for the first time.
+    ask_authors: bool,
+    asking: bool,
     /// Where to go once the file is there: a line and characters in it.
     reveal: Option<(usize, Range<usize>)>,
 }
@@ -43,6 +59,8 @@ pub struct Viewer {
     pub active: Tab,
     /// The build output appears when a task starts and can be closed like any other tab.
     pub build_open: bool,
+    /// Who wrote each line is not shown.
+    pub(super) hide_authors: bool,
 }
 
 /// Removes `list[index]` and returns what is now next to the gap.
@@ -162,6 +180,9 @@ impl Model {
             binary: false,
             truncated: false,
             size: 0,
+            authors: Authors::Unknown,
+            ask_authors: true,
+            asking: false,
             reveal: None,
         };
         match self.viewer.files.iter_mut().find(|tab| tab.preview && !pin) {
@@ -185,9 +206,68 @@ impl Model {
 
     /// Re-reads the file on screen: it may have been edited in another program.
     pub(super) fn reload_active_file(&mut self) {
+        // There may be new commits, which concerns the other tabs too.
+        for tab in &mut self.viewer.files {
+            tab.ask_authors = true;
+        }
         if let Tab::File(path) = &self.viewer.active {
             self.load_file(path.clone());
         }
+    }
+
+    /// Whether the authors of lines are shown, or None without git.
+    pub fn shows_authors(&self) -> Option<bool> {
+        self.repository()?;
+        Some(!self.viewer.hide_authors)
+    }
+
+    pub fn show_authors(&mut self, show: bool) {
+        self.viewer.hide_authors = !show;
+        self.save_setting("showLineAuthors", show);
+    }
+
+    /// Asks git who wrote the lines of the file on screen, if that is shown and not known.
+    pub fn load_authors(&mut self) {
+        if self.shows_authors() != Some(true) {
+            return;
+        }
+        let (Some(project), Tab::File(path)) = (self.repository(), self.viewer.active.clone())
+        else {
+            return;
+        };
+        let Some(tab) = self.viewer.file_mut(&path) else {
+            return;
+        };
+        let readable = !tab.loading && !tab.binary && tab.error.is_none();
+        if !readable || !tab.ask_authors || tab.asking {
+            return;
+        }
+        tab.ask_authors = false;
+        tab.asking = true;
+        let document = tab.document.clone();
+        let asked = document.clone();
+        let file = path.clone();
+        let work = async move {
+            let raw = git::git_blame(project, file).await?;
+            tokio::task::spawn_blocking(move || Blame::parse(&raw, &document))
+                .await
+                .map_err(|e| crate::backend::error::AppError::Io(e.to_string()))
+        };
+        self.jobs.spawn(work, move |model, result: AppResult<_>| {
+            let Some(tab) = model.viewer.file_mut(&path) else {
+                return; // closed while waiting
+            };
+            tab.asking = false;
+            if tab.document.text != asked.text {
+                // The file has been read again since.
+                tab.ask_authors = true;
+                return;
+            }
+            tab.authors = match result {
+                Ok(blame) => Authors::Known(blame),
+                Err(e) => Authors::Missing(e.to_string()),
+            };
+        });
     }
 
     fn load_file(&mut self, path: String) {
@@ -219,6 +299,10 @@ impl Model {
             tab.loading = false;
             match result {
                 Ok((file, document)) => {
+                    // The authors are of the former text.
+                    if tab.document.text != document.text {
+                        tab.authors = Authors::Unknown;
+                    }
                     tab.document = document;
                     tab.binary = file.binary;
                     tab.truncated = file.truncated;

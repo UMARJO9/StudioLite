@@ -45,6 +45,7 @@ pub const SQUARE: char = '\u{e167}';
 pub const TAG: char = '\u{e17f}';
 pub const TRASH_2: char = '\u{e18e}';
 pub const TRIANGLE_ALERT: char = '\u{e193}';
+pub const USER: char = '\u{e19f}';
 pub const WRENCH: char = '\u{e1b1}';
 pub const X: char = '\u{e1b2}';
 pub const ZAP: char = '\u{e1b4}';

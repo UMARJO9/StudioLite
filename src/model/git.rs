@@ -45,7 +45,7 @@ impl Git {
 
 impl Model {
     /// The open project if it is in a git repository.
-    fn repository(&self) -> Option<String> {
+    pub(super) fn repository(&self) -> Option<String> {
         self.project
             .info
             .as_ref()

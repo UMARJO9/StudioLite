@@ -105,6 +105,7 @@ impl ConsoleView {
                 follow: true,
                 scroll_to_end: to_end,
                 scroll_to: None,
+                side: None,
             };
             self.at_end = view.show(ui, &model.console, &mut self.selection);
         });

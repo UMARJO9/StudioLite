@@ -10,7 +10,7 @@ use super::App;
 use super::theme;
 use crate::model::Model;
 use crate::model::testing::TestModel;
-use crate::model::viewer::Tab;
+use crate::model::viewer::{Authors, Tab};
 
 struct Window {
     harness: Harness<'static, App>,
@@ -644,4 +644,74 @@ fn shift_twice_searches_the_project() {
     window.harness.key_press(Key::Escape);
     window.step();
     assert!(!window.model().search.open);
+}
+
+#[test]
+fn lines_are_signed_by_their_authors() {
+    let mut window = Window::open("ui-authors", true, true, None);
+    let folder = window.files.dir.join("shop");
+    let git = |author: &str, args: &[&str]| {
+        let user = format!("user.name={author}");
+        let done = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&folder)
+            .args([
+                "-c",
+                &user,
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status();
+        assert!(done.unwrap().success());
+    };
+    let file = folder.join("shop.kt");
+    git("Анна", &["init", "-q"]);
+    git("Анна", &["add", "shop.kt"]);
+    git("Анна", &["commit", "-qm", "First"]);
+    std::fs::write(&file, "fun main() {}\nval two = 2\n").unwrap();
+    git("Борис", &["commit", "-qam", "Second"]);
+    std::fs::write(&file, "fun main() {}\nval two = 2\nval three = 3\n").unwrap();
+    std::fs::write(folder.join("new.kt"), "val new = 1\n").unwrap();
+
+    let path = folder.to_string_lossy().into_owned();
+    window.model().open_project(path);
+    window.wait("git", |m| m.shows_authors() == Some(true));
+    let open = |window: &mut Window, name: &str| {
+        window.model().open_found(name, None);
+        window.step();
+    };
+    open(&mut window, "shop.kt");
+    let known = |m: &Model| {
+        let tab = m.viewer.active_file();
+        tab.is_some_and(|tab| matches!(tab.authors, Authors::Known(_)))
+    };
+    window.wait("authors", known);
+    let labels = ["1: Анна", "2: Борис", "3: Не закоммичено"];
+    assert!(labels.iter().all(|label| window.has(Role::Label, label)));
+
+    // A new commit is noticed when the project is read again.
+    git("Вера", &["commit", "-qam", "Third"]);
+    window.model().refresh_project_data();
+    window.wait("new author", |m| {
+        let Some(Authors::Known(blame)) = m.viewer.active_file().map(|tab| &tab.authors) else {
+            return false;
+        };
+        blame.line(2).is_some_and(|author| author.name == "Вера")
+    });
+
+    window.click(Role::Button, "Авторы строк");
+    assert!(!window.has(Role::Label, "1: Анна"));
+    window.click(Role::Button, "Авторы строк");
+    assert!(window.has(Role::Label, "1: Анна"));
+
+    // Git knows nothing about this one; the text is there all the same.
+    open(&mut window, "new.kt");
+    window.wait("no authors", |m| {
+        let tab = m.viewer.active_file();
+        tab.is_some_and(|tab| matches!(tab.authors, Authors::Missing(_)))
+    });
+    assert!(window.has(Role::Document, "new.kt"));
 }

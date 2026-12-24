@@ -30,7 +30,7 @@ use crate::text::time;
 use crate::text::websocket::{self, Messages};
 
 /// How much of each body is kept. The rest is passed on and only counted.
-const MAX_BODY: u64 = 2 * 1024 * 1024;
+pub const MAX_BODY: u64 = 2 * 1024 * 1024;
 const MAX_HEAD: usize = 256 * 1024;
 const PIECE: usize = 16 * 1024;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -67,6 +67,8 @@ pub enum Event {
         message: websocket::Message,
         about: events::Event,
     },
+    /// The request was sent from the inspector, not by an application.
+    Resent { id: u64 },
     /// A rule of the user has taken the request over.
     Ruled {
         id: u64,
@@ -84,6 +86,15 @@ pub enum Event {
         at: Instant,
         error: Option<String>,
     },
+}
+
+/// A request the user sends from the inspector.
+pub struct Outgoing {
+    pub method: String,
+    /// Whole, with the scheme.
+    pub url: String,
+    pub headers: Headers,
+    pub body: Vec<u8>,
 }
 
 pub struct Proxy {
@@ -377,6 +388,65 @@ impl Proxy {
         *self.shaping.lock().unwrap()
     }
 
+    /// Sends a request of the user's own to the server, as if an application had done it.
+    /// What comes of it is reported like any other exchange.
+    pub async fn send(&self, request: Outgoing) -> Result<(), String> {
+        let url = http::split_url(&request.url);
+        let (scheme, host, port, path) =
+            url.ok_or("адрес должен начинаться с http:// или https://")?;
+        let method = request.method.trim().to_ascii_uppercase();
+        if method.is_empty() || !method.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err("метод должен быть словом, например GET".into());
+        }
+        let target = Target { scheme, host, port };
+        let shown = target.shown_host();
+        let raw = http::build_request(&method, &shown, &path, &request.headers, &request.body);
+        let connecting = async {
+            let stream = self.connect(&target).await?;
+            if scheme != "https" {
+                return Ok(Box::new(stream) as Box<dyn Stream>);
+            }
+            let name = ServerName::try_from(target.host.clone());
+            let name = name.map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+            let secured = self.connector.connect(name, stream).await?;
+            Ok(Box::new(secured) as Box<dyn Stream>)
+        };
+        let server = match connecting.await {
+            Ok(server) => server,
+            Err(error) => {
+                let error: io::Error = error;
+                let id = self.started(&target, &method, &path, request.headers.clone());
+                self.events.send(Event::Resent { id });
+                self.finished(id, Some(explain(&error)));
+                return Ok(());
+            }
+        };
+        // The usual path is taken, with a pipe in place of the application.
+        let (ours, theirs) = tokio::io::duplex(4 * PIECE);
+        let (mut reader, mut writer) = split(ours);
+        let asking = async {
+            let _ = writer.write_all(&raw).await;
+            let _ = writer.flush().await;
+            // Closing would look like giving up before the answer.
+            std::future::pending::<()>().await
+        };
+        let listening = async {
+            let mut piece = vec![0; PIECE];
+            while matches!(reader.read(&mut piece).await, Ok(size) if size > 0) {}
+        };
+        let talking = async {
+            tokio::select! {
+                () = asking => {}
+                () = listening => {}
+            }
+        };
+        tokio::join!(
+            self.serve(theirs, Some(target.clone()), Some(server), true),
+            talking
+        );
+        Ok(())
+    }
+
     /// The first rule for this request.
     fn rule_for(&self, method: &str, url: &str) -> Option<Rule> {
         let rules = self.rules.lock().unwrap().clone();
@@ -472,7 +542,8 @@ impl Proxy {
             None => {
                 let mut first = head;
                 first.append(&mut buffer);
-                self.serve(Replay::new(first, client), None, None).await;
+                self.serve(Replay::new(first, client), None, None, false)
+                    .await;
             }
         }
     }
@@ -514,7 +585,7 @@ impl Proxy {
             Some(byte) if byte.is_ascii_uppercase() => {
                 target.scheme = "http";
                 let client = Replay::new(first, client);
-                self.serve(client, Some(target), Some(Box::new(server)))
+                self.serve(client, Some(target), Some(Box::new(server)), false)
                     .await;
             }
             _ => self.pass(client, first, target, server, None).await,
@@ -679,7 +750,7 @@ impl Proxy {
         match TlsAcceptor::from(config).accept(client).await {
             Ok(client) => {
                 self.dropped.lock().unwrap().remove(&target.host);
-                self.serve(client, Some(target), Some(Box::new(server)))
+                self.serve(client, Some(target), Some(Box::new(server)), false)
                     .await;
             }
             Err(e) => {
@@ -707,6 +778,8 @@ impl Proxy {
         client: S,
         target: Option<Target>,
         server: Option<Box<dyn Stream>>,
+        // The request is sent from here, not by an application.
+        own: bool,
     ) {
         let fixed = target.is_some();
         let (reader, writer) = split(client);
@@ -760,6 +833,9 @@ impl Proxy {
                 server = None;
             }
             let id = self.started(&target, method, &path, head.headers.clone());
+            if own {
+                self.events.send(Event::Resent { id });
+            }
             let shaping = self.shaping();
             if shaping.offline {
                 self.finished(id, Some(OFFLINE.into()));

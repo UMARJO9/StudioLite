@@ -13,6 +13,7 @@ mod lines;
 mod markdown;
 mod network;
 mod network_rules;
+mod network_send;
 mod search;
 mod settings;
 mod sidebar;

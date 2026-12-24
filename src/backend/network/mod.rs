@@ -36,6 +36,11 @@ impl Session {
         self.proxy.set_decrypt(decrypt);
     }
 
+    /// For sending requests of the user's own.
+    pub fn proxy(&self) -> Arc<Proxy> {
+        self.proxy.clone()
+    }
+
     pub fn set_rules(&self, rules: Vec<Rule>) {
         self.proxy.set_rules(rules);
     }

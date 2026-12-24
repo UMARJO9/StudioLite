@@ -12,6 +12,7 @@ use eframe::egui::{
 use super::icons;
 use super::lines::{LineView, Selection};
 use super::network_rules::{self, RulesWindow};
+use super::network_send::SendWindow;
 use super::theme::{self, *};
 use super::viewer::{size_text, with_spaces};
 use super::widgets::*;
@@ -134,13 +135,21 @@ pub struct NetworkView {
     texture: Option<TextureHandle>,
     explain_https: bool,
     rules: RulesWindow,
+    sending: SendWindow,
 }
 
 /// What was asked for in the menu of a request.
+#[derive(Clone, Copy)]
 enum Wish {
     Select,
     /// A rule that answers as the server did.
     Mock,
+    /// Send it once more as it was.
+    Resend,
+    /// Change it and send.
+    Edit,
+    /// Close the details.
+    Close,
 }
 
 impl Default for NetworkView {
@@ -167,6 +176,7 @@ impl Default for NetworkView {
             texture: None,
             explain_https: false,
             rules: RulesWindow::default(),
+            sending: SendWindow::default(),
         }
     }
 }
@@ -227,6 +237,7 @@ impl NetworkView {
         });
         // Rules can be made before anything is recorded.
         self.rules.show(ui, model);
+        self.sending.show(ui, model);
         if model.network.state == State::Off && model.network.exchanges.is_empty() {
             ui.painter()
                 .hline(bar.x_range(), bar.bottom() - 0.5, (1.0, BORDER));
@@ -459,22 +470,40 @@ impl NetworkView {
             };
             return empty_state(ui, &text, |_| {});
         }
-        let (mut chosen, mut mock) = (None, None);
+        let (mut chosen, mut asked) = (None, None);
+        let can_send = model.resend_blocked();
+        let network = &model.network;
         let numbers: Vec<u64> = shown.iter().map(|exchange| exchange.id).collect();
         self.requests.show(ui, 0, ROW, &numbers, None, |ui, index| {
             let exchange = shown[index];
             let selected = network.selected == Some(exchange.id);
-            match row(ui, exchange, selected) {
+            match row(ui, exchange, selected, can_send) {
                 Some(Wish::Select) => chosen = Some((!selected).then_some(exchange.id)),
-                Some(Wish::Mock) => mock = Some(network_rules::rule_from(exchange)),
+                Some(wish) => asked = Some((exchange.id, wish)),
                 None => {}
             }
         });
         if let Some(chosen) = chosen {
             model.network.select(chosen);
         }
-        if let Some(rule) = mock {
-            self.rules.add(model, rule);
+        if let Some((id, wish)) = asked {
+            self.grant(model, id, wish);
+        }
+    }
+
+    /// Does what was asked for in the menu of a request or with the buttons above it.
+    fn grant(&mut self, model: &mut Model, id: u64, wish: Wish) {
+        match wish {
+            Wish::Select => model.network.select(Some(id)),
+            Wish::Close => model.network.select(None),
+            Wish::Mock => {
+                if let Some(exchange) = model.network.get(id) {
+                    let rule = network_rules::rule_from(exchange);
+                    self.rules.add(model, rule);
+                }
+            }
+            Wish::Resend => model.resend(id),
+            Wish::Edit => self.sending.draft = model.draft_of(id),
         }
     }
 
@@ -499,9 +528,10 @@ impl NetworkView {
         }
         let full = ui.max_rect();
         let head = Rect::from_min_size(full.min, vec2(full.width(), 78.0));
-        let mut close = false;
+        let mut wish = None;
+        let can_send = model.resend_blocked();
         area(ui, "network-head", head.shrink2(vec2(12.0, 0.0)), |ui| {
-            close = summary(ui, exchange);
+            wish = summary(ui, exchange, can_send);
         });
         let tabs = Rect::from_min_size(head.left_bottom(), vec2(full.width(), 30.0));
         ui.painter()
@@ -540,8 +570,8 @@ impl NetworkView {
             Page::Response => self.message(ui, model, id, false),
             Page::Messages => self.messages(ui, model, id),
         });
-        if close {
-            model.network.select(None);
+        if let Some(wish) = wish {
+            self.grant(model, id, wish);
         }
     }
 
@@ -1069,7 +1099,7 @@ fn graph(ui: &mut Ui, model: &Model, rect: Rect) {
 }
 
 /// Returns what was asked for with a click or in its menu.
-fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> Option<Wish> {
+fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>) -> Option<Wish> {
     let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
     let id = Id::unique(("exchange", exchange.id));
     let response = ui.interact(rect, id, Sense::click());
@@ -1147,6 +1177,9 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> Option<Wish> {
     if exchange.rule.is_some() {
         below = format!("подмена · {below}");
     }
+    if exchange.resent {
+        below = format!("повтор · {below}");
+    }
     if !kind.is_empty() {
         below = format!("{below} · {kind}");
     }
@@ -1163,13 +1196,27 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> Option<Wish> {
         ui.set_width(210.0);
         copy_menu(ui, exchange);
         if !opaque {
-            let row = MenuRow {
-                icon: Some(icons::REPLACE),
-                ..MenuRow::new("Подменить ответ…")
-            };
-            if row.show(ui).clicked() {
-                wish = Some(Wish::Mock);
-                ui.close();
+            ui.separator();
+            let actions = [
+                (Wish::Resend, icons::SEND, "Повторить запрос", true),
+                (Wish::Edit, icons::PENCIL, "Изменить и повторить…", true),
+                (Wish::Mock, icons::REPLACE, "Подменить ответ…", false),
+            ];
+            for (action, icon, title, sends) in actions {
+                // The greeting of a WebSocket cannot be said twice.
+                if sends && exchange.socket.is_some() {
+                    continue;
+                }
+                let row = MenuRow {
+                    icon: Some(icon),
+                    enabled: !sends || can_send.is_none(),
+                    hint: can_send.filter(|_| sends).unwrap_or(""),
+                    ..MenuRow::new(title)
+                };
+                if row.show(ui).clicked() {
+                    wish = Some(action);
+                    ui.close();
+                }
             }
         }
     });
@@ -1188,8 +1235,8 @@ fn copy_menu(ui: &mut Ui, exchange: &Exchange) {
     }
 }
 
-/// The address and the outcome. Returns whether to close the details.
-fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
+/// The address and the outcome. Returns what was asked for with its buttons.
+fn summary(ui: &mut Ui, exchange: &Exchange, can_send: Option<&str>) -> Option<Wish> {
     let rect = ui.max_rect();
     let y = rect.top() + 20.0;
     let mut x = rect.left();
@@ -1203,9 +1250,9 @@ fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
         &exchange.method
     };
     x = pill(ui, x, y, method, method_color(method)) + 10.0;
-    let mut close = false;
+    let mut wish = None;
     let buttons = Rect::from_min_max(
-        pos2(rect.right() - 82.0, y - 14.0),
+        pos2(rect.right() - 134.0, y - 14.0),
         pos2(rect.right(), y + 14.0),
     );
     let facts = format!(
@@ -1226,7 +1273,21 @@ fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = Button::icon(icons::X, "Закрыть подробности").small();
-            close = button.hint(ui, "Закрыть").clicked();
+            if button.hint(ui, "Закрыть").clicked() {
+                wish = Some(Wish::Close);
+            }
+            if !exchange.is_opaque() && exchange.socket.is_none() {
+                let hint = can_send.unwrap_or("Изменить запрос и отправить ещё раз");
+                let button = Button::icon(icons::PENCIL, "Изменить и повторить").small();
+                if button.enabled(can_send.is_none()).hint(ui, hint).clicked() {
+                    wish = Some(Wish::Edit);
+                }
+                let hint = can_send.unwrap_or("Отправить этот запрос ещё раз");
+                let button = Button::icon(icons::SEND, "Повторить запрос").small();
+                if button.enabled(can_send.is_none()).hint(ui, hint).clicked() {
+                    wish = Some(Wish::Resend);
+                }
+            }
             if !exchange.is_opaque() {
                 let button = Button::icon(icons::ZAP, "Копировать как cURL").small();
                 if button.hint(ui, "Копировать как команду cURL").clicked() {
@@ -1254,7 +1315,7 @@ fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
     ui.painter().galley(place.min, galley, TEXT_BRIGHT);
     ui.interact(place, Id::unique("network-url"), Sense::hover())
         .on_hover_text(url);
-    close
+    wish
 }
 
 /// A header that opens and closes what is below. Returns whether it was clicked.
@@ -1345,6 +1406,9 @@ fn overview(ui: &mut Ui, exchange: &Exchange) {
         let mut fact = |name: &str, value: String| facts.push((name.into(), value));
         if let Some(rule) = &exchange.rule {
             fact("Правило подмены", rule.clone());
+        }
+        if exchange.resent {
+            fact("Источник", "повтор из StudioLite".into());
         }
         fact("Всего", milliseconds(exchange.duration()));
         if let Some(responded) = exchange.responded {

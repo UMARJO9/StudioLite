@@ -12,7 +12,7 @@ use super::viewer::Tab;
 use crate::backend::android::{self, DeviceState};
 use crate::backend::error::AppResult;
 use crate::backend::network::device::Redirected;
-use crate::backend::network::proxy::Event;
+use crate::backend::network::proxy::{Event, MAX_BODY, Outgoing};
 use crate::backend::network::rules::{Rule, Shaping};
 use crate::backend::network::trust::{self, Trust};
 use crate::backend::network::{self, Session, Start};
@@ -114,6 +114,19 @@ pub struct Exchange {
     pub error: Option<String>,
     /// The rule of the user that took the request over.
     pub rule: Option<String>,
+    /// Sent from the inspector, not by an application.
+    pub resent: bool,
+}
+
+/// A request being changed before it is sent from the inspector.
+pub struct Draft {
+    pub method: String,
+    pub url: String,
+    /// One in a line.
+    pub headers: String,
+    pub body: String,
+    /// A body that is not text, sent as it was.
+    pub raw: Option<Vec<u8>>,
 }
 
 impl Exchange {
@@ -276,6 +289,8 @@ pub struct Network {
     pub rules: Vec<Rule>,
     /// A network made worse; forgotten when the program is closed.
     pub shaping: Shaping,
+    /// The next request sent from here is to be selected.
+    follow: bool,
 }
 
 /// Rules by project.
@@ -302,6 +317,7 @@ impl Default for Network {
             socket_names: HashMap::new(),
             rules: Vec::new(),
             shaping: Shaping::default(),
+            follow: false,
         }
     }
 }
@@ -350,6 +366,7 @@ impl Network {
                     socket: None,
                     error: None,
                     rule: None,
+                    resent: false,
                 };
                 // Two that start at once may be reported in the other order.
                 let place = self.exchanges.partition_point(|e| e.id < id);
@@ -395,6 +412,16 @@ impl Network {
                     let after = socket.kept;
                     self.kept = self.kept + after - before;
                     self.forget_old();
+                }
+            }
+            Event::Resent { id } => {
+                let id = base + id;
+                if let Some(exchange) = self.get_mut(id) {
+                    exchange.resent = true;
+                }
+                // The user has just asked for it and wants to see what comes of it.
+                if std::mem::take(&mut self.follow) {
+                    self.select(Some(id));
                 }
             }
             Event::Ruled { id, rule } => {
@@ -521,6 +548,88 @@ impl Model {
         self.network.socket_names = self.setting(NAMES).unwrap_or_default();
         self.viewer.active = Tab::Network;
         self.check_trust();
+    }
+
+    /// Why a request cannot be sent from the inspector right now.
+    pub fn resend_blocked(&self) -> Option<&'static str> {
+        match self.network.state {
+            State::On => None,
+            _ => Some("Сначала начните запись: запрос идёт через инспектор"),
+        }
+    }
+
+    /// The request of an exchange, ready to be changed.
+    pub fn draft_of(&self, id: u64) -> Option<Draft> {
+        let exchange = self.network.get(id)?;
+        let request = &exchange.request;
+        let text = match http::readable(&request.headers, &request.body) {
+            Body::Empty => Some(String::new()),
+            Body::Text { text, .. } => Some(text),
+            _ => None,
+        };
+        // What is typed is not compressed, whatever the request was.
+        let dropped = |name: &str| {
+            let name = name.to_ascii_lowercase();
+            let own = ["host", "content-length", "transfer-encoding", "connection"];
+            own.contains(&name.as_str()) || (text.is_some() && name == "content-encoding")
+        };
+        let headers = request.headers.iter().filter(|(name, _)| !dropped(name));
+        let headers: Vec<String> = headers
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect();
+        Some(Draft {
+            method: exchange.method.clone(),
+            url: exchange.url(),
+            headers: headers.join("\n"),
+            raw: text.is_none().then(|| request.body.clone()),
+            body: text.unwrap_or_default(),
+        })
+    }
+
+    /// Sends the request of an exchange once more, as it was.
+    pub fn resend(&mut self, id: u64) {
+        let Some(exchange) = self.network.get(id) else {
+            return;
+        };
+        if exchange.request.body.len() as u64 >= MAX_BODY {
+            let text = "Тело запроса больше 2 МБ и сохранено не целиком: повторить нельзя";
+            return self.toasts.warning(text.to_string());
+        }
+        let request = Outgoing {
+            method: exchange.method.clone(),
+            url: exchange.url(),
+            headers: exchange.request.headers.clone(),
+            body: exchange.request.body.clone(),
+        };
+        self.send_outgoing(request);
+    }
+
+    pub fn send_request(&mut self, draft: Draft) {
+        let request = Outgoing {
+            method: draft.method,
+            url: draft.url,
+            headers: http::typed_headers(&draft.headers),
+            body: draft.raw.unwrap_or_else(|| draft.body.into_bytes()),
+        };
+        self.send_outgoing(request);
+    }
+
+    fn send_outgoing(&mut self, request: Outgoing) {
+        if let Some(reason) = self.resend_blocked() {
+            return self.toasts.warning(reason.to_string());
+        }
+        let Some(session) = &self.network.session else {
+            return;
+        };
+        let proxy = session.proxy();
+        self.network.follow = true;
+        let work = async move { proxy.send(request).await };
+        self.jobs.spawn(work, |model, result| {
+            if let Err(reason) = result {
+                model.network.follow = false;
+                model.toasts.error("Повтор запроса", reason);
+            }
+        });
     }
 
     /// The rules made for the open project.

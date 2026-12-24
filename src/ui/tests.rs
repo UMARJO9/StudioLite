@@ -1027,3 +1027,53 @@ fn answers_are_replaced_by_rules_and_the_network_is_slowed() {
     assert_eq!(window.model().network.shaping.latency_ms, 400);
     assert!(window.has(Role::Button, "Медленный 3G"));
 }
+
+#[test]
+fn a_request_is_changed_before_it_is_sent_again() {
+    use crate::backend::network::proxy::Event as Seen;
+    let mut window = Window::open("ui-resend", true, true, None);
+    window.model().open_network();
+    let at = Instant::now();
+    let headers = vec![
+        ("Host".to_string(), "shop.com".to_string()),
+        ("Accept".to_string(), "*/*".to_string()),
+    ];
+    let started = Seen::Started {
+        id: 1,
+        at,
+        method: "POST".into(),
+        scheme: "https",
+        host: "shop.com".into(),
+        path: "/cart?id=1".into(),
+        headers,
+    };
+    let body = Seen::Traffic {
+        id: 1,
+        sent: true,
+        size: 9,
+        data: br#"{"n":1}"#.to_vec(),
+    };
+    for event in [started, body] {
+        window.model().network.receive(0, event);
+    }
+    window.step();
+    window.click(Role::ListItem, "POST /cart?id=1");
+    // Nothing is recorded, so there is nothing to send through.
+    let draft = window.model().draft_of(1).unwrap();
+    assert_eq!(
+        (draft.method.as_str(), draft.url.as_str()),
+        ("POST", "https://shop.com/cart?id=1")
+    );
+    assert_eq!(
+        (draft.headers.as_str(), draft.body.as_str()),
+        ("Accept: */*", "{\n  \"n\": 1\n}")
+    );
+    assert!(window.model().resend_blocked().is_some());
+    window.model().resend(1);
+    window.step();
+    assert!(
+        window.model().toasts.items[0]
+            .text
+            .contains("начните запись")
+    );
+}

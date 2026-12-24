@@ -88,6 +88,11 @@ impl World {
                     new.messages.push((sent, about.name));
                     (id, new)
                 }
+                Event::Resent { id } => {
+                    let mut new = at(id).unwrap();
+                    new.messages.push((true, "resent".into()));
+                    (id, new)
+                }
                 Event::Ruled { id, rule } => {
                     let mut new = at(id).unwrap();
                     new.messages.push((false, format!("rule {rule}")));
@@ -585,4 +590,50 @@ async fn answers_in_place_of_the_server_and_slows_the_network() {
     );
     assert!(seen[2].end.clone().unwrap().unwrap().contains("правилом"));
     assert!(seen[5].end.clone().unwrap().unwrap().contains("Нет сети"));
+}
+
+#[tokio::test]
+async fn sends_requests_of_its_own() {
+    let world = World::new("send").await;
+    let plain = world.server(None, &[&format!("@{OK}")]).await;
+    let secure = world.server(Some(&world.outside), &[CHUNKED]).await;
+    let send = async |method: &str, url: String, body: &str| {
+        let request = Outgoing {
+            method: method.into(),
+            url,
+            headers: vec![("X-Id".into(), "7".into()), ("Host".into(), "wrong".into())],
+            body: body.into(),
+        };
+        world.proxy.send(request).await
+    };
+    send("post", format!("http://localhost:{plain}/a?b=1"), "abc")
+        .await
+        .unwrap();
+    send("GET", format!("https://localhost:{secure}/s"), "")
+        .await
+        .unwrap();
+    send("GET", "http://127.0.0.1:1/none".into(), "")
+        .await
+        .unwrap();
+    assert!(send("GET", "localhost/x".into(), "").await.is_err());
+    assert!(send("G T", "http://localhost/x".into(), "").await.is_err());
+
+    let seen = world.wait(3).await;
+    assert_eq!(
+        (seen[0].method.as_str(), seen[0].status),
+        ("POST", Some(200))
+    );
+    assert_eq!(seen[0].url, format!("http://localhost:{plain}/a?b=1"));
+    assert_eq!(
+        (seen[0].sent.1.as_slice(), seen[0].received.1.as_slice()),
+        (&b"abc"[..], &b"hello"[..])
+    );
+    assert_eq!(seen[0].messages, [(true, "resent".to_string())]);
+    assert_eq!(seen[0].end, Some(None));
+    assert_eq!(
+        (seen[1].status, seen[1].received.1.as_slice()),
+        (Some(201), &b"abcde"[..])
+    );
+    assert_eq!(seen[1].end, Some(None));
+    assert!(seen[2].status.is_none() && seen[2].end.clone().unwrap().is_some());
 }

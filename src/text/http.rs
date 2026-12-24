@@ -99,6 +99,70 @@ pub fn split_authority(text: &str, default_port: u16) -> Option<(String, u16)> {
     (!host.is_empty()).then(|| (host.to_ascii_lowercase(), port))
 }
 
+/// `https://host:8443/path?query` in parts: the scheme, the host, the port, the path.
+pub fn split_url(url: &str) -> Option<(&'static str, String, u16, String)> {
+    let url = url.trim();
+    let (scheme, rest) = url.split_once("://")?;
+    let (scheme, port) = match scheme.to_ascii_lowercase().as_str() {
+        "http" => ("http", 80),
+        "https" => ("https", 443),
+        _ => return None,
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (host, port) = split_authority(&rest[..end], port)?;
+    let path = rest[end..].split('#').next().unwrap_or("");
+    let path = match path.starts_with('/') {
+        true => path.to_string(),
+        false => format!("/{path}"),
+    };
+    let plain = |text: &str| !text.contains(|c: char| c.is_whitespace() || c.is_control());
+    (plain(&host) && plain(&path)).then_some((scheme, host, port, path))
+}
+
+/// Headers typed one in a line as `Name: value`. Lines without a colon are left out.
+pub fn typed_headers(text: &str) -> Headers {
+    let lines = text.lines().filter_map(|line| line.split_once(':'));
+    let pairs = lines.map(|(name, value)| (name.trim().to_string(), value.trim().to_string()));
+    pairs.filter(|(name, _)| !name.is_empty()).collect()
+}
+
+/// A request for a server, made of what the user has asked for. The length and the host are
+/// set anew, and the connection is not kept.
+pub fn build_request(
+    method: &str,
+    host: &str,
+    path: &str,
+    headers: &Headers,
+    body: &[u8],
+) -> Vec<u8> {
+    let own = [
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+    ];
+    let token = |text: &str| {
+        !text.is_empty()
+            && !text.contains(|c: char| c.is_whitespace() || c.is_control() || c == ':')
+    };
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
+    for (name, value) in headers {
+        let lower = name.to_ascii_lowercase();
+        let ours = own.contains(&lower.as_str()) || lower.starts_with("proxy-");
+        if !ours && token(name) && !value.contains(['\r', '\n']) {
+            head.push_str(&format!("{name}: {value}\r\n"));
+        }
+    }
+    if !body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH") {
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("Connection: close\r\n\r\n");
+    let mut request = head.into_bytes();
+    request.extend_from_slice(body);
+    request
+}
+
 /// How the end of a body is found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Framing {
@@ -580,6 +644,31 @@ mod tests {
         let sent = b"GET http://x/a HTTP/1.1\r\nProxy-Connection: x\r\nHost: x\r\n\r\n";
         let rewritten = rewrite_request(sent, "GET", "/a");
         assert_eq!(rewritten, b"GET /a HTTP/1.1\r\nHost: x\r\n\r\n");
+    }
+
+    #[test]
+    fn makes_requests_of_what_is_typed() {
+        let url = split_url(" HTTPS://Api.Shop.com:8443/cart?id=1#top ").unwrap();
+        assert_eq!(
+            url,
+            ("https", "api.shop.com".into(), 8443, "/cart?id=1".into())
+        );
+        assert_eq!(
+            split_url("http://x").unwrap(),
+            ("http", "x".into(), 80, "/".into())
+        );
+        assert_eq!(split_url("http://x?a=1").unwrap().3, "/?a=1");
+        for wrong in ["ftp://x/", "x/y", "http://", "http://x/a b"] {
+            assert!(split_url(wrong).is_none(), "{wrong}");
+        }
+        let headers =
+            typed_headers("Accept: */*\nHost: other\n  X-Id :  7 \nnonsense\nContent-Length: 99");
+        let request = build_request("POST", "x:81", "/a", &headers, b"hi");
+        let expected = "POST /a HTTP/1.1\r\nHost: x:81\r\nAccept: */*\r\nX-Id: 7\r\n\
+                        Content-Length: 2\r\nConnection: close\r\n\r\nhi";
+        assert_eq!(String::from_utf8(request).unwrap(), expected);
+        let bare = build_request("GET", "x", "/", &Vec::new(), b"");
+        assert!(!String::from_utf8(bare).unwrap().contains("Content-Length"));
     }
 
     #[test]

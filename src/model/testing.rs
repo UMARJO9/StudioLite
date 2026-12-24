@@ -310,35 +310,61 @@ fn settings_of_the_tauri_version_are_understood() {
 #[cfg(unix)]
 mod chats {
     use super::*;
-    use crate::text::chat_protocol::ItemKind;
+    use crate::backend::chat::ChatAccess;
+    use crate::text::chat_protocol::{Decision, ItemKind};
 
     const SESSION: &str = "e985accf-53a1-4cdd-b510-2790be8872d6";
 
-    /// Starts an answer that writes "partial" and then waits for the file `go` to finish.
-    fn start_answer(name: &str) -> (TestModel, String, String) {
+    /// A chat program that answers with "partial" and, once the file `go` exists, "done".
+    /// Words in the message make it do something else.
+    const AGENT: &str = r#"#!/bin/sh
+say() { printf '%s\n' "$1"; }
+text() { say '{"type":"assistant","message":{"content":[{"type":"text","text":"'"$1"'"}]}}'; }
+done_() { say '{"type":"result","is_error":false,"num_turns":1}'; }
+echo "$*" >> DIR/args
+case "$*" in *"--resume 00000000"*)
+  say '{"type":"result","is_error":true,"session_id":"11111111-1","errors":["No conversation found with session ID: 0"]}'
+  exit 1;;
+esac
+while read -r line; do
+  printf '%s\n' "$line" >> DIR/lines
+  case "$line" in
+  *'"initialize"'*)
+    say '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{"commands":[{"name":"compact","description":"d"}],"models":[{"value":"m2","displayName":"Two"}]}}}'
+    say '{"type":"system","subtype":"init","session_id":"SESSION"}';;
+  *'"interrupt"'*) say '{"type":"result","is_error":true,"terminal_reason":"aborted_streaming"}';;
+  *'"control_response"'*)
+    say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"tool_use_result":{"structuredPatch":[{"oldStart":1,"newStart":1,"lines":["-a","+b"]}]}}'
+    text after; done_;;
+  *'"set_permission_mode"'*) say '{"type":"system","subtype":"status","permissionMode":"plan"}';;
+  *edit*)
+    say '{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Edit","input":{"file_path":"DIR/a/a.kt"}}]}}'
+    say '{"type":"control_request","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"Edit","tool_use_id":"t1","input":{"file_path":"DIR/a/a.kt","old_string":"main","new_string":"start"},"permission_suggestions":[{"type":"setMode","mode":"acceptEdits"}]}}';;
+  *endless*) say '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}';;
+  *quick*) text quick; done_;;
+  *'"type":"user"'*)
+    say '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"partial"}}}'
+    while [ ! -e DIR/go ]; do sleep 0.05; done
+    text done; done_;;
+  esac
+done
+"#;
+
+    /// Opens project `a` with chat `a`, and `b` with chat `b`, and sends a message to the first.
+    fn start_chat(name: &str, session: &str, message: &str) -> (TestModel, String, String) {
         use std::os::unix::fs::PermissionsExt;
         let mut m = TestModel::new(name);
         let (a, b) = (m.project("a"), m.project("b"));
         let agent = m.dir.join("agent");
-        let go = m.dir.join("go");
-        let script = format!(
-            r#"#!/bin/sh
-cat > /dev/null
-echo '{{"type":"system","subtype":"init","session_id":"{SESSION}"}}'
-echo '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"partial"}}}}}}'
-while [ ! -e '{}' ]; do sleep 0.05; done
-echo '{{"type":"assistant","message":{{"content":[{{"type":"text","text":"done"}}]}}}}'
-echo '{{"type":"result","is_error":false}}'
-"#,
-            go.display()
-        );
+        let script = AGENT.replace("DIR", &m.dir.to_string_lossy());
+        let script = script.replace("SESSION", SESSION);
         std::fs::write(&agent, script).unwrap();
         std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
         m.stored(
             "chats.json",
             &format!(
                 "{{\"{a}\": [{}], \"{b}\": [{}]}}",
-                chat_json("a", "null"),
+                chat_json("a", session),
                 chat_json("b", "null")
             ),
         );
@@ -348,12 +374,30 @@ echo '{{"type":"result","is_error":false}}'
         m.wait("agent and chats", |m| {
             m.chats.is_configured() && !m.chats.list().is_empty()
         });
-        m.chats.runtime_mut("a").draft = " question ".into();
+        send(&mut m, message);
+        (m, a, b)
+    }
+
+    fn send(m: &mut TestModel, message: &str) {
+        m.chats.runtime_mut("a").draft = message.into();
         m.send_message("a");
+    }
+
+    fn start_answer(name: &str) -> (TestModel, String, String) {
+        let (mut m, a, b) = start_chat(name, "null", " question ");
         m.wait("answer", |m| {
             m.chats.runtime("a").unwrap().streaming == "partial"
         });
         (m, a, b)
+    }
+
+    fn sent(m: &TestModel, file: &str) -> String {
+        std::fs::read_to_string(m.dir.join(file)).unwrap_or_default()
+    }
+
+    fn texts(m: &TestModel) -> Vec<String> {
+        let items = &m.chats.get("a").unwrap().items;
+        items.iter().map(|i| i.item.text.clone()).collect()
     }
 
     fn stored_texts(m: &TestModel, project: &str) -> Vec<String> {
@@ -393,6 +437,109 @@ echo '{{"type":"result","is_error":false}}'
             .map(|i| i.id)
             .collect();
         assert!(ids.is_sorted_by(|x, y| x < y), "{ids:?}");
+    }
+
+    #[test]
+    fn one_program_answers_all_messages() {
+        let (mut m, ..) = start_answer("queue");
+        send(&mut m, "quick");
+        // It waits for the first answer.
+        assert_eq!(m.chats.runtime("a").unwrap().queue.len(), 1);
+        std::fs::write(m.dir.join("go"), "").unwrap();
+        m.wait("end", |m| !m.chats.is_running("a"));
+        assert_eq!(texts(&m), ["hello", "question", "done", "quick", "quick"]);
+        assert_eq!(sent(&m, "args").lines().count(), 1);
+        assert_eq!(m.chats.commands[0].name, "compact");
+        assert_eq!(m.chats.model_options().next().unwrap().label, "Two");
+
+        m.set_chat_model("a", Some("m2".into()));
+        m.set_chat_access("a", ChatAccess::Auto);
+        // What the program reports is what counts.
+        m.wait("mode", |m| {
+            m.chats.get("a").unwrap().access == ChatAccess::Plan
+        });
+        assert!(sent(&m, "lines").contains(r#""model":"m2""#));
+
+        // Reading only takes a new program, which continues the conversation.
+        m.set_chat_access("a", ChatAccess::ReadOnly);
+        send(&mut m, "quick");
+        m.wait("end", |m| !m.chats.is_running("a"));
+        let args = sent(&m, "args");
+        let last = args.lines().last().unwrap();
+        assert!(
+            last.contains("--disallowedTools") && last.contains("--model m2"),
+            "{last}"
+        );
+        assert!(last.contains(&format!("--resume {SESSION}")), "{last}");
+    }
+
+    #[test]
+    fn an_edit_waits_for_permission() {
+        let (mut m, a, _) = start_chat("ask", "null", "edit");
+        m.wait("question", |m| {
+            let rt = m.chats.runtime("a").unwrap();
+            rt.requests.front().is_some_and(|p| p.diff.is_some())
+        });
+        let pending = &m.chats.runtime("a").unwrap().requests[0];
+        let diff = pending.diff.as_ref().unwrap();
+        assert_eq!(diff.hunks[0].lines[0].1, "fun main() {}");
+        assert_eq!(diff.hunks[0].lines[1].1, "fun start() {}");
+        assert!(m.toasts().contains("ждёт"), "{}", m.toasts());
+        m.decide("a", Decision::Allow);
+        m.wait("end", |m| !m.chats.is_running("a"));
+        let answer = sent(&m, "lines");
+        assert!(answer.contains(r#""behavior":"allow""#), "{answer}");
+        assert_eq!(stored_texts(&m, &a).last().unwrap(), "after");
+        let item = &m.chats.get("a").unwrap().items[2].item;
+        assert_eq!(item.diff.as_ref().unwrap().added, 1);
+        assert!(m.chats.runtime("a").unwrap().active_tools.is_empty());
+    }
+
+    #[test]
+    fn a_stopped_answer_leaves_the_program_running() {
+        let (mut m, ..) = start_chat("interrupt", "null", "endless");
+        m.wait("answer", |m| {
+            m.chats.runtime("a").unwrap().streaming == "partial"
+        });
+        send(&mut m, "later");
+        m.stop_chat("a");
+        m.wait("stopped", |m| !m.chats.is_running("a"));
+        assert_eq!(
+            texts(&m),
+            ["hello", "endless", "partial", "Ответ остановлен."]
+        );
+        assert_eq!(m.chats.runtime("a").unwrap().draft, "later");
+        send(&mut m, "quick");
+        m.wait("end", |m| !m.chats.is_running("a"));
+        assert_eq!(sent(&m, "args").lines().count(), 1);
+    }
+
+    #[test]
+    fn a_forgotten_conversation_is_started_anew() {
+        let (mut m, ..) = start_chat("lost", "\"00000000-0\"", "quick");
+        m.wait("end", |m| !m.chats.is_running("a"));
+        let texts = texts(&m);
+        assert_eq!((texts.len(), texts[3].as_str()), (4, "quick"), "{texts:?}");
+        assert!(texts[2].contains("начат новый"));
+        let session = m.chats.get("a").unwrap().session_id.clone();
+        assert_eq!(session.as_deref(), Some(SESSION));
+    }
+
+    #[test]
+    fn the_program_is_ready_before_the_first_message() {
+        let (mut m, ..) = start_chat("prepare", "null", "");
+        m.prepare_chat("a");
+        m.prepare_chat("a");
+        m.wait("commands", |m| !m.chats.commands.is_empty());
+        assert!(!m.chats.is_running("a"));
+        send(&mut m, "quick");
+        m.wait("end", |m| !m.chats.is_running("a"));
+        assert_eq!(sent(&m, "args").lines().count(), 1);
+        m.load_chat_files();
+        m.wait("files", |m| !m.chats.files.is_empty());
+        assert_eq!(*m.chats.files, ["a.kt", "gradlew"]);
+        m.close_chat_tab("a");
+        assert!(m.chats.state.handles().len() <= 1);
     }
 
     #[test]

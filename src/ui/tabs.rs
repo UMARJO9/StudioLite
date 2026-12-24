@@ -78,9 +78,13 @@ fn labels(model: &Model) -> Vec<Label> {
                 Label {
                     hint: title.clone(),
                     title,
-                    icon: Some(icons::MESSAGE_SQUARE),
+                    icon: Some(if model.chats.is_waiting(id) {
+                        icons::CIRCLE_ALERT
+                    } else {
+                        icons::MESSAGE_SQUARE
+                    }),
                     color: None,
-                    busy: model.chats.is_running(id),
+                    busy: model.chats.is_running(id) && !model.chats.is_waiting(id),
                     preview: false,
                     tab,
                 }

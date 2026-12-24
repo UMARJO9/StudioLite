@@ -1,23 +1,24 @@
 //! A chat: its messages and the box for writing the next one.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{
-    Align, Color32, ColorImage, Event, Frame, Id, Image, Key, KeyboardShortcut, Label, Layout,
-    Margin, Modifiers, Panel, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role,
-    ScrollArea, Sense, SetOpenCommand, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
-    WidgetInfo, pos2, text::LayoutJob, vec2,
+    Align, ColorImage, Event, EventFilter, Frame, Id, Image, Key, KeyboardShortcut, Layout, Margin,
+    Modifiers, Panel, Popup, PopupCloseBehavior, Rect, RectAlign, Response, RichText, Role,
+    ScrollArea, Sense, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 use image::DynamicImage;
 
-use super::theme::{self, *};
+use super::chat_items::{Context, thoughts};
+use super::suggest::Suggest;
+use super::theme::*;
 use super::widgets::*;
-use super::{icons, markdown};
+use super::{chat_ask, icons, markdown};
 use crate::backend::chat::{ChatAccess, ChatEffort};
+use crate::backend::fs::FileEntry;
 use crate::model::Model;
-use crate::model::chats::{Chat, ChatItem};
+use crate::model::chats::Chat;
 use crate::model::images;
-use crate::text::chat_protocol::ItemKind;
 
 /// Lines longer than this are hard to read.
 const MAX_WIDTH: f32 = 820.0;
@@ -30,7 +31,13 @@ const EFFORTS: [(ChatEffort, &str); 5] = [
     (ChatEffort::Max, "Max"),
 ];
 
-const ACCESS: [(ChatAccess, char, &str, &str); 4] = [
+const ACCESS: [(ChatAccess, char, &str, &str); 5] = [
+    (
+        ChatAccess::Ask,
+        icons::SHIELD_ALERT,
+        "Спрашивать",
+        "Просит разрешения перед каждой правкой и командой",
+    ),
     (
         ChatAccess::ReadOnly,
         icons::EYE,
@@ -47,7 +54,7 @@ const ACCESS: [(ChatAccess, char, &str, &str); 4] = [
         ChatAccess::EditFiles,
         icons::FILE_PEN,
         "Правка файлов",
-        "Создаёт и изменяет файлы проекта без подтверждения",
+        "Меняет файлы проекта без вопросов, о командах спрашивает",
     ),
     (
         ChatAccess::Auto,
@@ -62,12 +69,18 @@ pub struct ChatView {
     /// The chat shown last; a newly shown one gets the keyboard.
     shown: String,
     /// Heights of the shown chat's messages at `width`, so that those out of view cost nothing.
-    heights: HashMap<u64, f32>,
+    /// With the version of the message they were measured for.
+    pub(super) heights: HashMap<u64, (u32, f32)>,
     width: f32,
     /// A message was just sent: show the end, wherever the user had scrolled.
     to_end: bool,
     /// Pictures by their data URL; None if one can't be decoded.
     textures: HashMap<String, Option<TextureHandle>>,
+    /// Messages folded or unfolded by the user.
+    pub(super) toggled: HashSet<u64>,
+    /// Long changes shown in full.
+    pub(super) expanded: HashSet<u64>,
+    suggest: Suggest,
 }
 
 /// Space on both sides that keeps the content in a readable column.
@@ -85,6 +98,9 @@ impl ChatView {
             self.shown = id.to_string();
             self.heights.clear();
             self.textures.clear();
+            self.toggled.clear();
+            self.expanded.clear();
+            self.suggest = Suggest::default();
         }
         self.receive_images(ui, model, id);
         Panel::bottom("composer")
@@ -95,7 +111,7 @@ impl ChatView {
         self.messages(ui, model, id);
     }
 
-    fn texture(&mut self, ui: &Ui, data_url: &str) -> Option<&TextureHandle> {
+    pub(super) fn texture(&mut self, ui: &Ui, data_url: &str) -> Option<&TextureHandle> {
         if !self.textures.contains_key(data_url) {
             let texture = images::decode_preview(data_url).map(|image| {
                 let size = [image.width() as usize, image.height() as usize];
@@ -126,6 +142,12 @@ impl ChatView {
                 },
             );
         }
+        let mut open_file = None;
+        let mut context = Context {
+            project: model.project.path().unwrap_or(""),
+            active: rt.map(|rt| &rt.active_tools),
+            open_file: &mut open_file,
+        };
         ScrollArea::vertical()
             .id_salt(id)
             .auto_shrink(false)
@@ -144,13 +166,24 @@ impl ChatView {
                         }
                         ui.add_space(8.0);
                         for item in &chat.items {
-                            self.item(ui, item);
+                            self.item(ui, item, &mut context);
                         }
                         if let Some(rt) = rt.filter(|rt| rt.running) {
                             if !rt.streaming.is_empty() {
                                 markdown::show(ui, &crate::text::markdown::parse(&rt.streaming));
+                            } else if !rt.thinking.is_empty() {
+                                thoughts(ui, last_part(&rt.thinking));
                             }
-                            working(ui, rt.stopping);
+                            let state = if rt.stopping {
+                                "Останавливается…"
+                            } else if !rt.requests.is_empty() {
+                                "Ждёт вашего ответа"
+                            } else if !rt.thinking.is_empty() && rt.streaming.is_empty() {
+                                "Размышляет…"
+                            } else {
+                                "Работает…"
+                            };
+                            working(ui, state, !rt.requests.is_empty());
                         }
                         ui.add_space(8.0);
                         if std::mem::take(&mut self.to_end) {
@@ -159,125 +192,14 @@ impl ChatView {
                     });
                 });
             });
-    }
-
-    fn item(&mut self, ui: &mut Ui, item: &ChatItem) {
-        let width = ui.available_width();
-        if let Some(height) = self.heights.get(&item.id) {
-            let rect = Rect::from_min_size(ui.cursor().min, vec2(width, *height));
-            // A little beyond the edges, so that nothing pops up while scrolling.
-            if !ui.clip_rect().expand(100.0).intersects(rect) {
-                ui.allocate_space(rect.size());
-                return;
-            }
-        }
-        let builder = eframe::egui::UiBuilder::new().scope_id(Id::unique(("chat-item", item.id)));
-        let response = ui.scope_builder(builder, |ui| {
-            let text = &item.item.text;
-            match item.item.kind {
-                ItemKind::User => self.user_message(ui, item),
-                ItemKind::Assistant => {
-                    ui.vertical(|ui| markdown::show(ui, item.blocks()));
-                }
-                ItemKind::Tool => {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let icon = RichText::new(icons::WRENCH).font(theme::icon_font(12.0));
-                        ui.label(icon.color(TEXT_DIM));
-                        let name = item.item.tool.as_deref().unwrap_or("");
-                        ui.label(RichText::new(name).font(theme::mono(11.5)).color(TEXT));
-                        let text_label =
-                            RichText::new(text).font(theme::mono(11.5)).color(TEXT_DIM);
-                        ui.add(Label::new(text_label).truncate());
-                    });
-                }
-                ItemKind::Info => note(ui, text, BLUE, TEXT),
-                ItemKind::Error => note(ui, text, RED, RED),
-            }
-        });
-        let rect = response.response.rect;
-        self.heights.insert(item.id, rect.height());
-        copy_menu(ui, rect, item);
-    }
-
-    /// A bubble at the right edge, as wide as its content.
-    fn user_message(&mut self, ui: &mut Ui, item: &ChatItem) {
-        const PADDING: Vec2 = vec2(12.0, 8.0);
-        const GAP: f32 = 8.0;
-        let (text, images) = (&item.item.text, &item.item.images);
-        let full = ui.available_width();
-        let max_width = full * 0.85 - PADDING.x * 2.0;
-        let mut job =
-            LayoutJob::simple(text.clone(), theme::sans(TEXT_SIZE), TEXT_BRIGHT, max_width);
-        for section in &mut job.sections {
-            section.format.line_height = Some(20.0);
-        }
-        let galley = (!text.is_empty()).then(|| ui.painter().layout_job(job));
-        let textures: Vec<_> = images
-            .iter()
-            .map(|url| self.texture(ui, url).cloned())
-            .collect();
-        let sizes: Vec<_> = textures
-            .iter()
-            .map(|texture| match texture {
-                Some(texture) => {
-                    let size = texture.resolution_vec2();
-                    size * (160.0 / size.max_elem()).min(1.0)
-                }
-                None => vec2(90.0, 20.0),
-            })
-            .collect();
-        // Pictures in rows, from left to right.
-        let mut places = Vec::new();
-        let (mut x, mut y, mut row_height, mut images_width) = (0.0_f32, 0.0_f32, 0.0_f32, 0.0_f32);
-        for size in &sizes {
-            if x > 0.0 && x + size.x > max_width {
-                y += row_height + GAP;
-                (x, row_height) = (0.0, 0.0);
-            }
-            places.push(Rect::from_min_size(pos2(x, y), *size));
-            images_width = images_width.max(x + size.x);
-            row_height = row_height.max(size.y);
-            x += size.x + GAP;
-        }
-        let images_height = y + row_height;
-
-        let text_size = galley
-            .as_ref()
-            .map_or(vec2(0.0, 0.0), |galley| galley.size());
-        let gap = if galley.is_some() && !sizes.is_empty() {
-            GAP
-        } else {
-            0.0
-        };
-        let content = vec2(
-            images_width.max(text_size.x),
-            images_height + gap + text_size.y,
-        );
-        let (_, row) = ui.allocate_space(vec2(full, content.y + PADDING.y * 2.0));
-        let bubble = row.with_min_x(row.right() - content.x - PADDING.x * 2.0);
-        ui.painter().rect_filled(bubble, 10.0, BG_ACTIVE);
-        let origin = bubble.min + PADDING;
-        for (texture, place) in textures.iter().zip(places) {
-            let place = place.translate(origin.to_vec2());
-            match texture {
-                Some(texture) => {
-                    Image::from_texture(texture)
-                        .corner_radius(6)
-                        .paint_at(ui, place);
-                }
-                None => {
-                    let galley = line(ui, "изображение", theme::sans(12.0), TEXT_DIM, 90.0);
-                    draw_line(ui.painter(), place.left(), place.center().y, galley);
-                }
-            }
-        }
-        if let Some(galley) = galley {
-            let at = origin + vec2(0.0, images_height + gap);
-            ui.put(
-                Rect::from_min_size(at, text_size),
-                Label::new(galley).selectable(true),
-            );
+        if let Some(path) = open_file {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or("").to_string();
+            let entry = FileEntry {
+                name,
+                path,
+                is_dir: false,
+            };
+            model.open_file(&entry, true);
         }
     }
 
@@ -347,6 +269,9 @@ impl ChatView {
             pos2(frame_rect.right() - side, frame_rect.bottom()),
         );
         let mut child = ui.new_child(eframe::egui::UiBuilder::new().max_rect(inner));
+        // After a decision the box is where the next thing is written.
+        let answered = chat_ask::show(&mut child, model, id);
+        queue(&mut child, model, id);
         let frame = Frame::new()
             .fill(BG_PANEL)
             .stroke(Stroke::new(1.0, border))
@@ -356,7 +281,7 @@ impl ChatView {
             ui.set_width(ui.available_width());
             self.attachments(ui, model, id);
             let enter = self.input(ui, model, id, input_id, blocked);
-            if switched && blocked.is_none() {
+            if (switched || answered) && blocked.is_none() {
                 ui.memory_mut(|memory| memory.request_focus(input_id));
             }
             ui.horizontal(|ui| self.composer_bar(ui, model, id, blocked.is_some(), enter));
@@ -417,8 +342,18 @@ impl ChatView {
         blocked: Option<&str>,
     ) -> bool {
         let hint = blocked.unwrap_or(
-            "Сообщение… (Enter — отправить, Shift+Enter — новая строка, картинку можно вставить)",
+            "Сообщение… (@ — файл, / — команда, Enter — отправить, Shift+Enter — новая строка)",
         );
+        if self.suggest.update(ui, model, id, input_id) {
+            ui.ctx().request_repaint();
+        }
+        if model
+            .chats
+            .runtime(id)
+            .is_some_and(|rt| !rt.draft.is_empty())
+        {
+            model.prepare_chat(id);
+        }
         let draft = &mut model.chats.runtime_mut(id).draft;
         let edit = TextEdit::multiline(draft)
             .id(input_id)
@@ -436,6 +371,18 @@ impl ChatView {
             .max_height(200.0)
             .show(ui, |ui| ui.add(edit))
             .inner;
+        let over = ui.max_rect().with_min_y(response.rect.top() - 8.0);
+        self.suggest.show(ui, model, id, &response, over);
+        if self.suggest.is_open() {
+            // Tab and Escape are meant for the list, not for leaving the box.
+            let filter = EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(input_id, filter));
+        }
         response.has_focus()
             && ui.input(|i| {
                 // Enter that ends composing a character is not meant to send.
@@ -462,15 +409,8 @@ impl ChatView {
         }
         let running = model.chats.is_running(id);
         if let Some(chat) = model.chats.get(id).map(Settings::from) {
-            model_pill(
-                ui,
-                model,
-                id,
-                &chat,
-                !running,
-                if narrow { 80.0 } else { 160.0 },
-            );
-            access_pill(ui, model, id, &chat, !running);
+            model_pill(ui, model, id, &chat, if narrow { 80.0 } else { 160.0 });
+            access_pill(ui, model, id, &chat, running);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if running {
@@ -483,27 +423,61 @@ impl ChatView {
                     .clicked()
                 {
                     model.stop_chat(id);
+                    ui.memory_mut(|memory| memory.request_focus(Id::unique(("composer", id))));
                 }
-                return;
             }
             let can_send = model.can_send(id);
-            let send = if narrow {
+            if running && !can_send {
+                return;
+            }
+            let hint = if running {
+                "Отправить после того, как закончится ответ (Enter)"
+            } else {
+                "Отправить (Enter)"
+            };
+            let send = if narrow || running {
                 Button::icon(icons::ARROW_UP, "Отправить").primary()
             } else {
                 Button::text("Отправить")
                     .with_icon(icons::ARROW_UP)
                     .primary()
             };
-            let clicked = send
-                .enabled(can_send)
-                .hint(ui, "Отправить (Enter)")
-                .clicked();
+            let clicked = send.enabled(can_send).hint(ui, hint).clicked();
             if can_send && (clicked || enter) {
                 model.send_message(id);
                 self.to_end = true;
                 ui.memory_mut(|memory| memory.request_focus(Id::unique(("composer", id))));
             }
         });
+    }
+}
+
+/// Messages that will be sent when the current answer is over.
+fn queue(ui: &mut Ui, model: &mut Model, id: &str) {
+    let Some(rt) = model.chats.runtime(id).filter(|rt| !rt.queue.is_empty()) else {
+        return;
+    };
+    let mut remove = None;
+    for (index, message) in rt.queue.iter().enumerate() {
+        ui.horizontal(|ui| {
+            let width = ui.available_width() - 40.0;
+            let text = match message.text.as_str() {
+                "" => "изображение",
+                text => text,
+            };
+            let text = format!("Далее: {text}");
+            let galley = line(ui, &text, crate::ui::theme::sans(12.0), TEXT_DIM, width);
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
+            draw_line(ui.painter(), rect.left() + 10.0, rect.center().y, galley);
+            let back = Button::icon(icons::X, "Вернуть в поле ввода").small();
+            if back.hint(ui, "Вернуть в поле ввода").clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    ui.add_space(4.0);
+    if let Some(index) = remove {
+        model.unqueue(id, index);
     }
 }
 
@@ -531,19 +505,12 @@ fn pill_popup(response: &Response) -> Popup<'_> {
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
-fn model_pill(
-    ui: &mut Ui,
-    model: &mut Model,
-    id: &str,
-    chat: &Settings,
-    enabled: bool,
-    max_text: f32,
-) {
+fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_text: f32) {
     const DEFAULT: &str = "По умолчанию";
     let current = match &chat.model {
         None => DEFAULT.to_string(),
         Some(wanted) => {
-            let known = model.chats.models.iter().find(|m| m.id == *wanted);
+            let known = model.chats.model_options().find(|m| m.id == *wanted);
             known.map_or(wanted.clone(), |m| m.label.clone())
         }
     };
@@ -555,7 +522,7 @@ fn model_pill(
         .detail(EFFORTS[effort].1)
         .small()
         .max_text(max_text);
-    let response = button.enabled(enabled).hint(ui, "Модель и уровень усилий");
+    let response = button.hint(ui, "Модель и уровень усилий");
     pill_popup(&response).show(|ui| {
         ui.set_width(320.0);
         menu_title(ui, "Выбор модели");
@@ -569,7 +536,7 @@ fn model_pill(
         if row.show(ui).clicked() {
             picked = Some(None);
         }
-        for option in &model.chats.models {
+        for option in model.chats.model_options() {
             let checked = chat.model.as_ref() == Some(&option.id);
             let label = if option.label.is_empty() {
                 &option.id
@@ -587,8 +554,8 @@ fn model_pill(
                 picked = Some(Some(option.id.clone()));
             }
         }
-        if model.chats.models.is_empty() {
-            let text = "Список моделей пуст. Добавьте их в настройках панели «Чаты» (шестерёнка).";
+        if model.chats.model_options().next().is_none() {
+            let text = "Другие модели появятся здесь после первого сообщения.";
             ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
         }
         ui.separator();
@@ -616,27 +583,24 @@ fn model_pill(
                     };
                     ui.painter().circle_filled(rect.center(), radius, color);
                     if response.on_hover_text(*label).clicked() {
-                        model.update_chat(id, |chat| chat.effort = *value);
+                        model.set_chat_effort(id, *value);
                     }
                 }
             });
         });
         if let Some(picked) = picked {
-            model.update_chat(id, |chat| chat.model = picked);
+            model.set_chat_model(id, picked);
             ui.close();
         }
     });
 }
 
-fn access_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, enabled: bool) {
+fn access_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, running: bool) {
     let current = ACCESS
         .iter()
         .find(|option| option.0 == chat.access)
         .unwrap_or(&ACCESS[0]);
-    let button = Button::text(current.2)
-        .with_icon(current.1)
-        .small()
-        .enabled(enabled);
+    let button = Button::text(current.2).with_icon(current.1).small();
     let response = button.hint(ui, "Что чату разрешено делать в проекте");
     pill_popup(&response).show(|ui| {
         ui.set_width(320.0);
@@ -647,10 +611,13 @@ fn access_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, enable
                 icon: Some(icon),
                 hint,
                 checked,
+                // Reading only takes a restart of the program.
+                enabled: !running
+                    || (access == ChatAccess::ReadOnly) == (chat.access == ChatAccess::ReadOnly),
                 ..MenuRow::new(title)
             };
             if row.show(ui).clicked() {
-                model.update_chat(id, |chat| chat.access = access);
+                model.set_chat_access(id, access);
                 ui.close();
             }
         }
@@ -685,54 +652,31 @@ fn pick_images(model: &mut Model, id: &str) {
     });
 }
 
-fn note(ui: &mut Ui, text: &str, bar: Color32, color: Color32) {
-    let frame = Frame::new()
-        .fill(BG_PANEL)
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(12, 7));
-    let response = frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let text = RichText::new(text).size(12.0).color(color);
-        ui.add(Label::new(text).wrap().selectable(true));
-    });
-    let rect = response.response.rect;
-    ui.painter()
-        .rect_filled(rect.with_max_x(rect.left() + 3.0), 0.0, bar);
+/// The end of a long text, from the start of a line if possible.
+fn last_part(text: &str) -> &str {
+    const CHARS: usize = 500;
+    let Some((at, _)) = text.char_indices().rev().nth(CHARS) else {
+        return text;
+    };
+    let end = &text[at..];
+    end.split_once('\n').map_or(end, |(_, rest)| rest)
 }
 
-fn working(ui: &mut Ui, stopping: bool) {
+fn working(ui: &mut Ui, text: &str, waiting: bool) {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(16.0, 18.0), Sense::hover());
-        draw_spinner(ui, rect.center(), 14.0, ACCENT);
-        ui.add_space(6.0);
-        let text = if stopping {
-            "Останавливается…"
+        if waiting {
+            draw_icon(
+                ui.painter(),
+                rect.center(),
+                icons::CIRCLE_ALERT,
+                14.0,
+                ORANGE,
+            );
         } else {
-            "Работает…"
-        };
+            draw_spinner(ui, rect.center(), 14.0, ACCENT);
+        }
+        ui.add_space(6.0);
         ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
     });
-}
-
-/// Right click on a message copies all of it, also what is out of view.
-fn copy_menu(ui: &Ui, rect: Rect, item: &ChatItem) {
-    let id = Id::unique(("copy-menu", item.id));
-    let clicked = ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.secondary_clicked());
-    if clicked || Popup::is_id_open(ui.ctx(), id) {
-        let pointer = eframe::egui::PopupAnchor::PointerFixed;
-        Popup::new(id, ui.ctx().clone(), pointer, ui.layer_id())
-            .kind(eframe::egui::PopupKind::Menu)
-            .open_memory(clicked.then_some(SetOpenCommand::Bool(true)))
-            .show(|ui| {
-                ui.set_width(230.0);
-                let row = MenuRow {
-                    icon: Some(icons::COPY),
-                    ..MenuRow::new("Копировать сообщение")
-                };
-                if row.show(ui).clicked() {
-                    ui.ctx().copy_text(item.item.text.clone());
-                    ui.close();
-                }
-            });
-    }
 }

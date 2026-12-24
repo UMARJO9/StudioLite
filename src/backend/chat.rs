@@ -1,85 +1,145 @@
 //! Chat with a command-line coding agent.
 //!
-//! Each message runs the configured CLI once in non-interactive mode inside the project
-//! folder; the conversation is continued by passing the session id the CLI reported.
-//! The CLI prints one JSON object per line, which is forwarded to the interface as is —
-//! the interface owns the protocol. Which program to run is a local setting, not code.
+//! Every open conversation has its own process, started inside the project folder and kept
+//! running between messages. Both sides exchange one JSON object per line; what the lines mean
+//! is known by `text::chat_protocol`. Which program to run is a local setting; without one the
+//! usual places are searched for the default program.
 
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
-use crate::backend::events::Channel;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 use crate::backend::error::{AppError, AppResult};
+use crate::backend::events::Channel;
 use crate::backend::fs::project_dir;
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, command as new_command, run_streaming_with_input,
 };
 
-/// Chats that are waiting for an answer, by chat id. Several may run at once.
+/// The program that is looked for when none is configured.
+const DEFAULT_PROGRAM: &str = "claude";
+/// Editors keep a copy of it with their extension.
+const EDITOR_FOLDERS: [&str; 4] = [".vscode", ".vscode-insiders", ".cursor", ".windsurf"];
+const EDITOR_EXTENSION: &str = "anthropic.claude-code-";
+
+/// The conversations whose program is running.
 #[derive(Default)]
 pub struct ChatState {
-    running: Mutex<HashMap<String, Arc<TaskHandle>>>,
+    sessions: Mutex<Vec<Session>>,
 }
 
-/// Removes the chat from `ChatState` when its request ends, however it ends.
-struct RunningChat<'a> {
-    state: &'a ChatState,
-    id: String,
+struct Session {
+    chat: String,
     handle: Arc<TaskHandle>,
+    /// None once the program was told that nothing more will come.
+    input: Option<UnboundedSender<Vec<u8>>>,
+}
+
+/// Removes the session from `ChatState` when its program ends, however it ends.
+pub struct RunningChat {
+    state: Arc<ChatState>,
+    handle: Arc<TaskHandle>,
+    input: Option<UnboundedReceiver<Vec<u8>>>,
 }
 
 impl ChatState {
     pub fn handles(&self) -> Vec<Arc<TaskHandle>> {
-        self.running.lock().unwrap().values().cloned().collect()
+        let sessions = self.sessions.lock().unwrap();
+        sessions.iter().map(|s| s.handle.clone()).collect()
     }
 
-    fn begin(&self, id: &str) -> AppResult<RunningChat<'_>> {
-        let mut running = self.running.lock().unwrap();
-        if running.contains_key(id) {
-            return Err(AppError::ChatBusy);
-        }
+    /// Registers a session for the chat. What is sent to it before the program is up waits.
+    pub fn begin(self: &Arc<Self>, chat: &str) -> RunningChat {
+        self.close(chat);
         let handle = Arc::new(TaskHandle::default());
-        running.insert(id.to_string(), handle.clone());
-        Ok(RunningChat {
-            state: self,
-            id: id.to_string(),
+        let (sender, input) = unbounded_channel();
+        self.sessions.lock().unwrap().push(Session {
+            chat: chat.to_string(),
+            handle: handle.clone(),
+            input: Some(sender),
+        });
+        RunningChat {
+            state: self.clone(),
             handle,
-        })
+            input: Some(input),
+        }
+    }
+
+    /// Writes one line to the chat's program. Returns false if there is none.
+    pub fn send(&self, chat: &str, line: &Value) -> bool {
+        let mut bytes = line.to_string().into_bytes();
+        bytes.push(b'\n');
+        let sessions = self.sessions.lock().unwrap();
+        let input = sessions
+            .iter()
+            .filter(|s| s.chat == chat)
+            .find_map(|s| s.input.as_ref());
+        input.is_some_and(|input| input.send(bytes).is_ok())
+    }
+
+    /// Tells the chat's program to finish. The handle is for stopping it if it does not.
+    pub fn close(&self, chat: &str) -> Option<Arc<TaskHandle>> {
+        let mut sessions = self.sessions.lock().unwrap();
+        let open = |s: &&mut Session| s.chat == chat && s.input.is_some();
+        let session = sessions.iter_mut().find(open)?;
+        session.input = None;
+        Some(session.handle.clone())
+    }
+
+    /// Stops the chat's program without waiting for it.
+    pub fn cancel(&self, chat: &str) {
+        for session in self.sessions.lock().unwrap().iter() {
+            if session.chat == chat {
+                session.handle.cancel();
+            }
+        }
     }
 }
 
-impl Drop for RunningChat<'_> {
+impl Drop for RunningChat {
     fn drop(&mut self) {
-        self.state.running.lock().unwrap().remove(&self.id);
+        let mut sessions = self.state.sessions.lock().unwrap();
+        sessions.retain(|s| !Arc::ptr_eq(&s.handle, &self.handle));
     }
 }
 
-/// What the agent may do on its own. Nobody can answer a permission prompt in
-/// non-interactive mode, so whatever a mode would ask about is refused.
+/// What the agent may do on its own.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ChatAccess {
     /// Read and search the project; edits and shell commands are refused.
     ReadOnly,
+    /// Ask the user before every edit and command.
+    Ask,
     /// Investigate and propose a plan without changing anything.
     Plan,
-    /// Also create and edit files in the project.
+    /// Create and edit files in the project without asking.
     EditFiles,
     /// The CLI's own classifier decides which actions are safe to run.
     Auto,
 }
 
 impl ChatAccess {
-    fn permission_mode(self) -> &'static str {
+    pub fn permission_mode(self) -> &'static str {
         match self {
-            ChatAccess::ReadOnly => "manual",
+            ChatAccess::ReadOnly | ChatAccess::Ask => "default",
             ChatAccess::Plan => "plan",
             ChatAccess::EditFiles => "acceptEdits",
             ChatAccess::Auto => "auto",
+        }
+    }
+
+    /// The access that a mode reported by the program stands for.
+    pub fn from_mode(mode: &str) -> Option<Self> {
+        match mode {
+            "default" | "manual" => Some(ChatAccess::Ask),
+            "plan" => Some(ChatAccess::Plan),
+            "acceptEdits" => Some(ChatAccess::EditFiles),
+            "auto" => Some(ChatAccess::Auto),
+            _ => None,
         }
     }
 
@@ -104,7 +164,7 @@ pub enum ChatEffort {
 }
 
 impl ChatEffort {
-    fn as_arg(self) -> &'static str {
+    pub fn as_arg(self) -> &'static str {
         match self {
             ChatEffort::Low => "low",
             ChatEffort::Medium => "medium",
@@ -166,8 +226,9 @@ fn validate_images(images: &[ChatImage]) -> AppResult<()> {
     Ok(())
 }
 
-/// One user message in the CLI's JSON input format: text plus image blocks.
-fn message_with_images(prompt: &str, images: &[ChatImage]) -> Vec<u8> {
+/// One user message for the program: text plus image blocks.
+pub fn user_message(prompt: &str, images: &[ChatImage]) -> AppResult<Value> {
+    validate_images(images)?;
     let mut content = Vec::new();
     if !prompt.trim().is_empty() {
         content.push(serde_json::json!({ "type": "text", "text": prompt }));
@@ -178,21 +239,21 @@ fn message_with_images(prompt: &str, images: &[ChatImage]) -> Vec<u8> {
             "source": { "type": "base64", "media_type": image.media_type, "data": image.data },
         }));
     }
-    let message = serde_json::json!({
+    if content.is_empty() {
+        return Err(AppError::InvalidArgument("пустое сообщение".into()));
+    }
+    Ok(serde_json::json!({
         "type": "user",
         "message": { "role": "user", "content": content },
-    });
-    let mut line = message.to_string().into_bytes();
-    line.push(b'\n');
-    line
+        "parent_tool_use_id": null,
+    }))
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatRunResult {
+/// How the program ended.
+#[derive(Debug)]
+pub struct ChatEnd {
     pub exit_code: Option<i32>,
     pub cancelled: bool,
-    pub duration_ms: u64,
 }
 
 fn executable_names(name: &str) -> Vec<String> {
@@ -207,6 +268,39 @@ fn executable_names(name: &str) -> Vec<String> {
     }
 }
 
+/// Folders inside `dir`, the most recently changed first.
+fn subfolders(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    let mut found: Vec<_> = entries
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| {
+            (
+                entry.metadata().and_then(|m| m.modified()).ok(),
+                entry.path(),
+            )
+        })
+        .collect();
+    found.sort();
+    found.into_iter().rev().map(|(_, path)| path).collect()
+}
+
+/// The copy of the default program that came with an editor's extension.
+fn bundled_with_editor(home: &Path) -> Option<PathBuf> {
+    let extensions = EDITOR_FOLDERS
+        .iter()
+        .flat_map(|editor| subfolders(&home.join(editor).join("extensions")));
+    extensions
+        .filter(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            name.starts_with(EDITOR_EXTENSION)
+        })
+        .map(|path| {
+            let name = format!("{DEFAULT_PROGRAM}{}", std::env::consts::EXE_SUFFIX);
+            path.join("resources").join("native-binary").join(name)
+        })
+        .find(|path| path.is_file())
+}
+
 /// Folders where user-installed command-line tools usually live. A desktop app started
 /// from the Dock or Explorer does not get the shell's PATH, so these are searched too.
 fn extra_bin_dirs() -> Vec<PathBuf> {
@@ -215,6 +309,12 @@ fn extra_bin_dirs() -> Vec<PathBuf> {
         dirs.push(home.join(".local").join("bin"));
         dirs.push(home.join("bin"));
         dirs.push(home.join(".npm-global").join("bin"));
+        dirs.push(home.join(".bun").join("bin"));
+        dirs.push(home.join(".volta").join("bin"));
+        dirs.push(home.join(".claude").join("local"));
+        // One folder per installed version of Node.js, the newest first.
+        let versions = subfolders(&home.join(".nvm").join("versions").join("node"));
+        dirs.extend(versions.into_iter().map(|version| version.join("bin")));
         if cfg!(windows) {
             dirs.push(home.join("AppData").join("Roaming").join("npm"));
         }
@@ -279,116 +379,96 @@ fn is_valid_session_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
 }
 
-/// Checks that the configured program can be found and returns its full path.
-pub async fn chat_check(command: String) -> AppResult<String> {
-    Ok(resolve_cli(&command)?.to_string_lossy().into_owned())
+/// The configured program, or the default one wherever it is installed.
+fn find_program(configured: &str) -> AppResult<PathBuf> {
+    if !configured.trim().is_empty() {
+        return resolve_cli(configured);
+    }
+    resolve_cli(DEFAULT_PROGRAM).or_else(|e| {
+        let home = std::env::home_dir();
+        home.and_then(|home| bundled_with_editor(&home)).ok_or(e)
+    })
 }
 
-/// Sends one message and streams the CLI's JSON lines back until it exits.
-#[allow(clippy::too_many_arguments)]
-pub async fn chat_send(
-    project: String,
-    chat_id: String,
-    command: String,
-    prompt: String,
-    images: Option<Vec<ChatImage>>,
-    session_id: Option<String>,
-    access: ChatAccess,
-    model: Option<String>,
-    effort: Option<ChatEffort>,
+/// Checks that the program can be found and returns its full path.
+pub fn chat_check(command: &str) -> AppResult<String> {
+    Ok(find_program(command)?.to_string_lossy().into_owned())
+}
+
+pub struct ChatOptions {
+    pub project: String,
+    /// Empty for the default program.
+    pub command: String,
+    /// The conversation to continue.
+    pub session_id: Option<String>,
+    pub access: ChatAccess,
+    pub model: Option<String>,
+    pub effort: ChatEffort,
+}
+
+/// Runs the chat's program until it ends, forwarding what it prints.
+pub async fn chat_run(
+    options: ChatOptions,
+    mut chat: RunningChat,
     on_event: Channel<TaskEvent>,
-    state: &ChatState,
-) -> AppResult<ChatRunResult> {
-    let project = project_dir(&project)?;
-    let program = resolve_cli(&command)?;
-    let images = images.unwrap_or_default();
-    validate_images(&images)?;
-    if prompt.trim().is_empty() && images.is_empty() {
-        return Err(AppError::InvalidArgument("пустое сообщение".into()));
-    }
+) -> AppResult<ChatEnd> {
+    let project = project_dir(&options.project)?;
+    let program = find_program(&options.command)?;
 
     let mut cmd = new_command(&program);
     cmd.current_dir(&project).args([
         "--print",
+        "--input-format",
+        "stream-json",
         "--output-format",
         "stream-json",
         "--verbose",
         "--include-partial-messages",
         "--permission-mode",
-        access.permission_mode(),
-        // Nothing can answer a prompt here: refuse instead of waiting.
-        "--permission-prompts",
-        "none",
+        options.access.permission_mode(),
+        // Questions about permissions come as lines and are answered with lines.
+        "--permission-prompt-tool",
+        "stdio",
+        "--effort",
+        options.effort.as_arg(),
     ]);
-    if let Some(denied) = access.denied_tools() {
+    if let Some(denied) = options.access.denied_tools() {
         cmd.args(["--disallowedTools", denied]);
     }
-    if let Some(model) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+    let model = options.model.as_deref().map(str::trim);
+    if let Some(model) = model.filter(|model| !model.is_empty()) {
         if !is_valid_model(model) {
             return Err(AppError::InvalidArgument(format!("модель «{model}»")));
         }
         cmd.args(["--model", model]);
     }
-    if let Some(effort) = effort {
-        cmd.args(["--effort", effort.as_arg()]);
-    }
-    if let Some(session) = session_id.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(session) = options.session_id.as_deref().filter(|s| !s.is_empty()) {
         if !is_valid_session_id(session) {
             return Err(AppError::InvalidArgument(format!("сессия «{session}»")));
         }
         cmd.args(["--resume", session]);
     }
-    // Plain text goes to stdin as is; pictures need the structured input format.
-    let input = if images.is_empty() {
-        prompt.into_bytes()
-    } else {
-        cmd.args(["--input-format", "stream-json"]);
-        message_with_images(&prompt, &images)
-    };
     // The agent runs git, node and friends itself and needs the same PATH we searched.
     if let Ok(path) = std::env::join_paths(search_dirs()) {
         cmd.env("PATH", path);
     }
 
-    let running = state.begin(&chat_id)?;
-    let started = Instant::now();
     let (out, forwarder) = TaskOutput::start(on_event);
-    // The prompt goes through stdin: it can be long and may start with a dash.
-    let result = run_streaming_with_input(
-        cmd,
-        &program.to_string_lossy(),
-        &running.handle,
-        &out,
-        Some(input),
-    )
-    .await;
+    let input = chat.input.take();
+    let name = program.to_string_lossy();
+    let result = run_streaming_with_input(cmd, &name, &chat.handle, &out, input).await;
     drop(out);
     let _ = forwarder.await;
-
-    let duration_ms = started.elapsed().as_millis() as u64;
     match result {
-        Ok(status) => Ok(ChatRunResult {
+        Ok(status) => Ok(ChatEnd {
             exit_code: status.code(),
             cancelled: false,
-            duration_ms,
         }),
-        Err(AppError::Cancelled) => Ok(ChatRunResult {
+        Err(AppError::Cancelled) => Ok(ChatEnd {
             exit_code: None,
             cancelled: true,
-            duration_ms,
         }),
         Err(e) => Err(e),
-    }
-}
-
-/// Interrupts the answer of one chat. Returns false if it was not running.
-pub async fn chat_stop(chat_id: String, state: &ChatState) -> AppResult<bool> {
-    match state.running.lock().unwrap().get(&chat_id) {
-        Some(handle) => {
-            handle.cancel();
-            Ok(true)
-        }
-        None => Ok(false),
     }
 }
 
@@ -438,15 +518,14 @@ mod tests {
         });
         let (out, forwarder) = TaskOutput::start(channel);
         let handle = TaskHandle::default();
-        let status = run_streaming_with_input(
-            new_command("cat"),
-            "cat",
-            &handle,
-            &out,
-            Some(b"--not-a-flag\n{\"type\":\"result\"}\n".to_vec()),
-        )
-        .await
-        .unwrap();
+        let (sender, input) = unbounded_channel();
+        sender.send(b"--not-a-flag\n".to_vec()).unwrap();
+        sender.send(b"{\"type\":\"result\"}\n".to_vec()).unwrap();
+        drop(sender);
+        let cat = new_command("cat");
+        let status = run_streaming_with_input(cat, "cat", &handle, &out, Some(input))
+            .await
+            .unwrap();
         drop(out);
         forwarder.await.unwrap();
 
@@ -462,9 +541,7 @@ mod tests {
             media_type: "image/png".into(),
             data: "aGVsbG8=".into(),
         }];
-        let line = String::from_utf8(message_with_images("что тут?", &images)).unwrap();
-        assert!(line.ends_with('\n'));
-        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        let json = user_message("что тут?", &images).unwrap();
         assert_eq!(json["type"], "user");
         let content = json["message"]["content"].as_array().unwrap();
         assert_eq!(content[0]["text"], "что тут?");
@@ -473,12 +550,12 @@ mod tests {
         assert_eq!(content[1]["source"]["data"], "aGVsbG8=");
 
         // An image alone is a valid message: no empty text block is added.
-        let only_image: serde_json::Value =
-            serde_json::from_slice(&message_with_images("  ", &images)).unwrap();
+        let only_image = user_message("  ", &images).unwrap();
         assert_eq!(
             only_image["message"]["content"].as_array().unwrap().len(),
             1
         );
+        assert!(user_message("  ", &[]).is_err());
     }
 
     #[test]
@@ -513,12 +590,37 @@ mod tests {
     }
 
     #[test]
-    fn only_one_request_per_chat_but_chats_are_independent() {
-        let state = ChatState::default();
-        let first = state.begin("a").unwrap();
-        assert!(matches!(state.begin("a"), Err(AppError::ChatBusy)));
-        assert!(state.begin("b").is_ok());
+    fn a_chat_talks_to_its_latest_program() {
+        let state = Arc::new(ChatState::default());
+        let line = serde_json::json!({ "a": 1 });
+        assert!(!state.send("a", &line));
+        let mut first = state.begin("a");
+        assert!(state.send("a", &line) && !state.send("b", &line));
+        let received = first.input.as_mut().unwrap().try_recv().unwrap();
+        assert_eq!(received, b"{\"a\":1}\n");
+
+        let second = state.begin("a");
+        // The first one ends later and must not take the second one with it.
+        assert_eq!(state.handles().len(), 2);
         drop(first);
-        assert!(state.begin("a").is_ok());
+        assert!(state.send("a", &line));
+        assert!(state.close("a").is_some() && state.close("a").is_none());
+        assert!(!state.send("a", &line));
+        drop(second);
+        assert!(state.handles().is_empty());
+    }
+
+    #[test]
+    fn finds_the_program_of_an_editor_extension() {
+        let home = std::env::temp_dir().join(format!("studiolite-editor-{}", std::process::id()));
+        assert_eq!(bundled_with_editor(&home), None);
+        let extension = format!(".cursor/extensions/{EDITOR_EXTENSION}2.0.1/resources");
+        let folder = home.join(extension).join("native-binary");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(bundled_with_editor(&home), None);
+        let program = folder.join(format!("{DEFAULT_PROGRAM}{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&program, "").unwrap();
+        assert_eq!(bundled_with_editor(&home), Some(program));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 }

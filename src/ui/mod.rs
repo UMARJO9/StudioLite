@@ -1,13 +1,17 @@
 //! The window. Draws the model and tells it what the user does.
 
 mod chat;
+mod chat_ask;
+mod chat_items;
 mod chat_list;
 mod console;
+mod diff;
 mod graph;
 mod icons;
 mod lines;
 mod markdown;
 mod sidebar;
+mod suggest;
 mod tabs;
 pub mod theme;
 mod toasts;

@@ -308,3 +308,106 @@ fn the_sidebar_is_hidden_resized_and_reordered() {
     let order = model.setting::<Vec<String>>("sidebarOrder").unwrap();
     assert_eq!(order, ["chats", "graph", "tree"]);
 }
+
+/// As if the chat's program had asked for a decision.
+fn ask(window: &mut Window, request: serde_json::Value) {
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.model().open_chat("a");
+    window.model().ask_for_test("a", &request.to_string());
+    window.step();
+}
+
+fn request(tool: &str, input: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"type": "control_request", "request_id": "r", "request": {
+        "subtype": "can_use_tool", "tool_name": tool, "tool_use_id": "t", "input": input,
+        "permission_suggestions": [{"type": "addRules", "rules": [
+            {"toolName": tool, "ruleContent": "x"}]}]}})
+}
+
+#[test]
+fn a_command_is_allowed_or_declined() {
+    let mut window = Window::open("ui-permission", true, true, Some(&chat("a", MESSAGE)));
+    window.step();
+    for button in ["Разрешить", "Разрешать всегда", "Отклонить"] {
+        ask(
+            &mut window,
+            request("Bash", serde_json::json!({"command": "ls -la"})),
+        );
+        assert!(window.harness.query_all_by_value("ls -la").next().is_some());
+        window.click(Role::Button, button);
+        assert!(!window.model().chats.is_waiting("a"), "{button}");
+    }
+}
+
+#[test]
+fn questions_are_answered_by_choosing() {
+    let mut window = Window::open("ui-questions", true, true, Some(&chat("a", MESSAGE)));
+    window.step();
+    let options = serde_json::json!([{"label": "Синий", "description": "как небо"},
+        {"label": "Красный"}]);
+    let input = serde_json::json!({"questions": [
+        {"question": "Цвет?", "header": "Цвет", "options": options},
+        {"question": "Какие?", "header": "", "options": options, "multiSelect": true}]});
+    ask(&mut window, request("AskUserQuestion", input));
+    let answer =
+        |window: &mut Window| window.model().chats.runtime("a").unwrap().requests[0].decision();
+    window.click(Role::RadioButton, "Красный");
+    window.click(Role::RadioButton, "Синий");
+    assert_eq!(answer(&mut window), None);
+    window.click(Role::CheckBox, "Красный");
+    window.click(Role::CheckBox, "Синий");
+    let expected = [("Цвет?", "Синий"), ("Какие?", "Синий, Красный")];
+    let expected = expected.map(|(q, a)| (q.to_string(), a.to_string()));
+    let decision = crate::text::chat_protocol::Decision::Answers(expected.to_vec());
+    assert_eq!(answer(&mut window), Some(decision));
+    window.click(Role::Button, "Ответить");
+    assert!(!window.model().chats.is_waiting("a"));
+}
+
+#[test]
+fn changes_and_results_unfold() {
+    let items = format!(
+        "{MESSAGE},{},{}",
+        r#"{"id":2,"kind":"tool","tool":"Edit","text":"a.kt","result":"","diff":{"added":1,
+            "removed":1,"hunks":[{"old_start":3,"new_start":3,
+            "lines":[["removed","old line"],["added","new line"]]}]}}"#,
+        r#"{"id":3,"kind":"tool","tool":"Bash","text":"ls","result":"output"}"#
+    );
+    let mut window = Window::open("ui-diff", true, true, Some(&chat("a", &items)));
+    window.step();
+    window.click(Role::ListItem, "a");
+    let shown = |window: &Window, text| window.harness.query_all_by_value(text).next().is_some();
+    assert!(shown(&window, "old line") && shown(&window, "new line"));
+    assert!(!shown(&window, "output"));
+    window.click(Role::DisclosureTriangle, "Bash ls");
+    window.click(Role::DisclosureTriangle, "Edit a.kt");
+    assert!(shown(&window, "output") && !shown(&window, "old line"));
+}
+
+#[test]
+fn files_are_suggested_after_the_at_sign() {
+    let mut window = Window::open("ui-mention", true, true, Some(&chat("a", MESSAGE)));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.click(Role::ListItem, "a");
+    let input = |window: &mut Window, text: &str| {
+        window.harness.event(eframe::egui::Event::Text(text.into()));
+        window.step();
+    };
+    input(&mut window, "см. @");
+    window.wait("files", |m| !m.chats.files.is_empty());
+    assert!(window.has(Role::ListBoxOption, "gradlew"));
+    input(&mut window, "sho");
+    assert!(!window.has(Role::ListBoxOption, "gradlew"));
+    window.harness.key_press(Key::Tab);
+    window.step();
+    let draft = |window: &mut Window| window.model().chats.runtime("a").unwrap().draft.clone();
+    assert_eq!(draft(&mut window), "см. @shop.kt ");
+    assert!(!window.has(Role::ListBoxOption, "shop.kt"));
+    input(&mut window, "и @g");
+    window.harness.key_press(Key::Escape);
+    window.step();
+    assert!(!window.has(Role::ListBoxOption, "gradlew"));
+    input(&mut window, "r");
+    assert!(!window.has(Role::ListBoxOption, "gradlew"));
+    assert_eq!(draft(&mut window), "см. @shop.kt и @gr");
+}

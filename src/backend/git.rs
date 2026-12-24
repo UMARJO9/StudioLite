@@ -33,6 +33,21 @@ async fn run_git(project: &Path, args: &[&str]) -> AppResult<Vec<u8>> {
     try_git(project, args).await?.map_err(AppError::Git)
 }
 
+/// Files below `project` that git tracks or would track, or None without git.
+pub async fn known_files(project: &Path) -> Option<Vec<String>> {
+    let args = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+    ];
+    let stdout = try_git(project, &args).await.ok()?.ok()?;
+    let text = String::from_utf8_lossy(&stdout);
+    let files = text.split('\0').filter(|path| !path.is_empty());
+    Some(files.map(String::from).collect())
+}
+
 /// Root of the repository containing `project`, or None if it is not inside one.
 pub async fn toplevel(project: &Path) -> AppResult<Option<PathBuf>> {
     match try_git(project, &["rev-parse", "--show-toplevel"]).await? {

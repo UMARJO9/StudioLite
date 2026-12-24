@@ -114,6 +114,53 @@ pub async fn read_dir(project: String, path: String) -> AppResult<Vec<FileEntry>
     Ok(entries)
 }
 
+/// How many files are offered when a file is mentioned in a chat.
+const MAX_LISTED_FILES: usize = 30_000;
+
+/// Paths of all the project's files relative to it, with `/` between folders. What git ignores
+/// is left out.
+pub async fn list_files(project: String) -> AppResult<Vec<String>> {
+    let dir = project_dir(&project)?;
+    let mut files = match crate::backend::git::known_files(&dir).await {
+        Some(files) => files,
+        None => tokio::task::spawn_blocking(move || walk(&dir))
+            .await
+            .map_err(|e| AppError::Io(e.to_string()))?,
+    };
+    files.sort_by_cached_key(|path| (path.matches('/').count(), path.to_lowercase()));
+    files.truncate(MAX_LISTED_FILES);
+    Ok(files)
+}
+
+fn walk(root: &Path) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            // Links are not followed: they may lead in circles.
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if !HIDDEN_DIRS.contains(&name.as_ref()) && name != "build" {
+                        folders.push(entry.path());
+                    }
+                }
+                Ok(_) => {
+                    if let Ok(path) = entry.path().strip_prefix(root) {
+                        files.push(path.to_string_lossy().replace('\\', "/"));
+                    }
+                }
+                Err(_) => {}
+            }
+        }
+        if files.len() > MAX_LISTED_FILES {
+            break;
+        }
+    }
+    files
+}
+
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileContent {

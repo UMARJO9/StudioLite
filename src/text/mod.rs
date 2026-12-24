@@ -1,7 +1,9 @@
 //! Pure text logic: no interface, no files, no processes.
 
 pub mod chat_protocol;
+pub mod completion;
 pub mod console_level;
+pub mod diff;
 pub mod git_graph;
 pub mod git_refs;
 pub mod git_status;

@@ -39,8 +39,6 @@ pub enum AppError {
     Cancelled,
     #[error("Программа чата «{0}» не найдена. Укажите её имя или полный путь в панели «Чаты»")]
     ChatCliNotFound(String),
-    #[error("Этот чат ещё отвечает на предыдущее сообщение")]
-    ChatBusy,
 }
 
 impl AppError {
@@ -62,7 +60,6 @@ impl AppError {
             AppError::TaskAlreadyRunning => "taskAlreadyRunning",
             AppError::Cancelled => "cancelled",
             AppError::ChatCliNotFound(_) => "chatCliNotFound",
-            AppError::ChatBusy => "chatBusy",
         }
     }
 }

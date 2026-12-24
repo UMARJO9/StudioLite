@@ -1,19 +1,26 @@
 //! Chats with a command-line agent, kept per project.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
 use super::Model;
 use super::images::PreparedImage;
 use super::viewer::{Tab, remove_and_neighbour};
-use crate::backend::chat::{self, ChatAccess, ChatEffort, ChatRunResult, ChatState};
+use crate::backend::chat::{self, ChatAccess, ChatEffort, ChatEnd, ChatOptions, ChatState};
 use crate::backend::error::AppResult;
+use crate::backend::fs;
 use crate::backend::process::{Stream, TaskEvent};
 use crate::storage::JsonFile;
-use crate::text::chat_protocol::{Item, ItemKind, Update, interpret, shorten};
+pub use crate::text::chat_protocol::ChatModel;
+use crate::text::chat_protocol::{
+    self as protocol, Command, Decision, Item, ItemKind, Request, Update, interpret, shorten,
+};
+use crate::text::diff::Diff;
 use crate::text::markdown::{self, Block};
 use crate::text::time::now_ms;
 
@@ -24,6 +31,14 @@ const MAX_STORED_ITEMS: usize = 400;
 const MAX_ATTACHMENTS: usize = 10;
 /// How much of the program's error output is kept to explain a failure.
 const MAX_ERROR_LINES: usize = 8;
+/// How long the program has to react to Stop before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+/// A conversation nobody continues does not keep its program running.
+const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
+/// The list of files to mention is read again after this time.
+const FILES_AGE: Duration = Duration::from_secs(10);
+const LOST_SESSION: &str = "No conversation found";
+const STOPPED: &str = "Ответ остановлен.";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChatItem {
@@ -32,6 +47,9 @@ pub struct ChatItem {
     pub item: Item,
     #[serde(skip)]
     blocks: OnceCell<Vec<Block>>,
+    /// Grows when the item changes, so that what was measured can be measured again.
+    #[serde(skip)]
+    pub version: u32,
 }
 
 impl ChatItem {
@@ -42,7 +60,7 @@ impl ChatItem {
 }
 
 fn default_access() -> ChatAccess {
-    ChatAccess::Auto
+    ChatAccess::Ask
 }
 
 fn default_effort() -> ChatEffort {
@@ -72,6 +90,79 @@ pub struct Chat {
     pub items: Vec<ChatItem>,
 }
 
+/// The program is waiting for the user to decide something.
+pub struct Pending {
+    pub request: Request,
+    /// What the edit would change.
+    pub diff: Option<Diff>,
+    /// For questions: the chosen options and the user's own answer to each of them.
+    pub answers: Vec<Answer>,
+    /// What the user adds when declining.
+    pub comment: String,
+}
+
+#[derive(Default, Clone)]
+pub struct Answer {
+    pub chosen: Vec<usize>,
+    pub own: String,
+}
+
+pub struct Question<'a> {
+    pub text: &'a str,
+    pub header: &'a str,
+    pub several: bool,
+    /// Names and explanations.
+    pub options: Vec<(&'a str, &'a str)>,
+}
+
+impl Pending {
+    pub fn questions(&self) -> Vec<Question<'_>> {
+        fn text<'a>(value: &'a serde_json::Value, key: &str) -> &'a str {
+            value[key].as_str().unwrap_or("")
+        }
+        fn question(value: &serde_json::Value) -> Question<'_> {
+            let options = value["options"].as_array().into_iter().flatten();
+            Question {
+                text: text(value, "question"),
+                header: text(value, "header"),
+                several: value["multiSelect"] == true,
+                options: options
+                    .map(|option| (text(option, "label"), text(option, "description")))
+                    .collect(),
+            }
+        }
+        let questions = self.request.input["questions"].as_array();
+        questions.into_iter().flatten().map(question).collect()
+    }
+
+    /// The answers in the form the program expects, or None while some are missing.
+    pub fn decision(&self) -> Option<Decision> {
+        let mut answers = Vec::new();
+        for (question, answer) in self.questions().iter().zip(&self.answers) {
+            let options = question.options.iter().enumerate();
+            let mut parts: Vec<&str> = options
+                .filter(|(i, _)| answer.chosen.contains(i))
+                .map(|(_, option)| option.0)
+                .collect();
+            let own = answer.own.trim();
+            if !own.is_empty() {
+                parts.push(own);
+            }
+            if parts.is_empty() {
+                return None;
+            }
+            answers.push((question.text.to_string(), parts.join(", ")));
+        }
+        Some(Decision::Answers(answers))
+    }
+}
+
+/// A message on its way to the program.
+pub struct Outgoing {
+    pub text: String,
+    pub attachments: Vec<PreparedImage>,
+}
+
 /// State that only exists while the program runs.
 #[derive(Default)]
 pub struct ChatRuntime {
@@ -79,23 +170,30 @@ pub struct ChatRuntime {
     pub stopping: bool,
     /// Text of the answer being received right now.
     pub streaming: String,
+    /// What the program thinks before it answers.
+    pub thinking: String,
+    /// Tool calls that have not answered yet.
+    pub active_tools: HashSet<String>,
+    /// Decisions the program is waiting for, the oldest first.
+    pub requests: VecDeque<Pending>,
+    /// Messages written during an answer, sent after it.
+    pub queue: VecDeque<Outgoing>,
     /// Unsent message.
     pub draft: String,
     /// Pictures waiting to be sent with the next message.
     pub attachments: Vec<PreparedImage>,
-    /// The program has reported the result of the current request.
-    finished: bool,
+    /// Number of the running program; what an older one still says is ignored.
+    process: Option<u64>,
+    /// Access the program was started with.
+    started_as: Option<ChatAccess>,
+    /// Counts answers, to tell whether a timer is still about the same one.
+    turn: u64,
+    /// The program has already been started for this draft.
+    prepared: bool,
+    /// The message being answered, in case it has to be sent again.
+    unanswered: Option<serde_json::Value>,
+    lost_session: bool,
     errors: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChatModel {
-    /// What is passed to the chat program.
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub hint: String,
 }
 
 pub struct Chats {
@@ -115,8 +213,15 @@ pub struct Chats {
     pub command_path: Option<String>,
     pub command_error: Option<String>,
     pub checking: bool,
-    /// Models to choose from, besides the default one.
+    /// Models added by the user, and those the program told about.
     pub models: Vec<ChatModel>,
+    known_models: Vec<ChatModel>,
+    /// What can follow `/` in a message.
+    pub commands: Vec<Command>,
+    /// The project's files, for mentioning them, and when the list was last asked for.
+    pub files: Arc<Vec<String>>,
+    files_read: Option<Instant>,
+    next_process: u64,
     pub(super) storage: JsonFile,
     pub(super) state: Arc<ChatState>,
 }
@@ -136,6 +241,11 @@ impl Chats {
             command_error: None,
             checking: false,
             models: Vec::new(),
+            known_models: Vec::new(),
+            commands: Vec::new(),
+            files: Default::default(),
+            files_read: None,
+            next_process: 1,
             storage,
             state: Default::default(),
         }
@@ -157,6 +267,18 @@ impl Chats {
 
     pub fn get(&self, id: &str) -> Option<&Chat> {
         self.list().iter().find(|chat| chat.id == id)
+    }
+
+    /// Models to choose from, besides the default one.
+    pub fn model_options(&self) -> impl Iterator<Item = &ChatModel> {
+        let added = self.models.iter();
+        let added = added.filter(|m| !self.known_models.iter().any(|known| known.id == m.id));
+        self.known_models.iter().chain(added)
+    }
+
+    /// Whether the program is waiting for the user's decision.
+    pub fn is_waiting(&self, id: &str) -> bool {
+        self.runtime(id).is_some_and(|rt| !rt.requests.is_empty())
     }
 
     pub fn is_configured(&self) -> bool {
@@ -193,6 +315,7 @@ impl Chats {
                 id: item_id,
                 item,
                 blocks: OnceCell::new(),
+                version: 0,
             });
             chat.updated_at = now_ms();
             self.next_item += 1;
@@ -232,73 +355,99 @@ impl Chats {
         }
     }
 
-    /// Applies what the program printed about the current request.
-    fn receive(&mut self, project: &str, id: &str, event: TaskEvent) {
-        let TaskEvent::Lines { lines } = event else {
+    /// The chat's state, if this is the program that is running for it now.
+    fn current_runtime(&mut self, id: &str, process: u64) -> Option<&mut ChatRuntime> {
+        let rt = self.runtime.get_mut(id);
+        rt.filter(|rt| rt.process == Some(process))
+    }
+
+    fn tool_result(&mut self, project: &str, id: &str, tool: &str, change: impl FnOnce(&mut Item)) {
+        let Some(chat) = self.find_mut(project, id) else {
             return;
         };
-        for line in lines {
-            if !matches!(line.stream, Stream::Stdout) {
-                let errors = &mut self.runtime_mut(id).errors;
-                if !line.text.trim().is_empty() {
-                    errors.push(line.text);
-                    if errors.len() > MAX_ERROR_LINES {
-                        errors.remove(0);
-                    }
-                }
-                continue;
-            }
-            for update in interpret(&line.text) {
-                match update {
-                    // Saved at once: without it an interrupted conversation could not be
-                    // continued.
-                    Update::Session(session) => {
-                        if let Some(chat) = self.find_mut(project, id)
-                            && chat.session_id.as_ref() != Some(&session)
-                        {
-                            chat.session_id = Some(session);
-                            self.save(project);
-                        }
-                    }
-                    Update::StreamReset => self.runtime_mut(id).streaming.clear(),
-                    Update::StreamDelta(text) => self.runtime_mut(id).streaming.push_str(&text),
-                    Update::Item(item) => self.add_item(project, id, item),
-                    Update::Done => self.runtime_mut(id).finished = true,
-                }
-            }
+        let mut items = chat.items.iter_mut().rev();
+        if let Some(item) = items.find(|item| item.item.tool_id.as_deref() == Some(tool)) {
+            change(&mut item.item);
+            item.version += 1;
         }
     }
 
-    fn finish(&mut self, project: &str, id: &str, result: &AppResult<ChatRunResult>) {
+    /// The answer is over: keeps what had been written and clears what belonged to it.
+    fn end_answer(&mut self, project: &str, id: &str) {
         let Some(rt) = self.runtime.get_mut(id) else {
-            return; // the chat was removed
+            return;
         };
         let streamed = std::mem::take(&mut rt.streaming);
-        let errors = std::mem::take(&mut rt.errors).join("\n");
-        let finished = rt.finished;
         (rt.running, rt.stopping) = (false, false);
-        match result {
-            Ok(result) if result.cancelled => {
-                // Keep what had already been written when Stop was pressed.
-                if !streamed.trim().is_empty() {
-                    self.add_item(project, id, Item::new(ItemKind::Assistant, streamed));
-                }
-                self.add_item(project, id, Item::new(ItemKind::Info, "Ответ остановлен."));
-            }
-            Ok(_) if finished => {}
-            Ok(result) => {
-                let code = result.exit_code.map_or("?".into(), |code| code.to_string());
-                let text = if errors.is_empty() {
-                    format!("Программа чата завершилась с кодом {code} без ответа.")
-                } else {
-                    errors
-                };
-                self.add_item(project, id, Item::new(ItemKind::Error, text));
-            }
-            Err(e) => self.add_item(project, id, Item::new(ItemKind::Error, e.to_string())),
+        rt.turn += 1;
+        rt.thinking.clear();
+        rt.active_tools.clear();
+        rt.requests.clear();
+        rt.unanswered = None;
+        if !streamed.trim().is_empty() {
+            self.add_item(project, id, Item::new(ItemKind::Assistant, streamed));
         }
-        self.save(project);
     }
+
+    /// Shows an error, unless the program has just said the same as its answer.
+    fn add_error(&mut self, project: &str, id: &str, text: String) {
+        if let Some(chat) = self.find_mut(project, id)
+            && let Some(last) = chat.items.last_mut()
+            && last.item.kind == ItemKind::Assistant
+            && last.item.text.trim() == text.trim()
+        {
+            last.item.kind = ItemKind::Error;
+            last.version += 1;
+        } else {
+            self.add_item(project, id, Item::new(ItemKind::Error, text));
+        }
+        if self.find_mut(project, id).is_some_and(|chat| {
+            let last = chat.items.last();
+            last.is_some_and(|last| last.item.text.contains("/login"))
+        }) {
+            let hint = "Откройте терминал, запустите в нём программу чата и войдите в аккаунт. \
+                        После этого отправьте сообщение ещё раз.";
+            self.add_item(project, id, Item::new(ItemKind::Info, hint));
+        }
+    }
+
+    /// Messages that will not be sent now go back to the text box.
+    fn return_queue(&mut self, id: &str) {
+        let Some(rt) = self.runtime.get_mut(id) else {
+            return;
+        };
+        let mut texts = Vec::new();
+        let mut attachments = Vec::new();
+        for message in rt.queue.drain(..) {
+            texts.push(message.text);
+            attachments.extend(message.attachments);
+        }
+        texts.push(std::mem::take(&mut rt.draft));
+        texts.retain(|text| !text.is_empty());
+        rt.draft = texts.join("\n\n");
+        attachments.append(&mut rt.attachments);
+        rt.attachments = attachments;
+    }
+}
+
+/// What an edit that is waiting for permission would change.
+fn preview(project: &str, tool: &str, input: &serde_json::Value) -> Option<Diff> {
+    let path = Path::new(project).join(input["file_path"].as_str()?);
+    let small = !std::fs::metadata(&path).is_ok_and(|m| m.len() > 2 * 1024 * 1024);
+    let old = std::fs::read(&path).ok().filter(|_| small);
+    let old = old.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    if tool == "Write" {
+        let new = input["content"].as_str()?;
+        return Some(Diff::between(old.as_deref().unwrap_or(""), new));
+    }
+    let from = input["old_string"].as_str()?;
+    let to = input["new_string"].as_str()?;
+    let old = old.filter(|old| !from.is_empty() && old.contains(from));
+    Some(match old {
+        None => Diff::between(from, to),
+        Some(old) if input["replace_all"] == true => Diff::between(&old, &old.replace(from, to)),
+        Some(old) => Diff::between(&old, &old.replacen(from, to, 1)),
+    })
 }
 
 fn new_id() -> String {
@@ -313,7 +462,7 @@ impl Model {
         if !self.project.trusted() {
             Some("Сначала подтвердите, что доверяете проекту")
         } else if !self.chats.is_configured() {
-            Some("Сначала укажите программу чата в панели «Чаты»")
+            Some("Программа чата не найдена, см. панель «Чаты»")
         } else {
             None
         }
@@ -323,17 +472,18 @@ impl Model {
 
     /// Shows the chats of the project that has just been opened.
     pub(super) fn load_chats(&mut self) {
-        // Answers still arriving belong to the previous project; stop them.
-        let running: Vec<String> = self
-            .chats
-            .list()
-            .iter()
-            .filter(|chat| self.chats.is_running(&chat.id))
-            .map(|chat| chat.id.clone())
-            .collect();
-        for id in running {
-            self.stop_chat(&id);
+        // The programs work in the folder of the previous project.
+        let ids: Vec<String> = self.chats.list().iter().map(|c| c.id.clone()).collect();
+        for id in ids {
+            if self.chats.is_running(&id) {
+                self.chats.runtime_mut(&id).stopping = true;
+                self.chats.state.cancel(&id);
+            } else {
+                self.close_session(&id);
+            }
         }
+        self.chats.files = Default::default();
+        self.chats.files_read = None;
         self.chats.open_ids.clear();
         self.chats.current = self.project.path().map(String::from);
         let Some(project) = self.chats.current.clone() else {
@@ -380,42 +530,45 @@ impl Model {
 
     pub(super) fn restore_chat_settings(&mut self) {
         self.chats.models = self.setting("chatModels").unwrap_or_default();
-        if let Some(command) = self.setting::<String>("chatCommand") {
-            self.set_chat_command(command, false);
-        }
+        self.chats.known_models = self.setting("chatKnownModels").unwrap_or_default();
+        let command = self.setting::<String>("chatCommand").unwrap_or_default();
+        self.find_chat_program(command, false);
     }
 
+    /// An empty command means that the program is looked for in the usual places.
     pub fn set_chat_command(&mut self, command: String, notify: bool) {
         let command = command.trim().to_string();
         self.save_setting("chatCommand", &command);
+        self.find_chat_program(command, notify);
+    }
+
+    fn find_chat_program(&mut self, command: String, notify: bool) {
         self.chats.command = command.clone();
         self.chats.command_error = None;
-        if command.is_empty() {
-            self.chats.command_path = None;
-            return;
-        }
         self.chats.checking = true;
-        self.jobs
-            .spawn(chat::chat_check(command.clone()), move |model, result| {
-                if model.chats.command != command {
-                    return; // changed again meanwhile
-                }
-                model.chats.checking = false;
-                match result {
-                    Ok(path) => {
-                        if notify {
-                            model
-                                .toasts
-                                .success(format!("Программа чата найдена: {path}"));
-                        }
-                        model.chats.command_path = Some(path);
+        let wanted = command.clone();
+        let check = move || chat::chat_check(&wanted);
+        self.jobs.spawn_blocking(check, move |model, result| {
+            if model.chats.command != command {
+                return; // changed again meanwhile
+            }
+            model.chats.checking = false;
+            match result {
+                Ok(path) => {
+                    if notify {
+                        let text = format!("Программа чата найдена: {path}");
+                        model.toasts.success(text);
                     }
-                    Err(e) => {
-                        model.chats.command_path = None;
-                        model.chats.command_error = Some(e.to_string());
-                    }
+                    model.chats.command_path = Some(path);
                 }
-            });
+                Err(e) => {
+                    model.chats.command_path = None;
+                    // Nothing was asked for by name, so there is nothing to complain about.
+                    let error = (!command.is_empty()).then(|| e.to_string());
+                    model.chats.command_error = error;
+                }
+            }
+        });
     }
 
     pub fn set_chat_models(&mut self, models: Vec<ChatModel>) {
@@ -440,12 +593,15 @@ impl Model {
         if self.viewer.active == Tab::Chat(id.to_string()) {
             self.viewer.active = next.map_or(Tab::None, Tab::Chat);
         }
+        if !self.chats.is_running(id) {
+            self.close_session(id);
+        }
     }
 
     /// For the toolbar button: goes to an unused chat if there is one, otherwise starts a new one.
     pub fn new_chat(&mut self) {
         if !self.chats.is_configured() {
-            let text = "Сначала укажите программу чата в панели «Чаты» (шестерёнка)";
+            let text = "Программа чата не найдена, см. панель «Чаты»";
             self.toasts.warning(text);
             return;
         }
@@ -486,8 +642,8 @@ impl Model {
 
     /// Removes the chat from StudioLite's list. The program keeps its own copy of the session.
     pub fn remove_chat(&mut self, id: &str) {
-        self.stop_chat(id);
         self.close_chat_tab(id);
+        self.chats.state.cancel(id);
         let current = self.chats.current.clone();
         if let Some(list) = current.and_then(|path| self.chats.by_project.get_mut(&path)) {
             list.retain(|chat| chat.id != id);
@@ -496,7 +652,32 @@ impl Model {
         self.chats.save_current();
     }
 
-    pub fn update_chat(&mut self, id: &str, change: impl FnOnce(&mut Chat)) {
+    pub fn set_chat_access(&mut self, id: &str, access: ChatAccess) {
+        self.update_chat(id, |chat| chat.access = access);
+        let rt = self.chats.runtime_mut(id);
+        let read_only = |access| access == ChatAccess::ReadOnly;
+        if rt.started_as.map(read_only) == Some(read_only(access)) {
+            let mode = protocol::set_mode(access.permission_mode());
+            self.chats.state.send(id, &mode);
+        } else {
+            // What is forbidden for good is decided when the program starts.
+            self.close_session(id);
+        }
+    }
+
+    pub fn set_chat_model(&mut self, id: &str, wanted: Option<String>) {
+        let line = protocol::set_model(wanted.as_deref());
+        self.update_chat(id, |chat| chat.model = wanted);
+        self.chats.state.send(id, &line);
+    }
+
+    pub fn set_chat_effort(&mut self, id: &str, effort: ChatEffort) {
+        self.update_chat(id, |chat| chat.effort = effort);
+        let line = protocol::set_effort(effort.as_arg());
+        self.chats.state.send(id, &line);
+    }
+
+    fn update_chat(&mut self, id: &str, change: impl FnOnce(&mut Chat)) {
         if let Some(project) = self.chats.current.clone()
             && let Some(chat) = self.chats.find_mut(&project, id)
         {
@@ -531,100 +712,444 @@ impl Model {
         });
     }
 
+    /// Reads the names of the project's files, unless it was done just now.
+    pub fn load_chat_files(&mut self) {
+        let recent = |at: Instant| at.elapsed() < FILES_AGE;
+        let Some(project) = self.chats.current.clone() else {
+            return;
+        };
+        if self.chats.files_read.is_some_and(recent) {
+            return;
+        }
+        self.chats.files_read = Some(Instant::now());
+        self.jobs
+            .spawn(fs::list_files(project.clone()), move |model, files| {
+                if let Ok(files) = files
+                    && model.chats.current.as_ref() == Some(&project)
+                    && *model.chats.files != files
+                {
+                    model.chats.files = Arc::new(files);
+                }
+            });
+    }
+
+    // --- the program --------------------------------------------------------------------------
+
+    /// Starts the chat's program, which then waits for messages.
+    fn start_session(&mut self, project: &str, id: &str) {
+        let Some(chat) = self.chats.find_mut(project, id) else {
+            return;
+        };
+        let options = ChatOptions {
+            project: project.to_string(),
+            session_id: chat.session_id.clone(),
+            access: chat.access,
+            model: chat.model.clone(),
+            effort: chat.effort,
+            command: self.chats.command.clone(),
+        };
+        let process = self.chats.next_process;
+        self.chats.next_process += 1;
+        let access = options.access;
+        let rt = self.chats.runtime_mut(id);
+        rt.process = Some(process);
+        rt.started_as = Some(access);
+        rt.lost_session = false;
+        rt.errors.clear();
+        let session = self.chats.state.begin(id);
+        self.chats.state.send(id, &protocol::start());
+
+        let (event_project, event_chat) = (project.to_string(), id.to_string());
+        let events = self.jobs.channel(move |model: &mut Model, event| {
+            model.chat_event(&event_project, &event_chat, process, event);
+        });
+        let (project, id) = (project.to_string(), id.to_string());
+        let work = chat::chat_run(options, session, events);
+        self.jobs.spawn(work, move |model, result| {
+            model.session_ended(&project, &id, process, result);
+        });
+    }
+
+    /// Lets the chat's program finish. The conversation can be continued later.
+    fn close_session(&mut self, id: &str) {
+        if let Some(rt) = self.chats.runtime.get_mut(id) {
+            (rt.process, rt.started_as) = (None, None);
+        }
+        if let Some(handle) = self.chats.state.close(id) {
+            let work = async move {
+                tokio::time::sleep(STOP_GRACE).await;
+                handle.cancel();
+            };
+            self.jobs.spawn(work, |_, ()| {});
+        }
+    }
+
+    /// Gets the program ready while the first message is still being written.
+    pub fn prepare_chat(&mut self, id: &str) {
+        let Some(project) = self.chats.current.clone() else {
+            return;
+        };
+        if self.chat_blocked().is_some() {
+            return;
+        }
+        let rt = self.chats.runtime_mut(id);
+        if rt.process.is_none() && !rt.prepared {
+            rt.prepared = true;
+            self.start_session(&project, id);
+        }
+    }
+
+    fn chat_event(&mut self, project: &str, id: &str, process: u64, event: TaskEvent) {
+        let TaskEvent::Lines { lines } = event else {
+            return;
+        };
+        for line in lines {
+            let Some(rt) = self.chats.current_runtime(id, process) else {
+                return;
+            };
+            if matches!(line.stream, Stream::Stdout) {
+                for update in interpret(&line.text) {
+                    self.chat_update(project, id, update);
+                }
+            } else if !line.text.trim().is_empty() {
+                rt.errors.push(line.text);
+                if rt.errors.len() > MAX_ERROR_LINES {
+                    rt.errors.remove(0);
+                }
+            }
+        }
+    }
+
+    fn chat_update(&mut self, project: &str, id: &str, update: Update) {
+        let chats = &mut self.chats;
+        match update {
+            Update::Ready { commands, models } => {
+                chats.commands = commands;
+                if !models.is_empty() && chats.known_models != models {
+                    chats.known_models = models;
+                    let models = self.chats.known_models.clone();
+                    self.save_setting("chatKnownModels", models);
+                }
+            }
+            // Saved at once: without it an interrupted conversation could not be continued.
+            Update::Session(session) => {
+                if let Some(chat) = chats.find_mut(project, id)
+                    && chat.session_id.as_ref() != Some(&session)
+                {
+                    chat.session_id = Some(session);
+                    chats.save(project);
+                }
+            }
+            Update::Mode(mode) => {
+                let access = ChatAccess::from_mode(&mode);
+                if let (Some(access), Some(chat)) = (access, chats.find_mut(project, id))
+                    && chat.access != access
+                    && chat.access != ChatAccess::ReadOnly
+                {
+                    chat.access = access;
+                    chats.save(project);
+                }
+            }
+            Update::StreamReset => {
+                let rt = chats.runtime_mut(id);
+                // The program may also start an answer by itself, when a command it left
+                // running has ended.
+                rt.running = true;
+                rt.streaming.clear();
+                rt.thinking.clear();
+            }
+            Update::StreamDelta(text) => chats.runtime_mut(id).streaming.push_str(&text),
+            Update::ThinkingDelta(text) => chats.runtime_mut(id).thinking.push_str(&text),
+            Update::Item(item) => {
+                if let Some(tool) = &item.tool_id {
+                    chats.runtime_mut(id).active_tools.insert(tool.clone());
+                }
+                chats.add_item(project, id, item);
+            }
+            Update::ToolResult {
+                id: tool,
+                text,
+                failed,
+                diff,
+            } => {
+                chats.runtime_mut(id).active_tools.remove(&tool);
+                let changed = diff.is_some();
+                chats.tool_result(project, id, &tool, |item| {
+                    (item.result, item.failed, item.diff) = (Some(text), failed, diff);
+                });
+                if changed && self.project.path() == Some(project) {
+                    self.reload_active_file();
+                }
+            }
+            Update::Request(request) => self.chat_asks(project, id, request),
+            Update::RequestGone(request) => {
+                let requests = &mut chats.runtime_mut(id).requests;
+                requests.retain(|pending| pending.request.id != request);
+            }
+            Update::Cleared => {
+                let text = "Контекст очищен: дальше чат не помнит того, что было выше.";
+                chats.add_item(project, id, Item::new(ItemKind::Info, text));
+            }
+            Update::Refused(error) => self.toasts.error("Чат", error),
+            Update::Done {
+                error: Some(error), ..
+            } if error.contains(LOST_SESSION) => {
+                // Its program ends now, see `session_ended`.
+                chats.runtime_mut(id).lost_session = true;
+                if let Some(chat) = chats.find_mut(project, id) {
+                    chat.session_id = None;
+                }
+                chats.save(project);
+            }
+            Update::Done {
+                text,
+                error,
+                aborted,
+            } => self.answer_done(project, id, text, error, aborted),
+        }
+    }
+
+    fn answer_done(
+        &mut self,
+        project: &str,
+        id: &str,
+        text: String,
+        error: Option<String>,
+        aborted: bool,
+    ) {
+        let chats = &mut self.chats;
+        chats.end_answer(project, id);
+        let good = error.is_none() && !aborted;
+        if let Some(error) = error {
+            chats.add_error(project, id, error);
+        } else if aborted {
+            chats.add_item(project, id, Item::new(ItemKind::Info, STOPPED));
+        } else if !text.trim().is_empty() {
+            chats.add_item(project, id, Item::new(ItemKind::Assistant, text));
+        }
+        chats.save(project);
+        self.refresh_after_chat(project);
+        match self.chats.runtime_mut(id).queue.pop_front() {
+            Some(message) if good => self.deliver(project, id, message),
+            Some(message) => {
+                self.chats.runtime_mut(id).queue.push_front(message);
+                self.chats.return_queue(id);
+            }
+            None => {}
+        }
+        self.close_when_idle(id);
+    }
+
+    fn close_when_idle(&mut self, id: &str) {
+        let turn = self.chats.runtime_mut(id).turn;
+        let id = id.to_string();
+        let wait = async { tokio::time::sleep(IDLE_LIMIT).await };
+        self.jobs.spawn(wait, move |model, ()| {
+            let rt = model.chats.runtime(&id);
+            if rt.is_some_and(|rt| !rt.running && rt.turn == turn) {
+                model.close_session(&id);
+            }
+        });
+    }
+
+    /// The agent may have changed files in the project.
+    fn refresh_after_chat(&mut self, project: &str) {
+        if self.project.path() == Some(project) {
+            self.refresh_git_status();
+            self.refresh_tree();
+            self.reload_active_file();
+        }
+    }
+
+    fn session_ended(&mut self, project: &str, id: &str, process: u64, result: AppResult<ChatEnd>) {
+        let Some(rt) = self.chats.current_runtime(id, process) else {
+            return; // closed, or the chat was removed
+        };
+        (rt.process, rt.started_as) = (None, None);
+        let errors = std::mem::take(&mut rt.errors).join("\n");
+        if !rt.running {
+            return;
+        }
+        if std::mem::take(&mut rt.lost_session)
+            && let Some(message) = rt.unanswered.take()
+        {
+            let text = "Программа больше не хранит этот разговор, поэтому начат новый: того, что \
+                        было выше, чат не помнит.";
+            self.chats
+                .add_item(project, id, Item::new(ItemKind::Info, text));
+            self.start_session(project, id);
+            self.chats.state.send(id, &message);
+            self.chats.runtime_mut(id).unanswered = Some(message);
+            return;
+        }
+        self.chats.end_answer(project, id);
+        match result {
+            Ok(end) if end.cancelled => {
+                self.chats
+                    .add_item(project, id, Item::new(ItemKind::Info, STOPPED));
+            }
+            Ok(end) => {
+                let code = end.exit_code.map_or("?".into(), |code| code.to_string());
+                let text = if errors.is_empty() {
+                    format!("Программа чата завершилась с кодом {code} без ответа.")
+                } else {
+                    errors
+                };
+                self.chats.add_error(project, id, text);
+            }
+            Err(e) => {
+                self.chats.add_error(project, id, e.to_string());
+                self.toasts.error("Чат", e);
+            }
+        }
+        self.chats.return_queue(id);
+        self.chats.save(project);
+        self.refresh_after_chat(project);
+    }
+
+    // --- decisions ----------------------------------------------------------------------------
+
+    fn chat_asks(&mut self, project: &str, id: &str, request: Request) {
+        let mut pending = Pending {
+            request,
+            diff: None,
+            answers: Vec::new(),
+            comment: String::new(),
+        };
+        pending.answers = vec![Answer::default(); pending.questions().len()];
+        let request = &pending.request;
+        if matches!(request.tool.as_str(), "Edit" | "Write") {
+            let (project, tool) = (project.to_string(), request.tool.clone());
+            let (input, wanted) = (request.input.clone(), request.id.clone());
+            let chat = id.to_string();
+            self.jobs.spawn_blocking(
+                move || preview(&project, &tool, &input),
+                move |model, diff| {
+                    let mut requests = model.chats.runtime_mut(&chat).requests.iter_mut();
+                    if let Some(pending) = requests.find(|p| p.request.id == wanted) {
+                        pending.diff = diff;
+                    }
+                },
+            );
+        }
+        self.chats.runtime_mut(id).requests.push_back(pending);
+        if self.viewer.active != Tab::Chat(id.to_string())
+            && let Some(chat) = self.chats.get(id)
+        {
+            let text = format!("Чат «{}» ждёт вашего ответа", chat.title);
+            self.toasts.warning(text);
+        }
+    }
+
+    /// Applies a line as if the chat's program had printed it.
+    #[cfg(test)]
+    pub fn ask_for_test(&mut self, id: &str, line: &str) {
+        let project = self.chats.current.clone().unwrap();
+        for update in interpret(line) {
+            self.chat_update(&project, id, update);
+        }
+    }
+
+    /// Answers the oldest question of the program.
+    pub fn decide(&mut self, id: &str, decision: Decision) {
+        if let Some(pending) = self.chats.runtime_mut(id).requests.pop_front() {
+            let line = pending.request.respond(&decision);
+            self.chats.state.send(id, &line);
+        }
+    }
+
+    // --- messages -----------------------------------------------------------------------------
+
     /// Whether the chat's draft can be sent.
     pub fn can_send(&self, id: &str) -> bool {
         self.chat_blocked().is_none()
             && self.chats.runtime(id).is_some_and(|rt| {
-                !rt.running && !(rt.draft.trim().is_empty() && rt.attachments.is_empty())
+                !rt.stopping && !(rt.draft.trim().is_empty() && rt.attachments.is_empty())
             })
     }
 
-    /// Sends the chat's draft.
+    /// Sends the chat's draft, or keeps it until the current answer is over.
     pub fn send_message(&mut self, id: &str) {
         let Some(project) = self.chats.current.clone().filter(|_| self.can_send(id)) else {
             return;
         };
         let rt = self.chats.runtime_mut(id);
-        let prompt = std::mem::take(&mut rt.draft).trim().to_string();
-        let attachments = std::mem::take(&mut rt.attachments);
-        (rt.running, rt.stopping, rt.finished) = (true, false, false);
-        rt.streaming.clear();
-        rt.errors.clear();
+        let message = Outgoing {
+            text: std::mem::take(&mut rt.draft).trim().to_string(),
+            attachments: std::mem::take(&mut rt.attachments),
+        };
+        if rt.running {
+            rt.queue.push_back(message);
+        } else {
+            self.deliver(&project, id, message);
+        }
+    }
 
-        let mut item = Item::new(ItemKind::User, prompt.clone());
+    /// Takes a waiting message back into the text box.
+    pub fn unqueue(&mut self, id: &str, index: usize) {
+        let rt = self.chats.runtime_mut(id);
+        if let Some(message) = rt.queue.remove(index) {
+            let texts = [message.text, std::mem::take(&mut rt.draft)];
+            let texts = texts.into_iter().filter(|text| !text.is_empty());
+            rt.draft = texts.collect::<Vec<_>>().join("\n\n");
+            rt.attachments.extend(message.attachments);
+        }
+    }
+
+    fn deliver(&mut self, project: &str, id: &str, message: Outgoing) {
+        let mut item = Item::new(ItemKind::User, message.text.clone());
         // Only the small previews are kept in the history, not the full pictures.
-        item.images = attachments
+        let previews = message
+            .attachments
             .iter()
-            .map(|image| image.preview.clone())
-            .collect();
-        let Some(chat) = self.chats.find_mut(&project, id) else {
+            .map(|image| image.preview.clone());
+        item.images = previews.collect();
+        let Some(chat) = self.chats.find_mut(project, id) else {
             return;
         };
         if chat.items.is_empty() {
-            let first_line = prompt.lines().next().unwrap_or("Изображение");
+            let first_line = message.text.lines().next().unwrap_or("Изображение");
             chat.title = shorten(first_line, MAX_TITLE_CHARS);
         }
-        let (session, access) = (chat.session_id.clone(), chat.access);
-        let (model, effort) = (chat.model.clone(), chat.effort);
-        self.chats.add_item(&project, id, item);
-        self.chats.save(&project);
+        self.chats.add_item(project, id, item);
+        self.chats.save(project);
 
-        let images = attachments.into_iter().map(|image| image.image).collect();
-        let command = self.chats.command.clone();
-        let state = self.chats.state.clone();
-        let (event_project, event_chat) = (project.clone(), id.to_string());
-        let events = self.jobs.channel(move |model: &mut Model, event| {
-            model.chats.receive(&event_project, &event_chat, event);
-        });
-        let id = id.to_string();
-        let (work_project, work_id) = (project.clone(), id.clone());
-        let work = async move {
-            chat::chat_send(
-                work_project,
-                work_id,
-                command,
-                prompt,
-                Some(images),
-                session,
-                access,
-                model,
-                Some(effort),
-                events,
-                &state,
-            )
-            .await
+        let images = message.attachments.into_iter().map(|image| image.image);
+        let images: Vec<_> = images.collect();
+        let line = match chat::user_message(&message.text, &images) {
+            Ok(line) => line,
+            Err(e) => {
+                self.chats.add_error(project, id, e.to_string());
+                return self.chats.save(project);
+            }
         };
-        self.jobs.spawn(work, move |model, result| {
-            model.chats.finish(&project, &id, &result);
-            if let Err(e) = result {
-                model.toasts.error("Чат", e);
-            }
-            // The agent may have changed files in the project.
-            if model.project.path() == Some(&project) {
-                model.refresh_git_status();
-                model.refresh_tree();
-                model.reload_active_file();
-            }
-        });
+        let rt = self.chats.runtime_mut(id);
+        (rt.running, rt.stopping, rt.prepared) = (true, false, false);
+        rt.turn += 1;
+        rt.streaming.clear();
+        rt.thinking.clear();
+        if rt.process.is_none() || !self.chats.state.send(id, &line) {
+            self.start_session(project, id);
+            self.chats.state.send(id, &line);
+        }
+        self.chats.runtime_mut(id).unanswered = Some(line);
     }
 
     pub fn stop_chat(&mut self, id: &str) {
-        let running = self
-            .chats
-            .runtime
-            .get_mut(id)
-            .filter(|rt| rt.running && !rt.stopping);
-        let Some(rt) = running else {
+        let rt = self.chats.runtime.get_mut(id);
+        let Some(rt) = rt.filter(|rt| rt.running && !rt.stopping) else {
             return;
         };
         rt.stopping = true;
-        let state = self.chats.state.clone();
-        let chat = id.to_string();
-        let work = async move { (chat::chat_stop(chat.clone(), &state).await, chat) };
-        self.jobs.spawn(work, |model, (result, id)| {
-            if let Err(e) = result {
-                model.chats.runtime_mut(&id).stopping = false;
-                model.toasts.error("Чат", e);
+        rt.requests.clear();
+        let turn = rt.turn;
+        self.chats.state.send(id, &protocol::interrupt());
+        let id = id.to_string();
+        let wait = async { tokio::time::sleep(STOP_GRACE).await };
+        self.jobs.spawn(wait, move |model, ()| {
+            let rt = model.chats.runtime(&id);
+            if rt.is_some_and(|rt| rt.stopping && rt.turn == turn) {
+                model.chats.state.cancel(&id);
             }
         });
     }
@@ -640,12 +1165,10 @@ impl Model {
             .filter(|(_, id)| self.chats.is_running(id))
             .collect();
         for (project, id) in running {
-            let result = ChatRunResult {
-                exit_code: None,
-                cancelled: true,
-                duration_ms: 0,
-            };
-            self.chats.finish(&project, &id, &Ok(result));
+            self.chats.end_answer(&project, &id);
+            self.chats
+                .add_item(&project, &id, Item::new(ItemKind::Info, STOPPED));
+            self.chats.save(&project);
         }
     }
 }

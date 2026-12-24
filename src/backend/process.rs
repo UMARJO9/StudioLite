@@ -261,13 +261,14 @@ pub async fn run_streaming(
     run_streaming_with_input(cmd, program, handle, out, None).await
 }
 
-/// Like `run_streaming`, but first writes `input` to the process's stdin and closes it.
+/// Like `run_streaming`, but everything received from `input` is written to the process's stdin,
+/// which is closed once all senders are gone.
 pub async fn run_streaming_with_input(
     mut cmd: Command,
     program: &str,
     handle: &TaskHandle,
     out: &TaskOutput,
-    input: Option<Vec<u8>>,
+    input: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
 ) -> AppResult<ExitStatus> {
     handle.check()?;
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -285,10 +286,14 @@ pub async fn run_streaming_with_input(
     let pid = child.id();
     *handle.pid.lock().unwrap() = pid;
 
-    if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
+    if let (Some(mut input), Some(mut stdin)) = (input, child.stdin.take()) {
         tokio::spawn(async move {
             use tokio::io::AsyncWriteExt;
-            let _ = stdin.write_all(&input).await;
+            while let Some(bytes) = input.recv().await {
+                if stdin.write_all(&bytes).await.is_err() || stdin.flush().await.is_err() {
+                    break;
+                }
+            }
             // Dropping stdin sends EOF, which is what tells the program the input is complete.
         });
     }

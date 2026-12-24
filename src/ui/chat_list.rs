@@ -136,7 +136,11 @@ impl ChatList {
         let y = rect.center().y;
         let running = model.chats.is_running(&chat.id);
         let icon = pos2(rect.left() + 17.0, y);
-        icon_or_spinner(ui, icon, icons::MESSAGE_SQUARE, 14.0, TEXT_DIM, running);
+        if model.chats.is_waiting(&chat.id) {
+            draw_icon(ui.painter(), icon, icons::CIRCLE_ALERT, 14.0, ORANGE);
+        } else {
+            icon_or_spinner(ui, icon, icons::MESSAGE_SQUARE, 14.0, TEXT_DIM, running);
+        }
         let button_width = if !hovered {
             0.0
         } else if confirming {
@@ -188,23 +192,29 @@ impl ChatList {
         let mut save = false;
         eframe::egui::Frame::new().inner_margin(10).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
+            if !model.chats.is_configured() && model.chats.command.is_empty() {
+                let text = "Claude Code на этом компьютере не найден. Установите его \
+                            (npm install -g @anthropic-ai/claude-code) и нажмите «Проверить», \
+                            либо укажите, где он лежит.";
+                ui.add(eframe::egui::Label::new(RichText::new(text).color(YELLOW)).wrap());
+            }
             let label = ui.label(RichText::new("Программа чата").color(TEXT_BRIGHT));
             ui.label(hint(
-                "Имя или полный путь консольной программы-агента, установленной на этом \
-                 компьютере. Хранится только в локальных настройках.",
+                "Обычно находится сама. Заполните, только если нужна другая: имя программы или \
+                 полный путь к ней.",
             ));
             let command = TextEdit::singleline(&mut form.command)
-                .hint_text("имя программы или /полный/путь")
+                .hint_text("искать автоматически")
                 .margin(vec2(7.0, 5.0))
                 .desired_width(f32::INFINITY);
             let response = ui.add(command).labelled_by(label.id);
             let enter = ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));
             save |= response.lost_focus() && enter;
             ui.add_space(4.0);
-            let label = ui.label(RichText::new("Модели для выбора").color(TEXT_BRIGHT));
+            let label = ui.label(RichText::new("Дополнительные модели").color(TEXT_BRIGHT));
             ui.label(hint(
-                "По одной в строке: идентификатор | название | пояснение. Пустой список — \
-                 используется модель программы по умолчанию.",
+                "Необязательно: список моделей приходит от программы. По одной в строке: \
+                 идентификатор | название | пояснение.",
             ));
             let models = TextEdit::multiline(&mut form.models)
                 .hint_text("идентификатор | название | пояснение")
@@ -222,11 +232,13 @@ impl ChatList {
                         .color(GREEN),
                 );
             }
-            let ready = !model.chats.checking && !form.command.trim().is_empty();
+            let ready = !model.chats.checking;
             let text = if model.chats.checking {
                 "Проверка…"
-            } else {
+            } else if model.chats.is_configured() {
                 "Сохранить"
+            } else {
+                "Проверить"
             };
             save |= Button::text(text)
                 .primary()

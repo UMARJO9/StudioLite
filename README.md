@@ -40,42 +40,31 @@ StudioLite не заменяет редактор кода. Он закрыва�
 - **JDK** для Gradle. Если `JAVA_HOME` не задан и `java` не найдена, используется JDK из установленной Android Studio.
 - Проект с Gradle wrapper (`gradlew`). Сборка и запуск рассчитаны на модуль `app`.
 
-## Новая версия: только Rust, без WebView
+## Запуск из исходников
 
-В папке `native/` лежит та же программа, целиком написанная на Rust. Окно она рисует сама ([egui](https://github.com/emilk/egui)), поэтому не зависит от системного WebView, Node.js и Tauri. Нужен только [Rust](https://www.rust-lang.org/tools/install).
+Нужен только [Rust](https://www.rust-lang.org/tools/install).
 
 ```sh
 cd native
-cargo run --release               # запустить
-cargo test                        # проверки, включая клики по интерфейсу
-./package-macos.sh                # собрать StudioLite.app и .dmg (на macOS)
+cargo run --release
 ```
 
-На Windows и Linux готовая программа — один файл: `native/target/release/StudioLite`. При первом запуске настройки и чаты копируются из прежней версии, её собственные данные не меняются.
-
-Пока новая версия проверяется, прежняя (Tauri + Vue) остаётся в репозитории. Разделы ниже — о ней.
-
-## Запуск из исходников
-
-Понадобятся [Node.js](https://nodejs.org/), [Rust](https://www.rust-lang.org/tools/install) и [системные зависимости Tauri](https://tauri.app/start/prerequisites/) для вашей ОС.
+Собрать `StudioLite.app` и `.dmg` на macOS:
 
 ```sh
-npm install
-npm run tauri dev
+./package-macos.sh
 ```
 
-Собрать установочный пакет:
+На Windows и Linux готовая программа — один файл, `native/target/release/StudioLite`.
 
-```sh
-npm run tauri build
-```
+Настройки и чаты версии 0.1 при первом запуске копируются сами.
 
 ## Проверки
 
 ```sh
-npm run build                     # проверка типов и сборка интерфейса
-npm test                          # тесты интерфейса
-cd src-tauri && cargo test        # тесты backend
+cd native
+cargo test                        # включая клики по интерфейсу
+cargo clippy --all-targets
 ```
 
 ## Платформы
@@ -84,9 +73,9 @@ cd src-tauri && cargo test        # тесты backend
 
 ## Как устроено
 
-- **Интерфейс** — Vue 3, TypeScript, Pinia (`src/`).
-- **Backend** — Rust на Tauri 2 (`src-tauri/`).
-- Внешние программы (git, Gradle, adb, emulator) запускаются только из Rust с фиксированным набором аргументов. Исключение — программа чата: её имя или путь задаёте вы в настройках, аргументы и для неё фиксированы.
+- Программа целиком написана на Rust и рисует окно сама с помощью [egui](https://github.com/emilk/egui), без WebView.
+- `native/src/ui/` — интерфейс, `model/` — состояние программы, `backend/` — git, Gradle, adb, файлы и чат, `text/` — подсветка, Markdown, граф коммитов.
+- Внешние программы (git, Gradle, adb, emulator) запускаются с фиксированным набором аргументов. Исключение — программа чата: её имя или путь задаёте вы в настройках, аргументы и для неё фиксированы.
 - Сборка и чат выполняют код из проекта, поэтому включаются только после подтверждения, что вы доверяете проекту. До этого не используется и `sdk.dir` из его `local.properties`.
 - На macOS и Linux приложение, запущенное не из терминала, берёт для Gradle переменные окружения из вашего shell (например, `.zshrc`). Они читаются один раз за запуск.
 - Данные обновляются по фокусу окна, после задач и по кнопке — фоновых опросов нет.

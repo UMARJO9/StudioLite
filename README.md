@@ -40,6 +40,21 @@ StudioLite не заменяет редактор кода. Он закрыва�
 - **JDK** для Gradle. Если `JAVA_HOME` не задан и `java` не найдена, используется JDK из установленной Android Studio.
 - Проект с Gradle wrapper (`gradlew`). Сборка и запуск рассчитаны на модуль `app`.
 
+## Новая версия: только Rust, без WebView
+
+В папке `native/` лежит та же программа, целиком написанная на Rust. Окно она рисует сама ([egui](https://github.com/emilk/egui)), поэтому не зависит от системного WebView, Node.js и Tauri. Нужен только [Rust](https://www.rust-lang.org/tools/install).
+
+```sh
+cd native
+cargo run --release               # запустить
+cargo test                        # проверки, включая клики по интерфейсу
+./package-macos.sh                # собрать StudioLite.app и .dmg (на macOS)
+```
+
+На Windows и Linux готовая программа — один файл: `native/target/release/StudioLite`. При первом запуске настройки и чаты копируются из прежней версии, её собственные данные не меняются.
+
+Пока новая версия проверяется, прежняя (Tauri + Vue) остаётся в репозитории. Разделы ниже — о ней.
+
 ## Запуск из исходников
 
 Понадобятся [Node.js](https://nodejs.org/), [Rust](https://www.rust-lang.org/tools/install) и [системные зависимости Tauri](https://tauri.app/start/prerequisites/) для вашей ОС.

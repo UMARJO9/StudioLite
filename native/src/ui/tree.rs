@@ -75,8 +75,8 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
         draw_icon(painter, pos2(left + 7.0, y), arrow, 13.0, TEXT_DIM);
     }
     let (icon, icon_color) = match (entry.is_dir, row.expanded) {
-        (true, true) => (icons::FOLDER_OPEN, BLUE),
-        (true, false) => (icons::FOLDER, BLUE),
+        (true, true) => (icons::FOLDER_OPEN, TEXT_DIM),
+        (true, false) => (icons::FOLDER, TEXT_DIM),
         (false, _) => (icons::FILE, TEXT_DIM),
     };
     draw_icon(painter, pos2(left + 23.0, y), icon, 14.0, icon_color);

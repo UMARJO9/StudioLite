@@ -724,7 +724,7 @@ fn copy_menu(ui: &Ui, rect: Rect, item: &ChatItem) {
             .kind(eframe::egui::PopupKind::Menu)
             .open_memory(clicked.then_some(SetOpenCommand::Bool(true)))
             .show(|ui| {
-                ui.set_width(200.0);
+                ui.set_width(230.0);
                 let row = MenuRow {
                     icon: Some(icons::COPY),
                     ..MenuRow::new("Копировать сообщение")

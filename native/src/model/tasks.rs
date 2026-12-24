@@ -1,0 +1,269 @@
+//! Building, running and packaging the project.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use super::Model;
+use crate::backend::android::DeviceState;
+use crate::backend::error::AppResult;
+use crate::backend::gradle::{self, PackageVariant, RunTarget, TaskResult};
+use crate::backend::process::{self, TaskEvent, TaskState};
+use crate::text::console_level::Level;
+use crate::text::time;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskKind {
+    Build,
+    Run,
+    Clean,
+    StopDaemon,
+    PackageDebug,
+    PackageRelease,
+}
+
+impl TaskKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Build => "Build",
+            Self::Run => "Run",
+            Self::Clean => "Clean",
+            Self::StopDaemon => "Stop Gradle",
+            Self::PackageDebug => "Debug APK",
+            Self::PackageRelease => "Release APK + AAB",
+        }
+    }
+}
+
+/// What the main split button does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum MainAction {
+    Build,
+    #[default]
+    Run,
+}
+
+impl MainAction {
+    pub fn kind(self) -> TaskKind {
+        match self {
+            Self::Build => TaskKind::Build,
+            Self::Run => TaskKind::Run,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Success,
+    Failed,
+    Cancelled,
+    /// The task could not be carried out at all.
+    Error,
+}
+
+pub struct RunningTask {
+    pub kind: TaskKind,
+    pub started: Instant,
+    pub stage: String,
+    pub stopping: bool,
+}
+
+pub struct FinishedTask {
+    pub kind: TaskKind,
+    pub outcome: Outcome,
+    pub duration_ms: u64,
+}
+
+#[derive(Default)]
+pub struct Tasks {
+    pub running: Option<RunningTask>,
+    pub last: Option<FinishedTask>,
+    /// Remembered between sessions.
+    pub main_action: MainAction,
+    pub(super) state: Arc<TaskState>,
+}
+
+const UNSIGNED: &str = "Файлы не подписаны: установить или опубликовать их нельзя. \
+                        Настройте signingConfig для release в проекте";
+
+impl Model {
+    pub(super) fn restore_main_action(&mut self) {
+        self.tasks.main_action = self.setting("lastAction").unwrap_or_default();
+    }
+
+    /// Why a task of this kind cannot start right now, or None if it can.
+    pub fn task_blocked(&self, kind: TaskKind) -> Option<String> {
+        let reason = if self.tasks.running.is_some() {
+            "Дождитесь завершения текущей задачи"
+        } else if self.project.info.is_none() {
+            "Сначала откройте проект"
+        } else if !self.project.trusted() {
+            "Сначала подтвердите, что доверяете проекту"
+        } else if self.project.info.as_ref().is_some_and(|info| !info.has_gradlew) {
+            "В проекте нет gradlew"
+        } else if kind != TaskKind::Run {
+            return None;
+        } else {
+            match (self.devices.selected().map(|d| d.state), self.devices.missing()) {
+                (None, Some(name)) => {
+                    return Some(format!(
+                        "«{name}» не подключено. Подключите его или выберите другое устройство"
+                    ));
+                }
+                (None, None) => "Выберите устройство",
+                (Some(DeviceState::Unauthorized), _) => "Подтвердите отладку по USB на устройстве",
+                (Some(DeviceState::Offline), _) => "Устройство не в сети",
+                (Some(DeviceState::Online | DeviceState::Stopped), _) => return None,
+            }
+        };
+        Some(reason.to_string())
+    }
+
+    fn run_target(&self) -> Option<RunTarget> {
+        let device = self.devices.selected()?;
+        if device.state == DeviceState::Stopped {
+            device.avd.clone().map(|name| RunTarget::Avd { name })
+        } else {
+            device.serial.clone().map(|serial| RunTarget::Device { serial })
+        }
+    }
+
+    pub fn start_task(&mut self, kind: TaskKind) {
+        if let Some(reason) = self.task_blocked(kind) {
+            self.toasts.warning(reason);
+            return;
+        }
+        let Some(path) = self.project.path().map(String::from) else {
+            return;
+        };
+        let target = self.run_target();
+        let action = match kind {
+            TaskKind::Build => Some(MainAction::Build),
+            TaskKind::Run => Some(MainAction::Run),
+            _ => None,
+        };
+        if let Some(action) = action {
+            self.tasks.main_action = action;
+            self.save_setting("lastAction", action);
+        }
+
+        self.tasks.last = None;
+        self.tasks.running = Some(RunningTask {
+            kind,
+            started: Instant::now(),
+            stage: String::new(),
+            stopping: false,
+        });
+        self.console.clear();
+        // Bring the output into view: its tab is closed until a task runs.
+        self.viewer.show_build();
+
+        let events = self.jobs.channel(|model, event| match event {
+            TaskEvent::Lines { lines } => model.console.append(lines),
+            TaskEvent::Stage { label } => {
+                if let Some(running) = &mut model.tasks.running {
+                    running.stage = label;
+                }
+            }
+        });
+        let state = self.tasks.state.clone();
+        let project = path.clone();
+        let work = async move {
+            match (kind, target) {
+                (TaskKind::Run, Some(target)) => {
+                    gradle::run_project(path, target, None, events, &state).await
+                }
+                (TaskKind::PackageDebug, _) => {
+                    gradle::package_project(path, PackageVariant::Debug, events, &state).await
+                }
+                (TaskKind::PackageRelease, _) => {
+                    gradle::package_project(path, PackageVariant::Release, events, &state).await
+                }
+                (TaskKind::Clean, _) => gradle::clean_project(path, events, &state).await,
+                (TaskKind::StopDaemon, _) => {
+                    gradle::stop_gradle_daemons(path, events, &state).await
+                }
+                (TaskKind::Build | TaskKind::Run, _) => {
+                    gradle::build_project(path, None, events, &state).await
+                }
+            }
+        };
+        self.jobs.spawn(work, move |model, result| model.task_finished(kind, project, result));
+    }
+
+    pub(super) fn task_finished(
+        &mut self,
+        kind: TaskKind,
+        project: String,
+        result: AppResult<TaskResult>,
+    ) {
+        let title = kind.title();
+        let started = self.tasks.running.take().map(|running| running.started);
+        let (outcome, duration_ms) = match result {
+            Ok(result) => {
+                let time = time::duration(result.duration_ms);
+                let outcome = if result.cancelled {
+                    let text = format!("{title}: остановлено через {time}");
+                    self.console.push(text, Level::Warning);
+                    Outcome::Cancelled
+                } else if result.success {
+                    self.console.push(format!("{title}: успешно за {time}"), Level::Success);
+                    self.show_packages(&project, &result);
+                    Outcome::Success
+                } else {
+                    let code = result.exit_code.map_or("?".into(), |code| code.to_string());
+                    let text = format!("{title}: ошибка (код {code}) за {time}");
+                    self.console.push(text, Level::Error);
+                    self.toasts.error(title, "завершился с ошибкой, подробности в консоли");
+                    Outcome::Failed
+                };
+                (outcome, result.duration_ms)
+            }
+            Err(e) => {
+                self.console.push(format!("{title}: {e}"), Level::Error);
+                self.toasts.error(title, e);
+                (Outcome::Error, started.map_or(0, |at| at.elapsed().as_millis() as u64))
+            }
+        };
+        self.tasks.last = Some(FinishedTask { kind, outcome, duration_ms });
+
+        // The build may have changed generated or tracked files, and Run may have booted a device.
+        self.refresh_git_status();
+        self.refresh_tree();
+        self.refresh_devices(false);
+    }
+
+    fn show_packages(&mut self, project: &str, result: &TaskResult) {
+        let Some(dir) = &result.output_dir else {
+            return;
+        };
+        if result.unsigned {
+            self.console.push(UNSIGNED.to_string(), Level::Warning);
+            self.toasts.warning(format!("{UNSIGNED}. Папка: {dir}"));
+        } else {
+            self.toasts.success(format!("Файлы собраны в {dir}"));
+        }
+        // Show the folder so the files don't have to be hunted down.
+        if self.project.path() == Some(project) {
+            self.reveal_in_file_manager(dir.clone());
+        }
+    }
+
+    pub fn stop_task(&mut self) {
+        let Some(running) = self.tasks.running.as_mut().filter(|running| !running.stopping) else {
+            return;
+        };
+        running.stopping = true;
+        let state = self.tasks.state.clone();
+        self.jobs.spawn(async move { process::stop_task(&state).await }, |model, result| {
+            if let Err(e) = result {
+                if let Some(running) = &mut model.tasks.running {
+                    running.stopping = false;
+                }
+                model.toasts.error("Stop", e);
+            }
+        });
+    }
+}

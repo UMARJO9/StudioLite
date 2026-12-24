@@ -1,0 +1,17 @@
+//! Everything that talks to the outside world: git, Gradle, adb, the chat program, files.
+//! Knows nothing about the interface.
+
+pub mod android;
+pub mod chat;
+pub mod config;
+pub mod error;
+pub mod events;
+pub mod fs;
+pub mod git;
+pub mod gradle;
+pub mod process;
+pub mod sdk;
+pub mod shell_env;
+
+#[cfg(test)]
+mod smoke;

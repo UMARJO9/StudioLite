@@ -36,6 +36,7 @@ const isBooting = (device: Device) => !!device.avd && store.booting?.avd === dev
 const buttonLabel = computed(() => {
   if (store.selected) return store.selected.name;
   if (store.loading && !store.devices.length) return 'Поиск устройств…';
+  if (store.missing && !store.error) return `${store.missing} — не подключено`;
   if (store.error) return 'Устройства недоступны';
   return 'Нет устройств';
 });

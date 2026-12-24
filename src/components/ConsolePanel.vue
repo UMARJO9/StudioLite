@@ -77,6 +77,7 @@ onMounted(stickToBottom);
         :overscan="20"
         :key-of="(line) => line.id"
         @scroll="(atBottom) => (follow = atBottom)"
+        @resize="follow && stickToBottom()"
       >
         <template #default="{ item: line }">
           <div class="line" :class="line.level">{{ line.text }}</div>

@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Hammer,
   MessageSquare,
+  ShieldAlert,
   TriangleAlert,
   X,
 } from 'lucide-vue-next';
@@ -43,6 +44,13 @@ async function refreshProjectData() {
   await Promise.all([tree.refresh(), git.refresh(), viewer.reloadActive()]);
 }
 
+// sdk.dir in local.properties may point at a different SDK for this project; it is only used
+// once the project is trusted.
+watch(
+  () => [project.path, project.trusted],
+  () => void devices.refresh(),
+);
+
 watch(
   () => project.path,
   () => {
@@ -51,8 +59,6 @@ watch(
     viewer.reset();
     void chats.loadFor(project.path);
     void refreshProjectData();
-    // sdk.dir in local.properties may point at a different SDK for this project.
-    void devices.refresh();
   },
 );
 
@@ -145,6 +151,15 @@ onBeforeUnmount(() => {
     <div v-if="project.problems.length" class="banner">
       <TriangleAlert :size="14" />
       <span>{{ project.problems.join(' ') }}</span>
+    </div>
+
+    <div v-if="project.info && !project.trusted" class="banner" role="alert">
+      <ShieldAlert :size="14" />
+      <span>
+        Сборка и чат выполняют код из проекта и пока отключены. Включайте их, только если
+        доверяете автору «{{ project.info.name }}».
+      </span>
+      <button class="btn small outlined" @click="project.trust()">Доверять проекту</button>
     </div>
 
     <div v-if="!project.info" class="empty welcome">

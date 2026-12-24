@@ -29,6 +29,12 @@ export const useDevicesStore = defineStore('devices', () => {
   const selectedId = ref<string | null>(null);
   /** AVD name of the selection, so it survives the emulator starting or stopping. */
   const selectedAvd = ref<string | null>(null);
+  const selectedName = ref<string | null>(null);
+  /**
+   * The user picked this device, as opposed to it being the first one found. Such a choice is
+   * never replaced on its own: Run must not install the app on some other device.
+   */
+  const chosen = ref(false);
 
   /** AVD being started from the selector, with its latest progress. */
   const booting = ref<{ avd: string; event: BootEvent | null } | null>(null);
@@ -36,12 +42,22 @@ export const useDevicesStore = defineStore('devices', () => {
   const running = computed(() => devices.value.filter((d) => d.state !== 'stopped'));
   const stopped = computed(() => devices.value.filter((d) => d.state === 'stopped'));
   const selected = computed(() => devices.value.find((d) => d.id === selectedId.value) ?? null);
+  /** Name of the chosen device while it is not connected. */
+  const missing = computed(() =>
+    chosen.value && !selected.value ? (selectedName.value ?? selectedId.value) : null,
+  );
 
-  function select(device: Device) {
-    if (selectedId.value === device.id && selectedAvd.value === device.avd) return;
+  function point(device: Device) {
     selectedId.value = device.id;
     selectedAvd.value = device.avd;
-    saveSetting('selectedDevice', { id: device.id, avd: device.avd });
+    selectedName.value = device.name;
+  }
+
+  /** The user's choice; remembered between sessions. */
+  function select(device: Device) {
+    point(device);
+    chosen.value = true;
+    saveSetting('selectedDevice', { id: device.id, avd: device.avd, name: device.name });
   }
 
   /** Keeps the selection pointing at the same device after the list changes. */
@@ -51,9 +67,8 @@ export const useDevicesStore = defineStore('devices', () => {
       list.find((d) => d.id === selectedId.value) ??
       // Same AVD, different state: `avd:Pixel_7` became `emulator-5554` or vice versa.
       (selectedAvd.value ? list.find((d) => d.avd === selectedAvd.value) : undefined) ??
-      list.find((d) => d.state === 'online') ??
-      list[0];
-    if (match) select(match);
+      (chosen.value ? undefined : (list.find((d) => d.state === 'online') ?? list[0]));
+    if (match) point(match);
   }
 
   async function restore(): Promise<void> {
@@ -61,14 +76,20 @@ export const useDevicesStore = defineStore('devices', () => {
     if (saved && selectedId.value === null) {
       selectedId.value = saved.id;
       selectedAvd.value = saved.avd;
+      selectedName.value = saved.name ?? saved.avd;
+      chosen.value = true;
     }
   }
+
+  /** The SDK a project points at is run to list devices, so only a trusted project has a say. */
+  const sdkProject = () => (project.trusted ? project.path : null);
 
   async function refresh(opts: { notify?: boolean } = {}): Promise<void> {
     if (loading.value) return;
     loading.value = true;
+    const from = sdkProject();
     try {
-      devices.value = await api.listDevices(project.path);
+      devices.value = await api.listDevices(from);
       error.value = null;
       reconcile();
     } catch (e) {
@@ -79,6 +100,8 @@ export const useDevicesStore = defineStore('devices', () => {
     } finally {
       loading.value = false;
     }
+    // The project changed meanwhile and may use another SDK.
+    if (sdkProject() !== from) await refresh(opts);
   }
 
   /** Starts a stopped AVD and resolves when Android has booted. */
@@ -88,7 +111,7 @@ export const useDevicesStore = defineStore('devices', () => {
     select(device);
     booting.value = { avd, event: null };
     try {
-      await api.startAvd(project.path, avd, (event) => {
+      await api.startAvd(sdkProject(), avd, (event) => {
         if (booting.value?.avd === avd) booting.value = { avd, event };
       });
       toasts.success(`Эмулятор «${device.name}» запущен`);
@@ -105,6 +128,7 @@ export const useDevicesStore = defineStore('devices', () => {
     running,
     stopped,
     selected,
+    missing,
     selectedId,
     loading,
     error,

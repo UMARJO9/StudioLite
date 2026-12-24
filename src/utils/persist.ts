@@ -13,7 +13,9 @@ export type SidebarSection = 'tree' | 'chats' | 'graph';
 
 export interface Settings {
   lastProject: string | null;
-  selectedDevice: { id: string; avd: string | null } | null;
+  /** Projects whose code the user allowed to run (build, chat). */
+  trustedProjects: string[];
+  selectedDevice: { id: string; avd: string | null; name?: string } | null;
   lastAction: 'build' | 'run';
   sidebarWidth: number;
   sidebarCollapsed: boolean;

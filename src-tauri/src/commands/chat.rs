@@ -82,6 +82,15 @@ impl ChatAccess {
             ChatAccess::Auto => "auto",
         }
     }
+
+    /// The mode alone is no guarantee: the project's or the user's settings may allow tools
+    /// in advance. A denied tool stays denied whatever they say.
+    fn denied_tools(self) -> Option<&'static str> {
+        match self {
+            ChatAccess::ReadOnly => Some("Bash,PowerShell,Edit,Write,NotebookEdit"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -307,6 +316,9 @@ pub async fn chat_send(
         "--permission-prompts",
         "none",
     ]);
+    if let Some(denied) = access.denied_tools() {
+        cmd.args(["--disallowedTools", denied]);
+    }
     if let Some(model) = model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
         if !is_valid_model(model) {
             return Err(AppError::InvalidArgument(format!("модель «{model}»")));

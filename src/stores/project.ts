@@ -9,9 +9,22 @@ import { useToastsStore } from './toasts';
 export const useProjectStore = defineStore('project', () => {
   const info = ref<ProjectInfo | null>(null);
   const opening = ref(false);
+  const trustedPaths = ref<string[]>([]);
 
   const path = computed(() => info.value?.path ?? null);
   const sep = computed(() => separatorOf(info.value?.path ?? '/'));
+
+  /**
+   * Building and chatting run code from the project (Gradle scripts, the agent's hooks and
+   * settings), so both wait until the user has said once that the project is trusted.
+   */
+  const trusted = computed(() => path.value !== null && trustedPaths.value.includes(path.value));
+
+  function trust(): void {
+    if (path.value === null || trusted.value) return;
+    trustedPaths.value = [...trustedPaths.value, path.value];
+    saveSetting('trustedProjects', trustedPaths.value);
+  }
 
   /** What is missing for the project to be fully usable; shown as a banner. */
   const problems = computed<string[]>(() => {
@@ -64,11 +77,21 @@ export const useProjectStore = defineStore('project', () => {
   }
 
   async function restore(): Promise<void> {
-    const last = await loadSetting('lastProject');
+    const [last, saved] = await Promise.all([
+      loadSetting('lastProject'),
+      loadSetting('trustedProjects'),
+    ]);
+    if (Array.isArray(saved)) {
+      trustedPaths.value = saved;
+    } else {
+      // Settings of a version without this question: the project in use has been built already.
+      trustedPaths.value = last ? [last] : [];
+      saveSetting('trustedProjects', trustedPaths.value);
+    }
     if (last) await open(last, { silent: true });
   }
 
-  return { info, path, sep, opening, problems, open, pickAndOpen, restore };
+  return { info, path, sep, opening, problems, trusted, trust, open, pickAndOpen, restore };
 });
 
 // Without this, editing the store during development leaves the old instance in use.

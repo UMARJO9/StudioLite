@@ -17,7 +17,8 @@ use crate::text::time;
 
 pub const HEIGHT: f32 = 40.0;
 
-pub fn show(ui: &mut Ui, model: &mut Model) {
+/// `history` is whether the list of chats is shown.
+pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     let rect = ui.max_rect();
     ui.painter().rect_filled(rect, 0.0, BG_PANEL);
     ui.painter()
@@ -30,19 +31,7 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
             device_selector(ui, model);
             build(ui, model);
             package(ui, model);
-            let has_project = model.project.info.is_some();
-            let hint = if has_project {
-                "Новый чат"
-            } else {
-                "Сначала откройте проект"
-            };
-            let chat = Button::icon(icons::ASTERISK, "Новый чат")
-                .icon_size(20.0)
-                .color(ORANGE)
-                .enabled(has_project);
-            if chat.hint(ui, hint).clicked() {
-                model.new_chat();
-            }
+            chat(ui, model, history);
             divider(ui);
             status(ui, model);
         });
@@ -386,6 +375,45 @@ fn package(ui: &mut Ui, model: &mut Model) {
             {
                 model.start_task(kind);
             }
+        }
+    });
+}
+
+fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
+    let has_project = model.project.info.is_some();
+    let hint = if has_project {
+        "Новый чат и история чатов"
+    } else {
+        "Сначала откройте проект"
+    };
+    let waiting = model.chats.any_waiting();
+    let button = Button::text("Чат")
+        .with_icon(icons::ASTERISK)
+        .icon_size(18.0)
+        .busy(model.chats.any_running() && !waiting)
+        .dot(waiting.then_some(ORANGE))
+        .tail(icons::CHEVRON_DOWN)
+        .outlined()
+        .enabled(has_project);
+    let response = button.hint(ui, hint);
+    Popup::menu(&response).show(|ui| {
+        ui.set_width(250.0);
+        let create = MenuRow {
+            icon: Some(icons::PLUS),
+            ..MenuRow::new("Новый чат")
+        };
+        if create.show(ui).clicked() {
+            // Without the program there is something to set up first.
+            *history |= !model.chats.is_configured();
+            model.new_chat();
+        }
+        let list = MenuRow {
+            icon: Some(icons::MESSAGE_SQUARE),
+            checked: *history,
+            ..MenuRow::new("История чатов")
+        };
+        if list.show(ui).clicked() {
+            *history = !*history;
         }
     });
 }

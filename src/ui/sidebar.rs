@@ -1,11 +1,11 @@
-//! The sidebar's sections (files, chats, git). Each one folds to its header, the ones below the
+//! The sidebar's sections (files, git). Each one folds to its header, the ones below the
 //! first open section can be resized, and they can be reordered by dragging a header.
 
 use eframe::egui::{CursorIcon, Id, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::theme::{self, *};
 use super::widgets::*;
-use super::{chat_list, graph, icons, tree};
+use super::{graph, icons, tree};
 use crate::model::Model;
 
 pub const HEADER: f32 = 28.0;
@@ -15,18 +15,16 @@ const MIN_HEIGHT: f32 = 80.0;
 #[serde(rename_all = "camelCase")]
 enum Section {
     Tree,
-    Chats,
     Graph,
 }
 
 impl Section {
-    const ALL: [Self; 3] = [Self::Tree, Self::Chats, Self::Graph];
+    const ALL: [Self; 2] = [Self::Tree, Self::Graph];
 
     /// Names of the settings for the folded state and the height.
     fn settings(self) -> (&'static str, &'static str) {
         match self {
             Self::Tree => ("treeCollapsed", "treeHeight"),
-            Self::Chats => ("chatsCollapsed", "chatsHeight"),
             Self::Graph => ("graphCollapsed", "graphHeight"),
         }
     }
@@ -34,7 +32,6 @@ impl Section {
     fn title(self) -> &'static str {
         match self {
             Self::Tree => "Проект",
-            Self::Chats => "Чаты",
             Self::Graph => "Git",
         }
     }
@@ -50,20 +47,22 @@ pub struct Sidebar {
     /// From top to bottom.
     panes: Vec<Pane>,
     dragged: Option<Section>,
-    chat_list: chat_list::ChatList,
 }
 
 impl Sidebar {
     pub fn new(model: &Model) -> Self {
-        let mut order: Vec<Section> = model.setting("sidebarOrder").unwrap_or_default();
-        if order.len() != 3 || !Section::ALL.iter().all(|section| order.contains(section)) {
+        let stored: Vec<serde_json::Value> = model.setting("sidebarOrder").unwrap_or_default();
+        // There used to be other sections, too.
+        let known = stored.into_iter().map(serde_json::from_value);
+        let mut order: Vec<Section> = known.filter_map(Result::ok).collect();
+        let count = Section::ALL.len();
+        if order.len() != count || !Section::ALL.iter().all(|section| order.contains(section)) {
             order = Section::ALL.into();
         }
         let panes = order.into_iter().map(|section| {
             let (collapsed, height) = section.settings();
             let default: f32 = match section {
                 Section::Tree => 260.0,
-                Section::Chats => 180.0,
                 Section::Graph => 280.0,
             };
             Pane {
@@ -75,7 +74,6 @@ impl Sidebar {
         Self {
             panes: panes.collect(),
             dragged: None,
-            chat_list: Default::default(),
         }
     }
 
@@ -166,7 +164,6 @@ impl Sidebar {
         let x = draw_line(ui.painter(), header.left() + 26.0, y, galley);
         let count = match section {
             Section::Tree => String::new(),
-            Section::Chats => model.chats.list().len().to_string(),
             Section::Graph => {
                 let more = if model.git.has_more { "+" } else { "" };
                 format!("{}{more}", model.git.commits.len())
@@ -204,14 +201,12 @@ impl Sidebar {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 match section {
                     Section::Tree => tree::buttons(ui, model),
-                    Section::Chats => self.chat_list.buttons(ui, model),
                     Section::Graph => graph::buttons(ui, model),
                 }
             });
         });
         area(ui, &format!("body-{title}"), body, |ui| match section {
             Section::Tree => tree::show(ui, model),
-            Section::Chats => self.chat_list.show(ui, model),
             Section::Graph => graph::show(ui, model),
         });
     }
@@ -258,7 +253,7 @@ impl Sidebar {
 mod tests {
     use super::*;
 
-    fn heights(collapsed: [bool; 3], available: f32) -> Vec<f32> {
+    fn heights(collapsed: [bool; 2], available: f32) -> Vec<f32> {
         let pane = |(section, collapsed)| Pane {
             section,
             collapsed,
@@ -268,18 +263,17 @@ mod tests {
         Sidebar {
             panes,
             dragged: None,
-            chat_list: Default::default(),
         }
         .heights(available)
     }
 
     #[test]
     fn the_first_open_section_takes_the_free_space() {
-        assert_eq!(heights([false; 3], 700.0), [300.0, 200.0, 200.0]);
-        assert_eq!(heights([true, false, false], 700.0), [HEADER, 472.0, 200.0]);
-        assert_eq!(heights([true; 3], 700.0), [HEADER; 3]);
-        // Too little space: the lower ones shrink first.
-        assert_eq!(heights([false; 3], 400.0), [80.0, 200.0, 120.0]);
-        assert_eq!(heights([false; 3], 100.0), [80.0; 3]);
+        assert_eq!(heights([false; 2], 700.0), [500.0, 200.0]);
+        assert_eq!(heights([true, false], 700.0), [HEADER, 672.0]);
+        assert_eq!(heights([true; 2], 700.0), [HEADER; 2]);
+        // Too little space: the lower one shrinks first.
+        assert_eq!(heights([false; 2], 200.0), [80.0, 120.0]);
+        assert_eq!(heights([false; 2], 100.0), [80.0; 2]);
     }
 }

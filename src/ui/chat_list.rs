@@ -1,8 +1,9 @@
-//! Sidebar section: the project's chats and the settings they need.
+//! The panel on the right: the project's chats and the settings they need.
 
 use eframe::egui::{Rect, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2};
 
 use super::icons;
+use super::sidebar::HEADER;
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::model::Model;
@@ -59,7 +60,44 @@ fn parse_models(text: &str) -> Vec<ChatModel> {
 }
 
 impl ChatList {
-    pub fn buttons(&mut self, ui: &mut Ui, model: &mut Model) {
+    /// Draws the panel. Returns whether it was closed.
+    pub fn panel(&mut self, ui: &mut Ui, model: &mut Model) -> bool {
+        let rect = ui.max_rect();
+        ui.painter().rect_filled(rect, 0.0, BG_PANEL);
+        let header = rect.with_max_y(rect.top() + HEADER);
+        let y = header.center().y;
+        let title = line(ui, "ИСТОРИЯ ЧАТОВ", theme::bold(11.0), TEXT_DIM, 200.0);
+        let x = draw_line(ui.painter(), header.left() + 12.0, y, title);
+        let count = model.chats.list().len();
+        if count > 0 {
+            let count = line(ui, &count.to_string(), theme::sans(11.0), TEXT_DIM, 60.0);
+            draw_line(ui.painter(), x + 6.0, y, count);
+        }
+        ui.painter()
+            .hline(rect.x_range(), header.bottom() - 0.5, (1.0, BORDER));
+        let buttons = header.with_min_x(header.right() - 90.0);
+        let closed = area(
+            ui,
+            "history-buttons",
+            buttons.shrink2(vec2(6.0, 0.0)),
+            |ui| {
+                let layout = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
+                ui.with_layout(layout, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    let close = Button::icon(icons::X, "Закрыть историю чатов").small();
+                    let closed = close.hint(ui, "Закрыть").clicked();
+                    self.buttons(ui, model);
+                    closed
+                })
+                .inner
+            },
+        );
+        let body = rect.with_min_y(header.bottom());
+        area(ui, "history", body, |ui| self.show(ui, model));
+        closed
+    }
+
+    fn buttons(&mut self, ui: &mut Ui, model: &mut Model) {
         let create = Button::icon(icons::PLUS, "Создать чат").small();
         if create
             .enabled(model.chats.is_configured())
@@ -82,7 +120,7 @@ impl ChatList {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, model: &mut Model) {
+    fn show(&mut self, ui: &mut Ui, model: &mut Model) {
         if self.saving && !model.chats.checking {
             self.saving = false;
             if model.chats.is_configured() {

@@ -29,7 +29,7 @@ impl Window {
         let command = std::env::current_exe().unwrap();
         files.stored(
             "settings.json",
-            &format!("{{\"chatCommand\": {command:?}}}"),
+            &format!("{{\"chatCommand\": {command:?}, \"chatHistoryOpen\": true}}"),
         );
         let mut model = files.another();
         if project {
@@ -306,7 +306,7 @@ fn the_sidebar_is_hidden_resized_and_reordered() {
     assert_eq!(model.setting::<bool>("sidebarCollapsed"), Some(true));
     assert_eq!(model.setting::<bool>("graphCollapsed"), Some(true));
     let order = model.setting::<Vec<String>>("sidebarOrder").unwrap();
-    assert_eq!(order, ["chats", "graph", "tree"]);
+    assert_eq!(order, ["graph", "tree"]);
 }
 
 /// As if the chat's program had asked for a decision.
@@ -410,4 +410,23 @@ fn files_are_suggested_after_the_at_sign() {
     input(&mut window, "r");
     assert!(!window.has(Role::ListBoxOption, "gradlew"));
     assert_eq!(draft(&mut window), "см. @shop.kt и @gr");
+}
+
+#[test]
+fn chats_are_started_and_chosen_from_the_toolbar() {
+    let mut window = Window::open("ui-history", true, true, Some(&chat("a", MESSAGE)));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.click(Role::Button, "Закрыть историю чатов");
+    assert!(!window.has(Role::ListItem, "a"));
+    window.click(Role::Button, "Чат");
+    window.click(Role::MenuItem, "История чатов");
+    window.click(Role::ListItem, "a");
+    assert!(window.model().viewer.active == Tab::Chat("a".into()));
+    assert!(window.has(Role::ListItem, "a"));
+    window.click(Role::Button, "Чат");
+    window.click(Role::MenuItem, "Новый чат");
+    assert_eq!(window.model().chats.list().len(), 2);
+    assert!(window.model().viewer.active != Tab::Chat("a".into()));
+    let open = window.model().setting::<bool>("chatHistoryOpen");
+    assert_eq!(open, Some(true));
 }

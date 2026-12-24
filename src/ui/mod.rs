@@ -31,6 +31,7 @@ use widgets::*;
 
 const SIDEBAR_MIN: f32 = 180.0;
 const CENTER_MIN: f32 = 300.0;
+const HISTORY_MIN: f32 = 200.0;
 
 pub struct App {
     pub model: Model,
@@ -38,6 +39,10 @@ pub struct App {
     sidebar_width: f32,
     sidebar_collapsed: bool,
     center: tabs::Center,
+    /// The list of chats on the right.
+    chat_list: chat_list::ChatList,
+    history_open: bool,
+    history_width: f32,
     focused: bool,
 }
 
@@ -48,6 +53,9 @@ impl App {
             sidebar_width: model.setting("sidebarWidth").unwrap_or(320.0),
             sidebar_collapsed: model.setting("sidebarCollapsed").unwrap_or(false),
             center: Default::default(),
+            chat_list: Default::default(),
+            history_open: model.setting("chatHistoryOpen").unwrap_or(false),
+            history_width: model.setting("chatHistoryWidth").unwrap_or(280.0),
             // The start is not a return to the window: everything is being loaded already.
             focused: true,
             model,
@@ -73,9 +81,11 @@ impl App {
             rest.min.y += height;
             part
         };
+        let mut history = self.history_open;
         area(ui, "toolbar", take(toolbar::HEIGHT), |ui| {
-            toolbar::show(ui, &mut self.model)
+            toolbar::show(ui, &mut self.model, &mut history)
         });
+        self.show_history(history);
         let problems = self.model.project.problems();
         if !problems.is_empty() {
             let text = problems.join(" ");
@@ -121,6 +131,13 @@ impl App {
             .save_setting("sidebarCollapsed", self.sidebar_collapsed);
     }
 
+    fn show_history(&mut self, open: bool) {
+        if open != self.history_open {
+            self.history_open = open;
+            self.model.save_setting("chatHistoryOpen", open);
+        }
+    }
+
     fn welcome(&mut self, ui: &mut Ui) {
         ui.vertical_centered(|ui| {
             ui.add_space(ui.available_height() * 0.36);
@@ -143,14 +160,36 @@ impl App {
 
     fn body(&mut self, ui: &mut Ui, rect: Rect) {
         let mut center = rect;
+        let reserved = if self.history_open { HISTORY_MIN } else { 0.0 };
         if !self.sidebar_collapsed {
-            let max = (rect.width() - CENTER_MIN).max(SIDEBAR_MIN);
+            let max = (rect.width() - CENTER_MIN - reserved).max(SIDEBAR_MIN);
             let width = self.sidebar_width.clamp(SIDEBAR_MIN, max);
             let side = rect.with_max_x(rect.left() + width);
             area(ui, "sidebar", side, |ui| {
                 self.sidebar.show(ui, &mut self.model)
             });
             center.min.x = side.right() + 1.0;
+        }
+        if self.history_open {
+            let max = (center.width() - CENTER_MIN).max(HISTORY_MIN);
+            let width = self.history_width.clamp(HISTORY_MIN, max);
+            let side = center.with_min_x(center.right() - width);
+            center.max.x = side.left() - 1.0;
+            let closed = area(ui, "chat-history", side, |ui| {
+                self.chat_list.panel(ui, &mut self.model)
+            });
+            let line = Rect::from_x_y_ranges(center.right()..=side.left(), rect.y_range());
+            let (pointer, ended) = splitter(ui, "history-width", line, true);
+            if let Some(x) = pointer {
+                self.history_width = (rect.right() - x).max(HISTORY_MIN);
+            }
+            if ended {
+                self.model
+                    .save_setting("chatHistoryWidth", self.history_width);
+            }
+            if closed {
+                self.show_history(false);
+            }
         }
         area(ui, "center", center, |ui| {
             self.center.show(ui, &mut self.model)

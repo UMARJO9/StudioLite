@@ -293,6 +293,10 @@ impl Chats {
         self.runtime.get(id).is_some_and(|rt| rt.running)
     }
 
+    pub fn any_waiting(&self) -> bool {
+        self.runtime.values().any(|rt| !rt.requests.is_empty())
+    }
+
     pub fn any_running(&self) -> bool {
         self.runtime.values().any(|rt| rt.running)
     }
@@ -462,7 +466,7 @@ impl Model {
         if !self.project.trusted() {
             Some("Сначала подтвердите, что доверяете проекту")
         } else if !self.chats.is_configured() {
-            Some("Программа чата не найдена, см. панель «Чаты»")
+            Some("Программа чата не найдена, см. «Чат» → «История чатов»")
         } else {
             None
         }
@@ -601,7 +605,7 @@ impl Model {
     /// For the toolbar button: goes to an unused chat if there is one, otherwise starts a new one.
     pub fn new_chat(&mut self) {
         if !self.chats.is_configured() {
-            let text = "Программа чата не найдена, см. панель «Чаты»";
+            let text = "Программа чата не найдена, см. «Чат» → «История чатов»";
             self.toasts.warning(text);
             return;
         }

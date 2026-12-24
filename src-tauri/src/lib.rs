@@ -2,6 +2,8 @@ mod commands;
 mod config;
 mod error;
 
+use tauri::Manager;
+
 use commands::{android, chat, fs, git, gradle, process, sdk};
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -34,6 +36,13 @@ pub fn run() {
             chat::chat_stop,
             process::stop_task,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if let tauri::RunEvent::Exit = event {
+                let mut handles = app.state::<process::TaskState>().handles();
+                handles.extend(app.state::<chat::ChatState>().handles());
+                process::shutdown(&handles);
+            }
+        });
 }

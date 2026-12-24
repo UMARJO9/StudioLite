@@ -35,6 +35,8 @@ pub struct TaskResult {
     pub serial: Option<String>,
     /// Folder the APK/AAB files were copied to (packaging only).
     pub output_dir: Option<String>,
+    /// The collected files are not signed, so they can't be installed as is (packaging only).
+    pub unsigned: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -277,9 +279,21 @@ fn version_name(project: &Path, config: &BuildConfig) -> Option<String> {
     (!safe.is_empty()).then_some(safe)
 }
 
+#[derive(Debug)]
+struct Artifacts {
+    dir: PathBuf,
+    unsigned: bool,
+}
+
+/// AGP names an APK built without a signing config `app-release-unsigned.apk`.
+fn is_unsigned_apk(path: &Path) -> bool {
+    path.file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().ends_with("-unsigned"))
+}
+
 /// Copies the built APK/AAB files to `<project>/dist/<variant>`, replacing what was there.
 /// A single file gets a readable name (`MyApp-1.2-release.apk`); split APKs keep theirs.
-fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> AppResult<PathBuf> {
+fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> AppResult<Artifacts> {
     let outputs = project.join(config.outputs_dir());
     let sources = [
         ("apk", files_with_extension(&outputs.join("apk").join(&config.variant), "apk")),
@@ -304,10 +318,15 @@ fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> 
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "app".into());
-    let base_name = match version_name(project, config) {
+    let mut base_name = match version_name(project, config) {
         Some(version) => format!("{project_name}-{version}-{}", config.variant),
         None => format!("{project_name}-{}", config.variant),
     };
+    // The AAB's own name never tells, but it shares the variant's signing config with the APK.
+    let unsigned = sources[0].1.iter().any(|apk| is_unsigned_apk(apk));
+    if unsigned {
+        base_name.push_str("-unsigned");
+    }
 
     for (extension, files) in sources {
         for source in &files {
@@ -325,7 +344,7 @@ fn collect_artifacts(project: &Path, config: &BuildConfig, out: &TaskOutput) -> 
             ));
         }
     }
-    Ok(dest)
+    Ok(Artifacts { dir: dest, unsigned })
 }
 
 async fn package_steps(
@@ -333,7 +352,7 @@ async fn package_steps(
     variant: PackageVariant,
     handle: &TaskHandle,
     out: &TaskOutput,
-    output_dir: &mut Option<PathBuf>,
+    artifacts: &mut Option<Artifacts>,
 ) -> AppResult<i32> {
     let config = BuildConfig {
         variant: variant.name().into(),
@@ -354,7 +373,7 @@ async fn package_steps(
 
     out.stage("копирование файлов");
     out.info("Готовые файлы:");
-    *output_dir = Some(collect_artifacts(project, &config, out)?);
+    *artifacts = Some(collect_artifacts(project, &config, out)?);
     Ok(0)
 }
 
@@ -370,12 +389,15 @@ pub async fn package_project(
     let guard = state.begin()?;
     let started = Instant::now();
     let (out, forwarder) = TaskOutput::start(on_event);
-    let mut output_dir = None;
-    let result = package_steps(&project, variant, &guard.handle, &out, &mut output_dir).await;
+    let mut artifacts = None;
+    let result = package_steps(&project, variant, &guard.handle, &out, &mut artifacts).await;
     drop(out);
     let _ = forwarder.await;
     let mut result = finish(result, started, None)?;
-    result.output_dir = output_dir.map(|dir| dir.to_string_lossy().into_owned());
+    if let Some(artifacts) = artifacts {
+        result.output_dir = Some(artifacts.dir.to_string_lossy().into_owned());
+        result.unsigned = artifacts.unsigned;
+    }
     Ok(result)
 }
 
@@ -546,6 +568,7 @@ fn finish(result: AppResult<i32>, started: Instant, serial: Option<String>) -> A
             duration_ms,
             serial,
             output_dir: None,
+            unsigned: false,
         }),
         Err(AppError::Cancelled) => Ok(TaskResult {
             success: false,
@@ -554,6 +577,7 @@ fn finish(result: AppResult<i32>, started: Instant, serial: Option<String>) -> A
             duration_ms,
             serial,
             output_dir: None,
+            unsigned: false,
         }),
         Err(e) => Err(e),
     }
@@ -616,7 +640,8 @@ fi
 case "$*" in
   *assembleRelease*)
     mkdir -p app/build/outputs/apk/release app/build/outputs/bundle/release
-    echo apk > app/build/outputs/apk/release/app-release-unsigned.apk
+    if [ -f signed.flag ]; then apk=app-release.apk; else apk=app-release-unsigned.apk; fi
+    echo apk > "app/build/outputs/apk/release/$apk"
     echo '{"applicationId":"com.example","elements":[{"versionName":"1.2 beta"}]}' > app/build/outputs/apk/release/output-metadata.json
     case "$*" in *bundleRelease*) echo aab > app/build/outputs/bundle/release/app-release.aab ;; esac
     ;;
@@ -679,7 +704,16 @@ echo "BUILD SUCCESSFUL in 1s"
 
         #[tokio::test]
         async fn release_package_collects_apk_and_aab_in_dist() {
-            let project = fake_project("package", &[]);
+            check_release_package("package", &["signed.flag"], "").await;
+        }
+
+        #[tokio::test]
+        async fn unsigned_release_package_says_so() {
+            check_release_package("unsigned", &[], "-unsigned").await;
+        }
+
+        async fn check_release_package(name: &str, flags: &[&str], suffix: &str) {
+            let project = fake_project(name, flags);
             let stale = project.join("dist").join("release");
             std::fs::create_dir_all(&stale).unwrap();
             std::fs::write(stale.join("old.apk"), "old").unwrap();
@@ -688,13 +722,13 @@ echo "BUILD SUCCESSFUL in 1s"
             let state = TaskState::default();
             let guard = state.begin().unwrap();
             let (out, forwarder) = TaskOutput::start(channel);
-            let mut output_dir = None;
+            let mut artifacts = None;
             let code = package_steps(
                 &project,
                 PackageVariant::Release,
                 &guard.handle,
                 &out,
-                &mut output_dir,
+                &mut artifacts,
             )
             .await
             .unwrap();
@@ -704,7 +738,8 @@ echo "BUILD SUCCESSFUL in 1s"
             assert_eq!(code, 0);
             let log = events.lock().unwrap().join("\n");
             assert!(log.contains(":app:assembleRelease :app:bundleRelease --console=plain"), "{log}");
-            let dir = output_dir.unwrap();
+            let Artifacts { dir, unsigned } = artifacts.unwrap();
+            assert_eq!(unsigned, !suffix.is_empty());
             assert_eq!(dir, project.join("dist").join("release"));
             let mut names: Vec<String> = std::fs::read_dir(&dir)
                 .unwrap()
@@ -715,8 +750,8 @@ echo "BUILD SUCCESSFUL in 1s"
             assert_eq!(
                 names,
                 vec![
-                    format!("{project_name}-1.2_beta-release.aab"),
-                    format!("{project_name}-1.2_beta-release.apk"),
+                    format!("{project_name}-1.2_beta-release{suffix}.aab"),
+                    format!("{project_name}-1.2_beta-release{suffix}.apk"),
                 ]
             );
         }
@@ -774,8 +809,7 @@ echo "BUILD SUCCESSFUL in 1s"
 
             let child: libc::pid_t = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
             tokio::time::sleep(Duration::from_millis(300)).await;
-            let alive = unsafe { libc::kill(child, 0) } == 0;
-            assert!(!alive, "grandchild `sleep` survived Stop");
+            assert!(!crate::commands::process::is_alive(child), "grandchild `sleep` survived Stop");
         }
     }
 

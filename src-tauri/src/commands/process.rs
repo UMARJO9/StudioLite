@@ -4,7 +4,7 @@
 use std::ffi::OsStr;
 use std::process::{ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tauri::ipc::Channel;
@@ -222,6 +222,10 @@ impl TaskState {
 }
 
 impl TaskState {
+    pub fn handles(&self) -> Vec<Arc<TaskHandle>> {
+        self.current.lock().unwrap().iter().cloned().collect()
+    }
+
     /// Asks the running task to stop; `run_streaming` reacts by killing its process tree.
     pub fn cancel_current(&self) -> bool {
         match self.current.lock().unwrap().as_ref() {
@@ -362,8 +366,105 @@ async fn kill_tree(pid: u32) {
     let _ = run_capture(cmd, "taskkill", Duration::from_secs(10)).await;
 }
 
+/// Stops everything still running when the app exits. The processes have their own groups,
+/// so they would otherwise outlive the window: an agent would go on editing files unseen.
+/// Blocks the calling thread; `run_streaming` does the actual stopping on the async runtime.
+pub fn shutdown(handles: &[Arc<TaskHandle>]) {
+    for handle in handles {
+        handle.cancel();
+    }
+    let running = || handles.iter().filter_map(|h| *h.pid.lock().unwrap());
+    // A little longer than Stop itself waits before it turns to SIGKILL.
+    let deadline = Instant::now() + KILL_GRACE + Duration::from_secs(1);
+    while running().next().is_some() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    #[cfg(unix)]
+    for pid in running() {
+        signal_group(pid, libc::SIGKILL);
+    }
+}
+
 /// Stops the running task. Returns false if nothing was running.
 #[tauri::command]
 pub async fn stop_task(state: tauri::State<'_, TaskState>) -> AppResult<bool> {
     Ok(state.cancel_current())
+}
+
+/// Whether a process still runs. A killed process whose parent has not collected it yet
+/// (common in containers, where PID 1 may never do so) is a zombie, not a survivor.
+#[cfg(all(test, unix))]
+pub fn is_alive(pid: libc::pid_t) -> bool {
+    if unsafe { libc::kill(pid, 0) } != 0 {
+        return false;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        // `pid (name) state ...`; the name itself may contain parentheses.
+        Ok(stat) => !stat.rsplit(')').next().is_some_and(|s| s.trim_start().starts_with('Z')),
+        Err(_) => !cfg!(target_os = "linux"),
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Starts `script`, which must print the pid to watch, then shuts down as on app exit.
+    async fn shut_down(script: &str) -> bool {
+        let lines = Arc::new(Mutex::new(String::new()));
+        let sink = lines.clone();
+        let channel = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().unwrap().push_str(&json);
+            }
+            Ok(())
+        });
+        let (out, _forwarder) = TaskOutput::start(channel);
+        let handle = Arc::new(TaskHandle::default());
+        let mut cmd = command("sh");
+        cmd.args(["-c", script]);
+        let task = {
+            let handle = handle.clone();
+            tokio::spawn(async move { run_streaming(cmd, "sh", &handle, &out).await })
+        };
+
+        let mut pid = None;
+        for _ in 0..200 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let text = lines.lock().unwrap().clone();
+            pid = text
+                .split("pid=")
+                .nth(1)
+                .and_then(|rest| rest.split(';').next())
+                .and_then(|n| n.parse::<libc::pid_t>().ok());
+            if pid.is_some() {
+                break;
+            }
+        }
+        let pid = pid.expect("the script must report a pid");
+        assert!(is_alive(pid));
+
+        tokio::task::spawn_blocking(move || shutdown(&[handle])).await.unwrap();
+        // What the app does next is exit, so everything must already be dead here.
+        let alive = is_alive(pid);
+        assert!(matches!(task.await.unwrap(), Err(AppError::Cancelled)));
+        alive
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_stops_the_whole_process_tree() {
+        assert!(!shut_down("sleep 300 & echo \"pid=$!;\"; wait").await);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_kills_a_process_that_ignores_sigterm() {
+        assert!(!shut_down("trap '' TERM; echo \"pid=$$;\"; while :; do sleep 1; done").await);
+    }
+
+    #[test]
+    fn shutdown_returns_at_once_when_nothing_runs() {
+        let started = Instant::now();
+        shutdown(&[Arc::new(TaskHandle::default())]);
+        assert!(started.elapsed() < Duration::from_millis(500));
+    }
 }

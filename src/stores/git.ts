@@ -17,12 +17,16 @@ export const useGitStore = defineStore('git', () => {
   const commits = shallowRef<Commit[]>([]);
   const hasMore = ref(false);
   const logLoading = ref(false);
+  /** Changes on reset, so a request of the previous project can't block or end the new one's. */
+  let generation = 0;
 
   function reset() {
     branch.value = null;
     statusIndex.value = emptyStatusIndex();
     commits.value = [];
     hasMore.value = false;
+    generation++;
+    logLoading.value = false;
   }
 
   /** The repo of the currently open project, or null if there is nothing to query. */
@@ -52,26 +56,28 @@ export const useGitStore = defineStore('git', () => {
     const target = repo();
     if (!target || logLoading.value) return;
     const limit = Math.max(LOG_PAGE_SIZE, commits.value.length);
+    const started = generation;
     logLoading.value = true;
     try {
       const loaded = await api.gitLog(target.path, 0, limit);
-      if (project.path !== target.path) return;
+      if (started !== generation || project.path !== target.path) return;
       commits.value = loaded;
       hasMore.value = loaded.length === limit;
     } catch (e) {
       toasts.error(e, 'Git-граф');
     } finally {
-      logLoading.value = false;
+      if (started === generation) logLoading.value = false;
     }
   }
 
   async function loadMore(): Promise<void> {
     const target = repo();
     if (!target || logLoading.value || !hasMore.value) return;
+    const started = generation;
     logLoading.value = true;
     try {
       const page = await api.gitLog(target.path, commits.value.length, LOG_PAGE_SIZE);
-      if (project.path !== target.path) return;
+      if (started !== generation || project.path !== target.path) return;
       // Refs may have moved between requests; never show the same commit twice.
       const known = new Set(commits.value.map((c) => c.hash));
       commits.value = [...commits.value, ...page.filter((c) => !known.has(c.hash))];
@@ -79,7 +85,7 @@ export const useGitStore = defineStore('git', () => {
     } catch (e) {
       toasts.error(e, 'Git-граф');
     } finally {
-      logLoading.value = false;
+      if (started === generation) logLoading.value = false;
     }
   }
 

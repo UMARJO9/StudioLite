@@ -1,5 +1,5 @@
 //! A small Markdown parser for chat answers. Covers what they actually use: headings, lists,
-//! fenced and inline code, bold, italics, quotes. Links are shown, not followed.
+//! tables, fenced and inline code, bold, italics, quotes. Links are shown, not followed.
 
 use super::highlight::Document;
 
@@ -29,7 +29,23 @@ pub enum Block {
         document: Document,
     },
     Quote(Inline),
+    Table(Table),
     Rule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Center,
+    Right,
+}
+
+/// Every row has as many cells as there are columns.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Table {
+    pub columns: Vec<Side>,
+    pub header: Vec<Inline>,
+    pub rows: Vec<Vec<Inline>>,
 }
 
 /// Position right after `marker` closes a span opened at the start of `rest`, if it does.
@@ -130,6 +146,55 @@ fn is_rule(line: &str) -> bool {
     rest.len() >= 2 && rest.iter().all(|c| *c == first)
 }
 
+/// The cells of a table row; `\\|` is a bar inside a cell. None if the line has no bars.
+fn cells(line: &str) -> Option<Vec<String>> {
+    let line = line.trim();
+    let mut cells = vec![String::new()];
+    let mut chars = line.strip_prefix('|').unwrap_or(line).chars().peekable();
+    let mut bars = line.starts_with('|');
+    let mut ended = false;
+    while let Some(c) = chars.next() {
+        ended = c == '|';
+        if ended {
+            bars = true;
+            cells.push(String::new());
+        } else if let Some(cell) = cells.last_mut() {
+            if c == '\\' && chars.next_if_eq(&'|').is_some() {
+                cell.push('|');
+            } else {
+                cell.push(c);
+            }
+        }
+    }
+    if ended {
+        cells.pop();
+    }
+    bars.then_some(cells)
+}
+
+/// The line below a table's header, such as `|:--|--:|`.
+fn column_sides(line: &str) -> Option<Vec<Side>> {
+    let side = |cell: String| {
+        let cell = cell.trim();
+        let dashes = cell.strip_prefix(':').unwrap_or(cell);
+        let dashes = dashes.strip_suffix(':').unwrap_or(dashes);
+        let valid = !dashes.is_empty() && dashes.chars().all(|c| c == '-');
+        valid.then_some(match (cell.starts_with(':'), cell.ends_with(':')) {
+            (true, true) => Side::Center,
+            (false, true) => Side::Right,
+            _ => Side::Left,
+        })
+    };
+    cells(line)?.into_iter().map(side).collect()
+}
+
+fn table_row(cells: Vec<String>, columns: usize) -> Vec<Inline> {
+    let cell = |cell: &String| parse_inline(&cell.trim().replace("<br>", "\n"));
+    let mut row: Vec<Inline> = cells.iter().map(cell).collect();
+    row.resize(columns, Inline::new());
+    row
+}
+
 pub fn parse(source: &str) -> Vec<Block> {
     let mut blocks: Vec<Block> = Vec::new();
     let mut paragraph = String::new();
@@ -143,7 +208,7 @@ pub fn parse(source: &str) -> Vec<Block> {
         }
     }
 
-    let mut lines = source.lines();
+    let mut lines = source.lines().peekable();
     while let Some(line) = lines.next() {
         if let Some(language) = fence(line) {
             flush(&mut blocks, &mut paragraph);
@@ -159,6 +224,25 @@ pub fn parse(source: &str) -> Vec<Block> {
         if line.trim().is_empty() {
             flush(&mut blocks, &mut paragraph);
             in_list = false;
+            continue;
+        }
+        if let Some(header) = cells(line)
+            && let Some(columns) = lines.peek().and_then(|next| column_sides(next))
+            && header.len() == columns.len()
+        {
+            flush(&mut blocks, &mut paragraph);
+            in_list = false;
+            lines.next();
+            let mut rows = Vec::new();
+            while let Some(row) = lines.peek().and_then(|line| cells(line)) {
+                rows.push(table_row(row, columns.len()));
+                lines.next();
+            }
+            blocks.push(Block::Table(Table {
+                header: table_row(header, columns.len()),
+                columns,
+                rows,
+            }));
             continue;
         }
         let hashes = line.len() - line.trim_start_matches('#').len();
@@ -302,6 +386,40 @@ mod tests {
             ["один", "два\nпродолжение"]
         );
         assert_eq!(numbered.len(), 2);
+    }
+
+    #[test]
+    fn parses_tables() {
+        let source = "Итог:\n| Файл | Строк |\n|:-:|--:|\n| `a\\|b` | 1 | лишнее |\n| c |\nконец";
+        let [
+            Block::Paragraph(_),
+            Block::Table(table),
+            Block::Paragraph(_),
+        ] = &parse(source)[..]
+        else {
+            panic!("{:?}", parse(source))
+        };
+        assert_eq!(table.columns, [Side::Center, Side::Right]);
+        let row = |row: &Vec<Inline>| row.iter().map(show).collect::<Vec<_>>();
+        assert_eq!(row(&table.header), ["Файл", "Строк"]);
+        assert_eq!(row(&table.rows[0]), ["<Code:a|b>", "1"]);
+        assert_eq!(row(&table.rows[1]), ["c", ""]);
+        // Without bars at the ends, and without any rows yet.
+        let table = parse("a | b\n--- | ---");
+        assert!(
+            matches!(&table[..], [Block::Table(t)] if t.columns.len() == 2 && t.rows.is_empty())
+        );
+    }
+
+    #[test]
+    fn bars_alone_do_not_make_a_table() {
+        for text in ["a | b", "a || b\nc", "a | b\n---", "a\n|---|---|", "|"] {
+            let blocks = parse(text);
+            assert!(
+                !blocks.iter().any(|b| matches!(b, Block::Table(_))),
+                "{text}"
+            );
+        }
     }
 
     #[test]

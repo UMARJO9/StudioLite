@@ -101,7 +101,7 @@ impl Model {
     }
 
     /// The SDK a project points at is run to list devices, so only a trusted project has a say.
-    fn sdk_project(&self) -> Option<String> {
+    pub(super) fn sdk_project(&self) -> Option<String> {
         self.project
             .path()
             .filter(|_| self.project.trusted())
@@ -122,6 +122,7 @@ impl Model {
                     Ok(list) => {
                         model.devices.error = None;
                         model.devices.show(list);
+                        model.restore_redirected();
                     }
                     Err(e) => {
                         model.devices.list.clear();

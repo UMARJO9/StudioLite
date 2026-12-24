@@ -56,7 +56,7 @@ impl Lines for Document {
     }
 }
 
-fn size_text(size: u64) -> String {
+pub fn size_text(size: u64) -> String {
     match size {
         0..1024 => format!("{size} Б"),
         1024..1_048_576 => format!("{:.1} КБ", size as f64 / 1024.0),

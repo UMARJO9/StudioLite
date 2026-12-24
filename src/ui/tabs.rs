@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use super::chat::ChatView;
 use super::lines::Selection;
+use super::network::NetworkView;
 use super::theme::{self, *};
 use super::widgets::*;
 use super::{console, icons, viewer};
@@ -21,6 +22,7 @@ const HEIGHT: f32 = 30.0;
 pub struct Center {
     chat: ChatView,
     console: console::ConsoleView,
+    network: NetworkView,
     /// Selected text by file path.
     files: HashMap<String, Selection>,
     /// The tab shown last; a newly selected one is scrolled into view.
@@ -48,6 +50,15 @@ fn labels(model: &Model) -> Vec<Label> {
                 icon: Some(icons::HAMMER),
                 color: None,
                 busy: model.tasks.running.is_some(),
+                preview: false,
+                tab,
+            },
+            Tab::Network => Label {
+                title: "Сеть".into(),
+                hint: "Инспектор сети".into(),
+                icon: Some(icons::ACTIVITY),
+                color: None,
+                busy: false,
                 preview: false,
                 tab,
             },
@@ -99,6 +110,7 @@ fn close(model: &mut Model, tab: &Tab) {
     match tab {
         Tab::None => {}
         Tab::Build => model.viewer.close_build(),
+        Tab::Network => model.close_network(),
         Tab::File(path) => model.viewer.close_file(path),
         Tab::Chat(id) => model.close_chat_tab(id),
     }
@@ -123,6 +135,7 @@ impl Center {
                 ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
             }),
             Tab::Build => self.console.show(ui, model),
+            Tab::Network => self.network.show(ui, model),
             Tab::File(path) => {
                 viewer::show(ui, model, self.files.entry(path.clone()).or_default());
             }
@@ -219,6 +232,7 @@ fn tab(ui: &mut Ui, label: Label, active: bool, todo: &mut Action) -> Rect {
         draw_icon(ui.painter(), button.center(), icons::X, 12.0, TEXT_DIM);
         let hint = match label.tab {
             Tab::Build => "Закрыть (откроется снова при следующей сборке)",
+            Tab::Network => "Закрыть и остановить запись",
             Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",
             _ => "Закрыть",
         };

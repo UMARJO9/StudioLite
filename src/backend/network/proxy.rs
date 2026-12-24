@@ -1,0 +1,886 @@
+//! The proxy the device's traffic goes through. It passes everything on as it is and reports
+//! what it sees. HTTPS is opened only if the application trusts the inspector's certificate;
+//! otherwise the encrypted bytes are just counted.
+
+use std::collections::HashSet;
+use std::future::Future;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{AlertDescription, ClientConfig, RootCertStore};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf, split,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinSet;
+use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+use super::certificate::{Authority, provider};
+use crate::backend::error::{AppError, AppResult};
+use crate::backend::events::Channel;
+use crate::text::http::{self, Chunks, Framing, Head, Headers};
+
+/// How much of each body is kept. The rest is passed on and only counted.
+const MAX_BODY: u64 = 2 * 1024 * 1024;
+const MAX_HEAD: usize = 256 * 1024;
+const PIECE: usize = 16 * 1024;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+/// In a tunnel the application speaks first, unless it is something other than HTTP.
+const FIRST_BYTES_TIMEOUT: Duration = Duration::from_millis(1500);
+
+pub enum Event {
+    Started {
+        id: u64,
+        at: Instant,
+        method: String,
+        scheme: &'static str,
+        /// With the port if it is not the usual one.
+        host: String,
+        /// With the query. Empty if only the encrypted connection is seen.
+        path: String,
+        headers: Headers,
+    },
+    Traffic {
+        id: u64,
+        /// From the application to the server.
+        sent: bool,
+        /// How much went over the network.
+        size: u64,
+        /// What of it belongs to the body and is kept.
+        data: Vec<u8>,
+    },
+    Responded {
+        id: u64,
+        at: Instant,
+        status: u16,
+        headers: Headers,
+    },
+    Finished {
+        id: u64,
+        at: Instant,
+        error: Option<String>,
+    },
+}
+
+pub struct Proxy {
+    events: Channel<Event>,
+    authority: Arc<Authority>,
+    connector: TlsConnector,
+    /// Whether to open HTTPS at all.
+    decrypt: AtomicBool,
+    /// Hosts whose applications did not accept the certificate; they are left alone.
+    refused: Mutex<HashSet<String>>,
+    next_id: AtomicU64,
+    /// On an emulator this computer has an address of its own.
+    emulator: bool,
+}
+
+trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
+
+/// Gives back bytes that were read ahead before going on with the connection.
+struct Replay<S> {
+    first: Vec<u8>,
+    at: usize,
+    stream: S,
+}
+
+impl<S> Replay<S> {
+    fn new(first: Vec<u8>, stream: S) -> Self {
+        Self {
+            first,
+            at: 0,
+            stream,
+        }
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for Replay<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let size = (self.first.len() - self.at).min(buf.remaining());
+        if size > 0 {
+            buf.put_slice(&self.first[self.at..self.at + size]);
+            self.at += size;
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut self.stream).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for Replay<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, buf)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+/// One side of a connection with what has been read from it but not used yet.
+struct Side<S> {
+    reader: ReadHalf<S>,
+    writer: WriteHalf<S>,
+    buffer: Vec<u8>,
+}
+
+/// Reads some more. Returns false at the end. Nothing is lost if it is dropped halfway.
+async fn fill<R: AsyncRead + Unpin>(reader: &mut R, buffer: &mut Vec<u8>) -> io::Result<bool> {
+    buffer.reserve(PIECE);
+    Ok(reader.read_buf(buffer).await? > 0)
+}
+
+fn bad(text: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, text)
+}
+
+/// Takes the head of the next message, with the empty line. None if the connection has ended.
+async fn read_head<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+) -> io::Result<Option<Vec<u8>>> {
+    let mut searched = 0;
+    loop {
+        // An empty line between messages means nothing.
+        while searched == 0 && buffer.starts_with(b"\r\n") {
+            buffer.drain(..2);
+        }
+        let from = usize::saturating_sub(searched, 3);
+        let end = buffer[from..].windows(4).position(|w| w == b"\r\n\r\n");
+        if let Some(end) = end {
+            let rest = buffer.split_off(from + end + 4);
+            return Ok(Some(std::mem::replace(buffer, rest)));
+        }
+        searched = buffer.len();
+        if buffer.len() > MAX_HEAD {
+            return Err(bad("слишком длинные заголовки"));
+        }
+        if !fill(reader, buffer).await? {
+            return match buffer.is_empty() {
+                true => Ok(None),
+                false => Err(io::ErrorKind::UnexpectedEof.into()),
+            };
+        }
+    }
+}
+
+/// Reports the traffic of one body, keeping only its beginning.
+struct Recorder<'a> {
+    proxy: &'a Proxy,
+    id: u64,
+    sent: bool,
+    kept: u64,
+}
+
+impl Recorder<'_> {
+    fn add(&mut self, size: usize, mut data: Vec<u8>) {
+        data.truncate((MAX_BODY - self.kept).min(data.len() as u64) as usize);
+        self.kept += data.len() as u64;
+        self.proxy.events.send(Event::Traffic {
+            id: self.id,
+            sent: self.sent,
+            size: size as u64,
+            data,
+        });
+    }
+}
+
+/// Passes a body on as it comes.
+async fn copy_body<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut R,
+    buffer: &mut Vec<u8>,
+    writer: &mut W,
+    framing: Framing,
+    recorder: &mut Recorder<'_>,
+) -> io::Result<()> {
+    let mut left = match framing {
+        Framing::None => return Ok(()),
+        Framing::Length(length) => length,
+        Framing::Chunked | Framing::Close => u64::MAX,
+    };
+    let mut chunks = Chunks::default();
+    while left > 0 {
+        if buffer.is_empty() && !fill(reader, buffer).await? {
+            return match framing {
+                Framing::Close => Ok(()),
+                _ => Err(io::ErrorKind::UnexpectedEof.into()),
+            };
+        }
+        let mut data = Vec::new();
+        let used = match framing {
+            Framing::Chunked => chunks
+                .feed(buffer, &mut data)
+                .map_err(|_| bad("ошибка в разбивке тела на части"))?,
+            _ => {
+                let used = left.min(buffer.len() as u64) as usize;
+                data.extend_from_slice(&buffer[..used]);
+                used
+            }
+        };
+        writer.write_all(&buffer[..used]).await?;
+        writer.flush().await?;
+        buffer.drain(..used);
+        recorder.add(used, data);
+        match framing {
+            Framing::Length(_) => left -= used as u64,
+            _ if chunks.done() => left = 0,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn explain(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::UnexpectedEof => "соединение оборвалось".into(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => "соединение сброшено".into(),
+        io::ErrorKind::ConnectionRefused => "сервер не принимает соединения".into(),
+        io::ErrorKind::TimedOut => "сервер не ответил вовремя".into(),
+        _ => error.to_string(),
+    }
+}
+
+/// Where a connection goes, once it is known.
+#[derive(Clone, PartialEq)]
+struct Target {
+    scheme: &'static str,
+    host: String,
+    port: u16,
+}
+
+impl Target {
+    fn shown_host(&self) -> String {
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        match (self.scheme, self.port) {
+            ("http", 80) | ("https", 443) => host,
+            (_, port) => format!("{host}:{port}"),
+        }
+    }
+}
+
+/// What to do with a connection after an exchange.
+enum Next {
+    Continue,
+    Close,
+    /// Another protocol from here on, such as WebSocket.
+    Switched(u64),
+}
+
+impl Proxy {
+    /// `extra_roots` are trusted besides the usual authorities.
+    pub fn new(
+        events: Channel<Event>,
+        authority: Arc<Authority>,
+        emulator: bool,
+        extra_roots: Vec<CertificateDer<'static>>,
+    ) -> AppResult<Self> {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Those installed by the user or the company.
+        roots.add_parsable_certificates(rustls_native_certs::load_native_certs().certs);
+        roots.add_parsable_certificates(extra_roots);
+        let mut config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| AppError::Network(e.to_string()))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        Ok(Self {
+            events,
+            authority,
+            connector: TlsConnector::from(Arc::new(config)),
+            decrypt: AtomicBool::new(false),
+            refused: Default::default(),
+            next_id: AtomicU64::new(1),
+            emulator,
+        })
+    }
+
+    /// Also gives another chance to the hosts that were refused: the application may have been
+    /// installed anew.
+    pub fn set_decrypt(&self, decrypt: bool) {
+        self.decrypt.store(decrypt, Ordering::Relaxed);
+        self.refused.lock().unwrap().clear();
+    }
+
+    /// Serves until dropped, together with every open connection.
+    pub async fn run(self: Arc<Self>, listener: TcpListener) {
+        let mut connections = JoinSet::new();
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    let proxy = self.clone();
+                    connections.spawn(async move { proxy.connection(stream).await });
+                }
+                // Too many open files, for example.
+                Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+            }
+            while connections.try_join_next().is_some() {}
+        }
+    }
+
+    fn started(&self, target: &Target, method: &str, path: &str, headers: Headers) -> u64 {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.events.send(Event::Started {
+            id,
+            at: Instant::now(),
+            method: method.into(),
+            scheme: target.scheme,
+            host: target.shown_host(),
+            path: path.into(),
+            headers,
+        });
+        id
+    }
+
+    fn finished(&self, id: u64, error: Option<String>) {
+        let at = Instant::now();
+        self.events.send(Event::Finished { id, at, error });
+    }
+
+    async fn connect(&self, target: &Target) -> io::Result<TcpStream> {
+        let host = match target.host.as_str() {
+            // What an emulator calls the computer it runs on.
+            "10.0.2.2" | "10.0.3.2" if self.emulator => "127.0.0.1",
+            host => host,
+        };
+        let connecting = TcpStream::connect((host, target.port));
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        let _ = stream.set_nodelay(true);
+        Ok(stream)
+    }
+
+    async fn connection(self: Arc<Self>, client: TcpStream) {
+        let _ = client.set_nodelay(true);
+        let mut client = client;
+        let mut buffer = Vec::new();
+        let Ok(Some(head)) = read_head(&mut client, &mut buffer).await else {
+            return;
+        };
+        let connect = http::parse_head(&head).and_then(|head| {
+            let (method, target) = head.request()?;
+            (method == "CONNECT").then(|| http::split_authority(target, 443))
+        });
+        match connect {
+            Some(Some((host, port))) => self.tunnel(client, buffer, host, port).await,
+            Some(None) => {}
+            None => {
+                let mut first = head;
+                first.append(&mut buffer);
+                self.serve(Replay::new(first, client), None, None).await;
+            }
+        }
+    }
+
+    /// The application asked for a connection to a server, most likely for HTTPS.
+    async fn tunnel(&self, mut client: TcpStream, mut first: Vec<u8>, host: String, port: u16) {
+        let mut target = Target {
+            scheme: "https",
+            host,
+            port,
+        };
+        let server = match self.connect(&target).await {
+            Ok(server) => server,
+            Err(e) => {
+                let id = self.started(&target, "CONNECT", "", Vec::new());
+                let answer = "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n";
+                let _ = client.write_all(answer.as_bytes()).await;
+                return self.finished(id, Some(explain(&e)));
+            }
+        };
+        let answer = b"HTTP/1.1 200 Connection Established\r\n\r\n";
+        if client.write_all(answer).await.is_err() {
+            return;
+        }
+        if first.is_empty() {
+            let reading = fill(&mut client, &mut first);
+            match tokio::time::timeout(FIRST_BYTES_TIMEOUT, reading).await {
+                Ok(Ok(true)) | Err(_) => {}
+                // Opened in advance and not needed.
+                Ok(_) => return,
+            }
+        }
+        match first.first() {
+            Some(0x16) => self.tls(client, first, target, server).await,
+            Some(byte) if byte.is_ascii_uppercase() => {
+                target.scheme = "http";
+                let client = Replay::new(first, client);
+                self.serve(client, Some(target), Some(Box::new(server)))
+                    .await;
+            }
+            _ => self.pass(client, first, target, server, None).await,
+        }
+    }
+
+    /// Lets a connection through without looking inside.
+    async fn pass(
+        &self,
+        client: TcpStream,
+        first: Vec<u8>,
+        target: Target,
+        server: TcpStream,
+        note: Option<&str>,
+    ) {
+        let id = self.started(&target, "CONNECT", "", Vec::new());
+        let client = Replay::new(first, client);
+        let (client_reader, client_writer) = split(client);
+        let (server_reader, server_writer) = split(server);
+        self.relay(
+            id,
+            client_reader,
+            client_writer,
+            server_reader,
+            server_writer,
+        )
+        .await;
+        self.finished(id, note.map(String::from));
+    }
+
+    /// Copies both ways until both sides are done, only counting.
+    async fn relay(
+        &self,
+        id: u64,
+        mut client_reader: impl AsyncRead + Unpin,
+        mut client_writer: impl AsyncWrite + Unpin,
+        mut server_reader: impl AsyncRead + Unpin,
+        mut server_writer: impl AsyncWrite + Unpin,
+    ) {
+        let up = self.count(id, true, &mut client_reader, &mut server_writer);
+        let down = self.count(id, false, &mut server_reader, &mut client_writer);
+        // An error on one side ends both.
+        let _ = tokio::try_join!(up, down);
+    }
+
+    async fn count(
+        &self,
+        id: u64,
+        sent: bool,
+        reader: &mut (impl AsyncRead + Unpin),
+        writer: &mut (impl AsyncWrite + Unpin),
+    ) -> io::Result<()> {
+        let mut buffer = Vec::with_capacity(PIECE);
+        loop {
+            buffer.clear();
+            if !fill(reader, &mut buffer).await? {
+                return writer.shutdown().await;
+            }
+            self.events.send(Event::Traffic {
+                id,
+                sent,
+                size: buffer.len() as u64,
+                data: Vec::new(),
+            });
+            writer.write_all(&buffer).await?;
+            writer.flush().await?;
+        }
+    }
+
+    /// Waits for the application's whole greeting. Returns the host it names and whether it can
+    /// speak HTTP/1.1, or None if this is not TLS after all.
+    async fn greeting(
+        client: &mut TcpStream,
+        first: &mut Vec<u8>,
+    ) -> Option<(Option<String>, bool)> {
+        let mut acceptor = rustls::server::Acceptor::default();
+        let mut fed = 0;
+        loop {
+            let mut new = &first[fed..];
+            while !new.is_empty() {
+                if acceptor.read_tls(&mut new).ok()? == 0 {
+                    return None;
+                }
+            }
+            fed = first.len();
+            if let Some(accepted) = acceptor.accept().ok()? {
+                let hello = accepted.client_hello();
+                let http1 = hello
+                    .alpn()
+                    .is_none_or(|mut protocols| protocols.any(|p| p == b"http/1.1"));
+                return Some((hello.server_name().map(String::from), http1));
+            }
+            if first.len() > MAX_HEAD || !fill(client, first).await.ok()? {
+                return None;
+            }
+        }
+    }
+
+    async fn tls(
+        &self,
+        mut client: TcpStream,
+        mut first: Vec<u8>,
+        target: Target,
+        server: TcpStream,
+    ) {
+        let refused = |host: &str| self.refused.lock().unwrap().contains(host);
+        if !self.decrypt.load(Ordering::Relaxed) || refused(&target.host) {
+            return self.pass(client, first, target, server, None).await;
+        }
+        let greeting = Self::greeting(&mut client, &mut first).await;
+        let Some((name, http1)) = greeting else {
+            return self.pass(client, first, target, server, None).await;
+        };
+        if !http1 {
+            // gRPC, for example.
+            let note = "Только HTTP/2: содержимое не показывается";
+            return self.pass(client, first, target, server, Some(note)).await;
+        }
+        let name = name.unwrap_or_else(|| target.host.clone());
+        let secured = match ServerName::try_from(name.clone()) {
+            Ok(server_name) => self.connector.connect(server_name, server).await,
+            Err(e) => Err(io::Error::new(io::ErrorKind::InvalidInput, e)),
+        };
+        let config = self.authority.server_config(&name);
+        let (server, config) = match (secured, config) {
+            (Ok(server), Ok(config)) => (server, config),
+            // The server has a certificate this computer does not trust or wants one itself.
+            // Whether to accept that is up to the application.
+            _ => {
+                let note = "Сертификат сервера не проверен: содержимое не показывается";
+                return match self.connect(&target).await {
+                    Ok(server) => self.pass(client, first, target, server, Some(note)).await,
+                    Err(e) => {
+                        let id = self.started(&target, "CONNECT", "", Vec::new());
+                        self.finished(id, Some(explain(&e)));
+                    }
+                };
+            }
+        };
+        let client = Replay::new(first, client);
+        match TlsAcceptor::from(config).accept(client).await {
+            Ok(client) => {
+                self.serve(client, Some(target), Some(Box::new(server)))
+                    .await;
+            }
+            Err(e) => {
+                let id = self.started(&target, "CONNECT", "", Vec::new());
+                let error = if is_refusal(&e) {
+                    self.refused.lock().unwrap().insert(target.host.clone());
+                    "Приложение не доверяет сертификату StudioLite. Следующие запросы к этому \
+                     серверу пойдут без расшифровки"
+                        .to_string()
+                } else {
+                    explain(&e)
+                };
+                self.finished(id, Some(error));
+            }
+        }
+    }
+
+    /// Requests and responses one after another. Without `target`, each request says itself
+    /// where it goes, as is usual for a proxy.
+    async fn serve<S: Stream>(
+        &self,
+        client: S,
+        target: Option<Target>,
+        server: Option<Box<dyn Stream>>,
+    ) {
+        let fixed = target.is_some();
+        let (reader, writer) = split(client);
+        let mut client = Side {
+            reader,
+            writer,
+            buffer: Vec::new(),
+        };
+        let side = |stream: Box<dyn Stream>| {
+            let (reader, writer) = split(stream);
+            Side {
+                reader,
+                writer,
+                buffer: Vec::new(),
+            }
+        };
+        let mut current = target;
+        let mut server = server.map(side);
+        loop {
+            // Between requests the server may close the connection. The application has to learn
+            // about it, or its next request would be lost.
+            if client.buffer.is_empty() {
+                let more = match &mut server {
+                    Some(server) => tokio::select! {
+                        biased;
+                        more = fill(&mut client.reader, &mut client.buffer) => more,
+                        _ = fill(&mut server.reader, &mut server.buffer) => Ok(false),
+                    },
+                    None => fill(&mut client.reader, &mut client.buffer).await,
+                };
+                if !more.unwrap_or(false) {
+                    break;
+                }
+            }
+            let head = read_head(&mut client.reader, &mut client.buffer).await;
+            let Ok(Some(raw)) = head else { break };
+            let Some(head) = http::parse_head(&raw) else {
+                break;
+            };
+            let Some((method, address)) = head.request() else {
+                break;
+            };
+            let (target, path) = match (&current, fixed) {
+                (Some(target), true) => (target.clone(), address.to_string()),
+                _ => match absolute(address, &head) {
+                    Some(found) => found,
+                    None => break,
+                },
+            };
+            if current.as_ref() != Some(&target) {
+                server = None;
+            }
+            let id = self.started(&target, method, &path, head.headers.clone());
+            let connected = match &mut server {
+                Some(server) => server,
+                None => match self.connect(&target).await {
+                    Ok(stream) => server.insert(side(Box::new(stream))),
+                    Err(e) => {
+                        let text = explain(&e);
+                        let answer = format!(
+                            "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\
+                             \r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                            text.len()
+                        );
+                        let _ = client.writer.write_all(answer.as_bytes()).await;
+                        let _ = client.writer.flush().await;
+                        self.finished(id, Some(text));
+                        break;
+                    }
+                },
+            };
+            let sent = http::rewrite_request(&raw, method, &path);
+            let next = self
+                .exchange(id, method, &head, sent, &mut client, connected)
+                .await;
+            current = Some(target);
+            match next {
+                Ok(Next::Continue) => self.finished(id, None),
+                Ok(Next::Close) => {
+                    self.finished(id, None);
+                    break;
+                }
+                Ok(Next::Switched(id)) => {
+                    if let Some(server) = server.take() {
+                        self.switched(id, client, server).await;
+                    }
+                    self.finished(id, None);
+                    return;
+                }
+                Err(e) => {
+                    self.finished(id, Some(explain(&e)));
+                    break;
+                }
+            }
+        }
+        let _ = client.writer.shutdown().await;
+        if let Some(mut server) = server {
+            let _ = server.writer.shutdown().await;
+        }
+    }
+
+    /// What has been read ahead belongs to the new protocol.
+    async fn switched<C: Stream, S: Stream>(&self, id: u64, client: Side<C>, server: Side<S>) {
+        let from_client = client.buffer.as_slice().chain(client.reader);
+        let from_server = server.buffer.as_slice().chain(server.reader);
+        self.relay(id, from_client, client.writer, from_server, server.writer)
+            .await;
+    }
+
+    /// One request and its response.
+    async fn exchange<C: Stream, S: Stream>(
+        &self,
+        id: u64,
+        method: &str,
+        head: &Head,
+        raw: Vec<u8>,
+        client: &mut Side<C>,
+        server: &mut Side<S>,
+    ) -> io::Result<Next> {
+        let request = http::request_framing(&head.headers);
+        let request = request.ok_or_else(|| bad("неверная длина тела запроса"))?;
+        let recorder = |sent| Recorder {
+            proxy: self,
+            id,
+            sent,
+            kept: 0,
+        };
+        let request_sent = AtomicBool::new(false);
+        let (client_reader, client_buffer) = (&mut client.reader, &mut client.buffer);
+        let (server_reader, server_buffer) = (&mut server.reader, &mut server.buffer);
+        let (client_writer, server_writer) = (&mut client.writer, &mut server.writer);
+
+        // The server may answer before it has got everything, so both go on at the same time.
+        let send = async {
+            let mut recorder = recorder(true);
+            server_writer.write_all(&raw).await?;
+            server_writer.flush().await?;
+            recorder.add(raw.len(), Vec::new());
+            copy_body(
+                client_reader,
+                client_buffer,
+                server_writer,
+                request,
+                &mut recorder,
+            )
+            .await?;
+            request_sent.store(true, Ordering::Relaxed);
+            // Notices when the application gives up waiting. What it sends next is kept.
+            loop {
+                if client_buffer.len() > MAX_HEAD {
+                    std::future::pending::<()>().await;
+                }
+                if !fill(client_reader, client_buffer).await? {
+                    let text = "приложение закрыло соединение, не дождавшись ответа";
+                    return Err::<(), _>(io::Error::other(text));
+                }
+            }
+        };
+        let receive = async {
+            let mut recorder = recorder(false);
+            loop {
+                let raw = read_head(server_reader, server_buffer).await?;
+                let raw = raw.ok_or(io::Error::from(io::ErrorKind::UnexpectedEof))?;
+                let head = http::parse_head(&raw).ok_or_else(|| bad("неверный ответ"))?;
+                let status = head.status().ok_or_else(|| bad("неверный ответ"))?;
+                let interim = status < 200 && status != 101;
+                if !interim {
+                    self.events.send(Event::Responded {
+                        id,
+                        at: Instant::now(),
+                        status,
+                        headers: head.headers.clone(),
+                    });
+                }
+                client_writer.write_all(&raw).await?;
+                client_writer.flush().await?;
+                recorder.add(raw.len(), Vec::new());
+                if interim {
+                    continue;
+                }
+                if status == 101 {
+                    return Ok(Next::Switched(id));
+                }
+                let framing = http::response_framing(method, status, &head.headers);
+                let framing = framing.ok_or_else(|| bad("неверная длина тела ответа"))?;
+                copy_body(
+                    server_reader,
+                    server_buffer,
+                    client_writer,
+                    framing,
+                    &mut recorder,
+                )
+                .await?;
+                let keep = head.keeps_alive() && framing != Framing::Close;
+                return Ok(if keep { Next::Continue } else { Next::Close });
+            }
+        };
+        let next = first_done(receive, send).await?;
+        let reusable = request_sent.load(Ordering::Relaxed) && head.keeps_alive();
+        Ok(match next {
+            Next::Continue if !reusable => Next::Close,
+            next => next,
+        })
+    }
+}
+
+/// Runs both until the response is complete. A failure to send counts only if the server says
+/// nothing either: it may have refused a large body and closed its side.
+async fn first_done(
+    receive: impl Future<Output = io::Result<Next>>,
+    send: impl Future<Output = io::Result<()>>,
+) -> io::Result<Next> {
+    tokio::pin!(receive, send);
+    tokio::select! {
+        biased;
+        next = &mut receive => next,
+        sent = &mut send => {
+            let error = sent.err().unwrap_or(io::ErrorKind::UnexpectedEof.into());
+            match error.kind() {
+                io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset => {
+                    let answer = tokio::time::timeout(Duration::from_secs(5), receive).await;
+                    answer.unwrap_or(Err(error))
+                }
+                _ => Err(error),
+            }
+        }
+    }
+}
+
+/// `http://host/path` of a request to a proxy.
+fn absolute(address: &str, head: &Head) -> Option<(Target, String)> {
+    let target = |(host, port)| Target {
+        scheme: "http",
+        host,
+        port,
+    };
+    if address.starts_with('/') {
+        // Not meant for a proxy; the host tells what was wanted.
+        let host = http::header(&head.headers, "Host")?;
+        let found = http::split_authority(host, 80)?;
+        return Some((target(found), address.to_string()));
+    }
+    let scheme = address.get(..7)?;
+    if !scheme.eq_ignore_ascii_case("http://") {
+        return None;
+    }
+    let rest = &address[7..];
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let found = http::split_authority(&rest[..end], 80)?;
+    let path = match &rest[end..] {
+        "" => "/".to_string(),
+        path if path.starts_with('?') => format!("/{path}"),
+        path => path.to_string(),
+    };
+    Some((target(found), path))
+}
+
+/// Whether the application hung up because of the certificate.
+fn is_refusal(error: &io::Error) -> bool {
+    let tls = error.get_ref().and_then(|e| e.downcast_ref());
+    match tls {
+        Some(rustls::Error::AlertReceived(alert)) => matches!(
+            alert,
+            AlertDescription::UnknownCA
+                | AlertDescription::BadCertificate
+                | AlertDescription::CertificateUnknown
+                | AlertDescription::CertificateExpired
+                | AlertDescription::UnsupportedCertificate
+                | AlertDescription::AccessDenied
+                | AlertDescription::DecryptError
+                | AlertDescription::HandshakeFailure
+                | AlertDescription::InternalError
+        ),
+        Some(_) => false,
+        // Many just close the connection.
+        None => matches!(
+            error.kind(),
+            io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::BrokenPipe
+                | io::ErrorKind::ConnectionAborted
+        ),
+    }
+}
+
+#[cfg(test)]
+#[path = "proxy_tests.rs"]
+mod tests;

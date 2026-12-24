@@ -177,6 +177,8 @@ impl Model {
                 if let Some(running) = &mut model.tasks.running {
                     running.stage = label;
                 }
+                // The application that is about to start may trust the inspector.
+                model.network.retry_https();
             }
         });
         let state = self.tasks.state.clone();

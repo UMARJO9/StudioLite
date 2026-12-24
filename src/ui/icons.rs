@@ -1,5 +1,7 @@
 //! Icons: a subset of Lucide (see `assets/fonts`), drawn as text in the `icons` font.
 
+pub const ACTIVITY: char = '\u{e038}';
+pub const ARROW_DOWN: char = '\u{e042}';
 pub const ARROW_DOWN_TO_LINE: char = '\u{e455}';
 pub const ARROW_UP: char = '\u{e04a}';
 pub const ASTERISK: char = '\u{e1ef}';

@@ -8,6 +8,7 @@ pub mod console;
 pub mod devices;
 pub mod git;
 pub mod images;
+pub mod network;
 pub mod project;
 pub mod tasks;
 pub mod toasts;
@@ -15,7 +16,7 @@ pub mod tree;
 pub mod viewer;
 
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
@@ -88,6 +89,7 @@ pub struct Model {
     pub jobs: Jobs,
     results: Receiver<Apply>,
     pub settings: JsonFile,
+    data_dir: PathBuf,
     pub project: project::Project,
     pub tree: tree::Tree,
     pub git: git::Git,
@@ -96,6 +98,7 @@ pub struct Model {
     pub console: console::Console,
     pub viewer: viewer::Viewer,
     pub chats: chats::Chats,
+    pub network: network::Network,
     pub toasts: toasts::Toasts,
     last_focus_refresh: Option<Instant>,
 }
@@ -115,6 +118,7 @@ impl Model {
             },
             results,
             settings: JsonFile::new(data_dir.join("settings.json")),
+            data_dir: data_dir.into(),
             project: Default::default(),
             tree: Default::default(),
             git: Default::default(),
@@ -123,6 +127,7 @@ impl Model {
             console: Default::default(),
             viewer: Default::default(),
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
+            network: Default::default(),
             toasts: Default::default(),
             last_focus_refresh: None,
         }
@@ -153,6 +158,7 @@ impl Model {
         self.refresh_git_status();
         self.refresh_git_log();
         self.reload_active_file();
+        self.check_trust();
     }
 
     pub fn window_focused(&mut self) {
@@ -170,6 +176,7 @@ impl Model {
         let mut handles = self.tasks.state.handles();
         handles.extend(self.chats.state.handles());
         process::shutdown(&handles);
+        self.shutdown_network();
         self.save_interrupted_answers();
         self.settings.flush();
         self.chats.storage.flush();

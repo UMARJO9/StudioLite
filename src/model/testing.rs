@@ -634,3 +634,78 @@ done
         assert_eq!(m.viewer.active, Tab::Chat(new));
     }
 }
+
+/// Records through a scripted adb with one phone. The phone's settings are files.
+#[cfg(unix)]
+#[test]
+fn a_phone_gets_its_network_settings_back() {
+    use super::network::State;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+
+    // These come before the project's own SDK, and a real one must not be touched.
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("ANDROID_HOME") || set("ANDROID_SDK_ROOT") {
+        return;
+    }
+    let mut m = TestModel::new("network");
+    let a = m.project("a");
+    let tools = m.dir.join("sdk/platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let proxy = m.dir.join("proxy");
+    let script = r#"#!/bin/sh
+proxy="$(dirname "$0")/../../proxy"
+if [ "$1" = devices ]; then echo "PHONE device model:Pixel"; exit; fi
+case "$4" in
+  *"put global http_proxy :0"*) rm -f "$proxy" ;;
+  *"put global http_proxy"*) echo "${4##* }" > "$proxy" ;;
+  *"get global http_proxy"*) cat "$proxy" 2>/dev/null || echo null ;;
+esac
+"#;
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::set_permissions(tools.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+    let sdk = format!("sdk.dir={}", m.dir.join("sdk").display());
+    std::fs::write(m.dir.join("a/local.properties"), sdk).unwrap();
+    std::fs::write(&proxy, "company.com:3128\n").unwrap();
+    let setting = || std::fs::read_to_string(&proxy).unwrap_or_default();
+
+    m.switch_to(&a);
+    m.trust_project();
+    m.wait("phone", |m| m.devices.selected().is_some());
+    m.open_network();
+    m.start_network();
+    m.wait("start", |m| m.network.state == State::On);
+    let address = setting().trim().to_string();
+    assert!(address.starts_with("127.0.0.1:"), "{address}");
+
+    // Nothing listens on port 1, which is an answer too.
+    let mut client = std::net::TcpStream::connect(&address).unwrap();
+    let ask = b"GET http://127.0.0.1:1/a HTTP/1.1\r\n\r\n";
+    client.write_all(ask).unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).unwrap();
+    assert!(answer.starts_with("HTTP/1.1 502"));
+    m.wait("request", |m| {
+        let last = m.network.exchanges.back();
+        last.is_some_and(|e| e.path == "/a" && e.is_failed() && e.finished.is_some())
+    });
+
+    m.close_network();
+    m.wait("stop", |m| m.network.state == State::Off);
+    assert_eq!(setting(), "company.com:3128\n");
+    assert_eq!(m.toasts(), "");
+
+    // A run that was killed leaves the phone as it is; the next one cleans up.
+    std::fs::write(&proxy, "127.0.0.1:5\n").unwrap();
+    m.save_setting(
+        "networkRedirected",
+        serde_json::json!({"serial": "PHONE", "port": 5, "previous": null}),
+    );
+    m.refresh_devices(false);
+    m.wait("restored", |m| !m.toasts.items.is_empty());
+    assert_eq!(setting(), "");
+    assert!(
+        m.setting::<serde_json::Value>("networkRedirected")
+            .is_none()
+    );
+}

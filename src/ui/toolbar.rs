@@ -12,6 +12,7 @@ use super::widgets::*;
 use crate::backend::android::{Device, DeviceKind, DeviceState};
 use crate::model::Model;
 use crate::model::devices::{Devices, boot_stage_text};
+use crate::model::network::State;
 use crate::model::tasks::{MainAction, Outcome, TaskKind};
 use crate::text::time;
 
@@ -32,6 +33,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             build(ui, model);
             package(ui, model);
             chat(ui, model, history);
+            network(ui, model);
             divider(ui);
             status(ui, model);
         });
@@ -416,6 +418,31 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             *history = !*history;
         }
     });
+}
+
+fn network(ui: &mut Ui, model: &mut Model) {
+    let recording = model.network.state == State::On;
+    let button = Button::text("Инспектор сети")
+        .with_icon(icons::ACTIVITY)
+        .busy(matches!(
+            model.network.state,
+            State::Starting | State::Stopping
+        ))
+        .dot(recording.then_some(if model.network.connected {
+            GREEN
+        } else {
+            YELLOW
+        }))
+        .outlined()
+        .enabled(model.project.info.is_some());
+    let hint = match (model.project.info.is_some(), recording) {
+        (false, _) => "Сначала откройте проект",
+        (true, true) => "Идёт запись запросов",
+        (true, false) => "Запросы и ответы приложения, скорость сети",
+    };
+    if button.hint(ui, hint).clicked() {
+        model.open_network();
+    }
 }
 
 fn status(ui: &mut Ui, model: &mut Model) {

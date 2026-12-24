@@ -430,3 +430,76 @@ fn chats_are_started_and_chosen_from_the_toolbar() {
     let open = window.model().setting::<bool>("chatHistoryOpen");
     assert_eq!(open, Some(true));
 }
+
+#[test]
+fn the_network_inspector_shows_requests() {
+    use crate::backend::network::proxy::Event;
+    let mut window = Window::open("ui-network", true, true, None);
+    window.step();
+    window.click(Role::Button, "Инспектор сети");
+    assert!(window.model().viewer.active == Tab::Network);
+    let at = Instant::now();
+    let header = |name: &str, value: &str| (name.to_string(), value.to_string());
+    let json = vec![header("Content-Type", "application/json")];
+    for (id, path, status) in [(1, "/good?a=1", 200), (2, "/bad", 500)] {
+        let events = [
+            Event::Started {
+                id,
+                at,
+                method: "POST".into(),
+                scheme: "https",
+                host: "api.shop".into(),
+                path: path.into(),
+                headers: json.clone(),
+            },
+            Event::Traffic {
+                id,
+                sent: true,
+                size: 9,
+                data: b"{\"q\":[7]}".into(),
+            },
+            Event::Responded {
+                id,
+                at,
+                status,
+                headers: json.clone(),
+            },
+            Event::Traffic {
+                id,
+                sent: false,
+                size: 8,
+                data: b"{\"r\":42}".into(),
+            },
+            Event::Finished {
+                id,
+                at,
+                error: None,
+            },
+        ];
+        for event in events {
+            window.model().network.receive(0, event);
+        }
+    }
+    window.step();
+    window.click(Role::Button, "Только ошибки");
+    assert!(!window.has(Role::ListItem, "POST /good?a=1"));
+    assert!(window.has(Role::ListItem, "POST /bad"));
+    window.click(Role::Button, "Только ошибки");
+
+    window.click(Role::ListItem, "POST /good?a=1");
+    window.wait("body", |m| m.network.has_body(1, false));
+    window.click(Role::Button, "Копировать тело");
+    window.click(Role::Tab, "Запрос");
+    window.wait("body", |m| m.network.has_body(1, true));
+    assert!(window.has(Role::Document, "Тело запроса"));
+    window.click(Role::DisclosureTriangle, "Заголовки: 1");
+    assert!(window.has(Role::Button, "Content-Type: application/json"));
+    window.click(Role::Tab, "Обзор");
+    assert!(window.has(Role::Button, "a: 1"));
+    window.click(Role::Button, "Закрыть подробности");
+    assert!(window.model().network.selected.is_none());
+    window.click(Role::Button, "Очистить список запросов");
+    assert!(window.model().network.exchanges.is_empty());
+    window.click(Role::Button, "Закрыть Сеть");
+    assert!(window.model().viewer.active == Tab::None);
+}

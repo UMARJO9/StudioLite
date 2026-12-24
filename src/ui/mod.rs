@@ -10,6 +10,7 @@ mod graph;
 mod icons;
 mod lines;
 mod markdown;
+mod network;
 mod sidebar;
 mod suggest;
 mod tabs;

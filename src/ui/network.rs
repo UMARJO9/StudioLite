@@ -1,0 +1,989 @@
+//! The network inspector: speed over the last minute, the list of requests and everything about
+//! the selected one.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    Align, Color32, ColorImage, CornerRadius, Id, Image, Label, Layout, Pos2, Rect, RichText, Role,
+    ScrollArea, Sense, Shape, Stroke, StrokeKind, TextEdit, TextureHandle, TextureOptions, Ui,
+    WidgetInfo, pos2, vec2,
+};
+
+use super::icons;
+use super::lines::{LineView, Selection};
+use super::theme::{self, *};
+use super::viewer::{size_text, with_spaces};
+use super::widgets::*;
+use crate::backend::network::trust::Trust;
+use crate::model::Model;
+use crate::model::network::{Exchange, Speed, State, View};
+use crate::text::http;
+use crate::text::time;
+
+const BAR: f32 = 42.0;
+const GRAPH: f32 = 76.0;
+const ROW: f32 = 46.0;
+/// Below this width the details go under the list instead of beside it.
+const NARROW: f32 = 720.0;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Page {
+    #[default]
+    Response,
+    Request,
+    Overview,
+}
+
+pub struct NetworkView {
+    filter: String,
+    only_failed: bool,
+    hide_opaque: bool,
+    page: Page,
+    headers_open: bool,
+    /// The part of the space the list takes.
+    share: f32,
+    selection: Selection,
+    /// What `selection` and `texture` belong to.
+    shown: Option<(u64, Page)>,
+    texture: Option<TextureHandle>,
+    explain_https: bool,
+}
+
+impl Default for NetworkView {
+    fn default() -> Self {
+        Self {
+            filter: String::new(),
+            only_failed: false,
+            hide_opaque: false,
+            page: Page::Response,
+            headers_open: false,
+            share: 0.48,
+            selection: Selection::default(),
+            shown: None,
+            texture: None,
+            explain_https: false,
+        }
+    }
+}
+
+fn method_color(method: &str) -> Color32 {
+    match method {
+        "GET" | "HEAD" => BLUE,
+        "POST" => GREEN,
+        "PUT" | "PATCH" => YELLOW,
+        "DELETE" => RED,
+        _ => TEXT_DIM,
+    }
+}
+
+fn status_color(status: u16) -> Color32 {
+    match status {
+        0..200 => BLUE,
+        200..300 => GREEN,
+        300..400 => YELLOW,
+        400..500 => ORANGE,
+        _ => RED,
+    }
+}
+
+/// The usual words for a status, which HTTP/2 does not even send any more.
+fn status_text(status: u16) -> &'static str {
+    match status {
+        101 => "Switching Protocols",
+        200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
+        206 => "Partial Content",
+        301 => "Moved Permanently",
+        302 => "Found",
+        304 => "Not Modified",
+        307 => "Temporary Redirect",
+        308 => "Permanent Redirect",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        403 => "Forbidden",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
+        422 => "Unprocessable Content",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        504 => "Gateway Timeout",
+        _ => "",
+    }
+}
+
+fn milliseconds(duration: Duration) -> String {
+    time::duration(duration.as_millis() as u64)
+}
+
+/// A small coloured label. Returns where it ends.
+fn pill(ui: &Ui, x: f32, y: f32, text: &str, color: Color32) -> f32 {
+    let galley = line(ui, text, theme::bold(11.0), color, 90.0);
+    let rect = Rect::from_min_size(pos2(x, y - 9.0), vec2(galley.size().x + 12.0, 18.0));
+    ui.painter()
+        .rect_filled(rect, 5.0, color.gamma_multiply(0.16));
+    draw_line(ui.painter(), x + 6.0, y, galley);
+    rect.right()
+}
+
+impl NetworkView {
+    pub fn show(&mut self, ui: &mut Ui, model: &mut Model) {
+        if model.network.state == State::On {
+            // The graph moves on even when nothing happens.
+            ui.ctx().request_repaint_after(Speed::SLOT);
+        }
+        model.network.speed.advance(Instant::now());
+        let mut rest = ui.max_rect();
+        let mut take = |height: f32| {
+            let part = Rect::from_min_size(rest.min, vec2(rest.width(), height));
+            rest.min.y += height;
+            part
+        };
+        let bar = take(BAR);
+        area(ui, "network-bar", bar.shrink2(vec2(10.0, 0.0)), |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                self.bar(ui, model);
+            });
+        });
+        if model.network.state == State::Off && model.network.exchanges.is_empty() {
+            ui.painter()
+                .hline(bar.x_range(), bar.bottom() - 0.5, (1.0, BORDER));
+            return area(ui, "network-start", rest, |ui| start(ui, model));
+        }
+        let graph_rect = take(GRAPH);
+        graph(ui, model, graph_rect);
+        if !matches!(model.network.trust, None | Some(Trust::Ready)) {
+            let height = if self.explain_https { 106.0 } else { 34.0 };
+            let strip = take(height);
+            self.https(ui, model, strip);
+        }
+        self.content(ui, model, rest);
+    }
+
+    fn bar(&mut self, ui: &mut Ui, model: &mut Model) {
+        let state = model.network.state;
+        let busy = matches!(state, State::Starting | State::Stopping);
+        if state == State::On || state == State::Stopping {
+            let stop = Button::text("Остановить")
+                .with_icon(icons::SQUARE)
+                .color(RED)
+                .outlined()
+                .busy(busy)
+                .enabled(!busy);
+            let hint = "Остановить запись и вернуть настройки сети на устройстве";
+            if stop.hint(ui, hint).clicked() {
+                model.stop_network();
+            }
+        } else {
+            let blocked = model.network_blocked();
+            let start = Button::text("Начать запись")
+                .with_icon(icons::PLAY)
+                .primary()
+                .busy(busy)
+                .enabled(!busy && blocked.is_none());
+            let hint = blocked.unwrap_or("Записывать запросы приложений на выбранном устройстве");
+            if start.hint(ui, hint).clicked() {
+                model.start_network();
+            }
+        }
+        if state == State::On {
+            let (color, text) = match model.network.connected {
+                true => (GREEN, model.network.device.clone()),
+                false => (YELLOW, format!("{} — нет связи", model.network.device)),
+            };
+            let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+            ui.painter().circle_filled(dot.center(), 3.5, color);
+            let galley = line(ui, &text, theme::sans(12.0), TEXT_DIM, 170.0);
+            ui.label(galley).on_hover_text(text);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let empty = model.network.exchanges.is_empty();
+            let clear = Button::icon(icons::TRASH_2, "Очистить список запросов").small();
+            if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
+                model.network.clear();
+            }
+            let hidden = Button::icon(icons::LOCK, "Скрыть нерасшифрованные").small();
+            let hint = "Скрыть нерасшифрованные соединения. Обычно это другие приложения и \
+                        сервисы Google";
+            if hidden.on(self.hide_opaque).hint(ui, hint).clicked() {
+                self.hide_opaque = !self.hide_opaque;
+            }
+            let failed = Button::icon(icons::CIRCLE_ALERT, "Только ошибки").small();
+            if failed
+                .on(self.only_failed)
+                .hint(ui, "Только ошибки")
+                .clicked()
+            {
+                self.only_failed = !self.only_failed;
+            }
+            let width = ui.available_width().min(260.0);
+            if width > 90.0 {
+                let search = TextEdit::singleline(&mut self.filter)
+                    .hint_text("Адрес, метод или код")
+                    .margin(vec2(7.0, 4.0))
+                    .desired_width(width - 20.0);
+                let response = ui.add(search);
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::TextInput, true, "Поиск по запросам")
+                });
+            }
+        });
+    }
+
+    fn matches(&self, exchange: &Exchange) -> bool {
+        if (self.only_failed && !exchange.is_failed()) || (self.hide_opaque && exchange.is_opaque())
+        {
+            return false;
+        }
+        // Every word has to be there.
+        self.filter.split_whitespace().all(|word| {
+            let word = word.to_lowercase();
+            exchange.url().to_lowercase().contains(&word)
+                || exchange.method.to_lowercase() == word
+                || exchange
+                    .status
+                    .is_some_and(|s| s.to_string().starts_with(&word))
+        })
+    }
+
+    /// Why HTTPS is not readable yet and what can be done about it.
+    fn https(&mut self, ui: &mut Ui, model: &mut Model, rect: Rect) {
+        ui.painter().rect_filled(rect, 0.0, BG_BANNER);
+        ui.painter()
+            .hline(rect.x_range(), rect.bottom() - 0.5, (1.0, BORDER));
+        let head = rect.with_max_y(rect.top() + 34.0).shrink2(vec2(12.0, 0.0));
+        area(ui, "network-https", head, |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let title = if self.explain_https {
+                    "Свернуть"
+                } else {
+                    "Показывать HTTPS"
+                };
+                if Button::text(title).small().outlined().show(ui).clicked() {
+                    self.explain_https = !self.explain_https;
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(
+                        RichText::new(icons::LOCK)
+                            .font(theme::icon_font(14.0))
+                            .color(YELLOW),
+                    );
+                    let text = "HTTPS зашифрован: видны только адреса и скорость, без содержимого.";
+                    let galley = line(ui, text, theme::sans(12.0), YELLOW, ui.available_width());
+                    ui.label(galley).on_hover_text(text);
+                });
+            });
+        });
+        if !self.explain_https {
+            return;
+        }
+        let body = rect.with_min_y(head.bottom()).shrink2(vec2(12.0, 0.0));
+        area(ui, "network-https-body", body, |ui| {
+            let small = |text: String| RichText::new(text).size(12.0).color(TEXT);
+            match model.network.trust.clone() {
+                Some(Trust::Possible(files)) => {
+                    let text = "Приложение должно доверять сертификату StudioLite. Для этого в \
+                                проект добавятся файлы ниже: только в debug-сборку, релиз не \
+                                меняется.";
+                    ui.add(Label::new(small(text.into())).wrap());
+                    let list = files.join(", ");
+                    let galley = line(ui, &list, theme::mono(11.0), TEXT_DIM, ui.available_width());
+                    ui.label(galley).on_hover_text(files.join("\n"));
+                    let add = Button::text("Добавить в проект")
+                        .with_icon(icons::PLUS)
+                        .small()
+                        .primary();
+                    let busy = model.network.installing;
+                    if add.busy(busy).enabled(!busy).show(ui).clicked() {
+                        model.install_trust();
+                    }
+                }
+                Some(Trust::Impossible(reason)) => {
+                    let text = format!("Настроить автоматически не получилось: {reason}.");
+                    ScrollArea::vertical().show(ui, |ui| {
+                        ui.add(Label::new(small(text)).wrap().selectable(true));
+                    });
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn content(&mut self, ui: &mut Ui, model: &mut Model, rect: Rect) {
+        let selected = model.network.selected;
+        if selected.is_none_or(|id| model.network.get(id).is_none()) {
+            return area(ui, "network-list", rect, |ui| self.list(ui, model));
+        }
+        let vertical = rect.width() >= NARROW;
+        let share = self.share.clamp(0.2, 0.8);
+        let (list, line, details) = if vertical {
+            let x = rect.left() + rect.width() * share;
+            (
+                rect.with_max_x(x),
+                Rect::from_x_y_ranges(x..=x + 1.0, rect.y_range()),
+                rect.with_min_x(x + 1.0),
+            )
+        } else {
+            let y = rect.top() + rect.height() * share;
+            (
+                rect.with_max_y(y),
+                Rect::from_x_y_ranges(rect.x_range(), y..=y + 1.0),
+                rect.with_min_y(y + 1.0),
+            )
+        };
+        area(ui, "network-list", list, |ui| self.list(ui, model));
+        area(ui, "network-details", details, |ui| self.details(ui, model));
+        let (pointer, _) = splitter(ui, "network-split", line, vertical);
+        if let Some(at) = pointer {
+            self.share = if vertical {
+                (at - rect.left()) / rect.width()
+            } else {
+                (at - rect.top()) / rect.height()
+            };
+        }
+    }
+
+    fn list(&mut self, ui: &mut Ui, model: &mut Model) {
+        let network = &model.network;
+        let shown: Vec<&Exchange> = network
+            .exchanges
+            .iter()
+            .filter(|e| self.matches(e))
+            .collect();
+        if shown.is_empty() {
+            let text = match (network.exchanges.is_empty(), network.state) {
+                (false, _) => "По этому фильтру ничего нет.".to_string(),
+                (true, State::On) => format!(
+                    "Запись идёт. Откройте приложение на «{}» — его запросы появятся здесь.",
+                    network.device
+                ),
+                (true, _) => "Запросов пока нет.".into(),
+            };
+            return empty_state(ui, &text, |_| {});
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let mut chosen = None;
+        ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .show_rows(ui, ROW, shown.len(), |ui, range| {
+                for exchange in &shown[range] {
+                    let selected = network.selected == Some(exchange.id);
+                    if row(ui, exchange, selected) {
+                        chosen = Some((!selected).then_some(exchange.id));
+                    }
+                }
+            });
+        if let Some(chosen) = chosen {
+            model.network.select(chosen);
+        }
+    }
+
+    fn details(&mut self, ui: &mut Ui, model: &mut Model) {
+        let Some(exchange) = model.network.selected.and_then(|id| model.network.get(id)) else {
+            return;
+        };
+        let id = exchange.id;
+        let opaque = exchange.is_opaque();
+        let page = if opaque { Page::Overview } else { self.page };
+        if self.shown != Some((id, page)) {
+            self.shown = Some((id, page));
+            self.selection = Selection::default();
+            self.texture = None;
+        }
+        let full = ui.max_rect();
+        let head = Rect::from_min_size(full.min, vec2(full.width(), 78.0));
+        let mut close = false;
+        area(ui, "network-head", head.shrink2(vec2(12.0, 0.0)), |ui| {
+            close = summary(ui, exchange);
+        });
+        let tabs = Rect::from_min_size(head.left_bottom(), vec2(full.width(), 30.0));
+        ui.painter()
+            .hline(tabs.x_range(), tabs.bottom() - 0.5, (1.0, BORDER));
+        if !opaque {
+            area(ui, "network-pages", tabs.shrink2(vec2(6.0, 0.0)), |ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                ui.horizontal(|ui| {
+                    for (this, title) in [
+                        (Page::Response, "Ответ"),
+                        (Page::Request, "Запрос"),
+                        (Page::Overview, "Обзор"),
+                    ] {
+                        if page_tab(ui, title, page == this) {
+                            self.page = this;
+                        }
+                    }
+                });
+            });
+        }
+        let body = full.with_min_y(if opaque { head.bottom() } else { tabs.bottom() });
+        area(ui, "network-page", body, |ui| match page {
+            Page::Overview => {
+                if let Some(exchange) = model.network.get(id) {
+                    overview(ui, exchange);
+                }
+            }
+            Page::Request => self.message(ui, model, id, true),
+            Page::Response => self.message(ui, model, id, false),
+        });
+        if close {
+            model.network.select(None);
+        }
+    }
+
+    /// Headers and the body of the request or the response.
+    fn message(&mut self, ui: &mut Ui, model: &mut Model, id: u64, sent: bool) {
+        let view = model.network_body(id, sent);
+        let Some(exchange) = model.network.get(id) else {
+            return;
+        };
+        let message = exchange.message(sent);
+        if !sent && exchange.status.is_none() {
+            let text = match &exchange.error {
+                Some(error) => format!("Ответа нет: {error}."),
+                None => "Ждём ответа…".into(),
+            };
+            return empty_state(ui, &text, |_| {});
+        }
+        let full = ui.max_rect();
+        let mut rest = full;
+
+        let strip = Rect::from_min_size(rest.min, vec2(rest.width(), 28.0));
+        rest.min.y = strip.bottom();
+        let title = format!("Заголовки: {}", message.headers.len());
+        if fold(ui, strip, &title, self.headers_open) {
+            self.headers_open = !self.headers_open;
+        }
+        if self.headers_open {
+            let height = (message.headers.len() as f32 * 21.0 + 10.0).min(rest.height() * 0.5);
+            let rect = Rect::from_min_size(rest.min, vec2(rest.width(), height));
+            rest.min.y = rect.bottom();
+            area(ui, "network-headers", rect, |ui| {
+                ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    ui.add_space(3.0);
+                    pairs(ui, &message.headers);
+                });
+            });
+        }
+
+        let strip = Rect::from_min_size(rest.min, vec2(rest.width(), 28.0));
+        rest.min.y = strip.bottom();
+        ui.painter()
+            .hline(strip.x_range(), strip.top() + 0.5, (1.0, BORDER));
+        let copy = match view.as_deref() {
+            Some(View::Text { document, .. }) => Some(&document.text),
+            _ => None,
+        };
+        area(
+            ui,
+            "network-body-bar",
+            strip.shrink2(vec2(12.0, 0.0)),
+            |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(text) = copy {
+                        let button = Button::icon(icons::COPY, "Копировать тело").small();
+                        if button.hint(ui, "Копировать тело").clicked() {
+                            ui.ctx().copy_text(text.clone());
+                        }
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new("Тело").size(12.0).color(TEXT));
+                        let mut parts = Vec::new();
+                        let kind = http::media_type(&message.headers);
+                        if !kind.is_empty() && !message.body.is_empty() {
+                            parts.push(kind);
+                        }
+                        if !message.body.is_empty() {
+                            parts.push(size_text(message.body.len() as u64));
+                        }
+                        if let Some(encoding) = http::header(&message.headers, "Content-Encoding") {
+                            parts.push(format!("сжато: {encoding}"));
+                        }
+                        if message.size > message.body.len() as u64 + 256 * 1024 {
+                            parts.push("показано начало".into());
+                        }
+                        if !sent && exchange.finished.is_none() {
+                            parts.push("загружается…".into());
+                        }
+                        let text = parts.join(" · ");
+                        let width = ui.available_width();
+                        ui.label(line(ui, &text, theme::sans(11.0), TEXT_DIM, width));
+                    });
+                });
+            },
+        );
+        ui.painter().rect_filled(rest, 0.0, BG_CODE);
+        area(ui, "network-body", rest, |ui| match view.as_deref() {
+            None => empty_state(ui, "Загрузка…", |_| {}),
+            Some(View::Empty) => empty_state(ui, "Тела нет.", |_| {}),
+            Some(View::Note(text)) => empty_state(ui, text, |_| {}),
+            Some(View::Image(image)) => {
+                let texture = self.texture.get_or_insert_with(|| {
+                    let size = [image.width() as usize, image.height() as usize];
+                    let pixels = ColorImage::from_rgba_unmultiplied(size, image);
+                    ui.ctx()
+                        .load_texture("network-image", pixels, TextureOptions::LINEAR)
+                });
+                let size = texture.resolution_vec2();
+                let space = rest.shrink(16.0).size();
+                let scale = (space / size).min_elem().clamp(0.01, 1.0);
+                let place = Rect::from_center_size(rest.center(), size * scale);
+                Image::new(&*texture).paint_at(ui, place);
+            }
+            Some(View::Text { name, document }) => {
+                let view = LineView {
+                    id: Id::unique(("network-text", id, sent)),
+                    name: if sent {
+                        "Тело запроса"
+                    } else {
+                        "Тело ответа"
+                    },
+                    row_height: 18.0,
+                    font_size: 12.5,
+                    numbers: *name != "body.bin",
+                    follow: false,
+                    scroll_to_end: false,
+                };
+                view.show(ui, document, &mut self.selection);
+            }
+        });
+    }
+}
+
+/// What is seen before anything has been recorded.
+fn start(ui: &mut Ui, model: &mut Model) {
+    let height = ui.available_height();
+    ui.vertical_centered(|ui| {
+        ui.add_space((height * 0.28).max(8.0));
+        ui.label(
+            RichText::new(icons::ACTIVITY)
+                .font(theme::icon_font(40.0))
+                .color(BLUE),
+        );
+        ui.add_space(4.0);
+        ui.label(
+            RichText::new("Инспектор сети")
+                .font(theme::bold(18.0))
+                .color(TEXT_BRIGHT),
+        );
+        let text = "Покажет запросы и ответы приложений на устройстве: адреса, заголовки, тела и \
+                    скорость сети. На время записи трафик устройства идёт через этот компьютер, \
+                    после остановки настройки возвращаются.";
+        ui.scope(|ui| {
+            ui.set_max_width(460.0);
+            ui.add(Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
+        });
+        ui.add_space(6.0);
+        if let Some(reason) = model.network_blocked() {
+            ui.label(RichText::new(reason).size(12.0).color(YELLOW));
+        }
+    });
+}
+
+/// Two numbers and how they changed over the last minute.
+fn graph(ui: &mut Ui, model: &Model, rect: Rect) {
+    ui.painter().rect_filled(rect, 0.0, BG_CODE);
+    for y in [rect.top() + 0.5, rect.bottom() - 0.5] {
+        ui.painter().hline(rect.x_range(), y, (1.0, BORDER));
+    }
+    let network = &model.network;
+    let speed = network.speed.current();
+    let colors = [GREEN, BLUE];
+    let left = rect.left() + 14.0;
+    // Received is what people look for first.
+    for (row, side) in [1, 0].into_iter().enumerate() {
+        let y = rect.top() + 21.0 + row as f32 * 20.0;
+        let icon = if side == 1 {
+            icons::ARROW_DOWN
+        } else {
+            icons::ARROW_UP
+        };
+        draw_icon(ui.painter(), pos2(left + 5.0, y), icon, 13.0, colors[side]);
+        let text = format!("{}/с", size_text(speed[side]));
+        let galley = line(ui, &text, theme::bold(13.0), TEXT_BRIGHT, 110.0);
+        draw_line(ui.painter(), left + 16.0, y, galley);
+    }
+    let total = format!(
+        "{} запр. · ↓{} ↑{}",
+        with_spaces(network.exchanges.len()),
+        size_text(network.total[1]),
+        size_text(network.total[0])
+    );
+    let galley = line(ui, &total, theme::sans(11.0), TEXT_DIM, 190.0);
+    draw_line(ui.painter(), left, rect.bottom() - 13.0, galley);
+
+    let plot = Rect::from_min_max(
+        pos2(rect.left() + 215.0, rect.top() + 14.0),
+        pos2(rect.right() - 12.0, rect.bottom() - 8.0),
+    );
+    if plot.width() < 60.0 {
+        return;
+    }
+    let slots = &network.speed.slots;
+    let peak = slots.iter().flatten().copied().max().unwrap_or(0).max(512);
+    for part in 0..=2 {
+        let y = plot.bottom() - plot.height() * part as f32 / 2.0;
+        let stroke = Stroke::new(1.0, BORDER.gamma_multiply(0.6));
+        ui.painter().hline(plot.x_range(), y.round() + 0.5, stroke);
+    }
+    let step = plot.width() / (Speed::SLOTS - 1) as f32;
+    for side in [1, 0] {
+        let point = |(index, slot): (usize, &[u64; 2])| {
+            let height = slot[side] as f32 / peak as f32 * plot.height();
+            pos2(plot.left() + index as f32 * step, plot.bottom() - height)
+        };
+        let points: Vec<Pos2> = slots.iter().enumerate().map(point).collect();
+        for pair in points.windows(2) {
+            if pair.iter().any(|p| p.y < plot.bottom()) {
+                let bottom = |x| pos2(x, plot.bottom());
+                let area = vec![pair[0], pair[1], bottom(pair[1].x), bottom(pair[0].x)];
+                let fill = colors[side].gamma_multiply(0.18);
+                ui.painter()
+                    .add(Shape::convex_polygon(area, fill, Stroke::NONE));
+            }
+        }
+        ui.painter()
+            .add(Shape::line(points, Stroke::new(1.5, colors[side])));
+    }
+    let slots_per_second = 1000 / Speed::SLOT.as_millis() as u64;
+    let text = format!("{}/с", size_text(peak * slots_per_second));
+    let galley = line(ui, &text, theme::sans(10.0), TEXT_DIM, 90.0);
+    let x = plot.right() - galley.size().x;
+    draw_line(ui.painter(), x, plot.top() - 6.0, galley);
+}
+
+/// Returns whether it was clicked.
+fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), ROW));
+    let id = Id::unique(("exchange", exchange.id));
+    let response = ui.interact(rect, id, Sense::click());
+    let opaque = exchange.is_opaque();
+    let title = if opaque {
+        exchange.host.clone()
+    } else {
+        exchange.path.clone()
+    };
+    let name = format!("{} {title}", exchange.method);
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &name));
+    if selected || response.hovered() {
+        let fill = if selected { BG_ACTIVE } else { BG_HOVER };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        (1.0, BORDER.gamma_multiply(0.5)),
+    );
+    let (top, bottom) = (rect.top() + 15.0, rect.top() + 32.0);
+
+    let mark = pos2(rect.left() + 30.0, rect.center().y);
+    match (exchange.status, &exchange.error) {
+        _ if opaque && exchange.finished.is_some() => {
+            draw_icon(ui.painter(), mark, icons::LOCK, 14.0, TEXT_DIM);
+        }
+        (Some(status), _) => {
+            let color = status_color(status);
+            let badge = Rect::from_center_size(mark, vec2(36.0, 20.0));
+            ui.painter()
+                .rect_filled(badge, 5.0, color.gamma_multiply(0.16));
+            let galley = line(ui, &status.to_string(), theme::bold(11.5), color, 36.0);
+            let x = mark.x - galley.size().x / 2.0;
+            draw_line(ui.painter(), x, mark.y, galley);
+        }
+        (None, Some(_)) => draw_icon(ui.painter(), mark, icons::CIRCLE_X, 16.0, RED),
+        (None, None) => draw_spinner(ui, mark, 15.0, ACCENT),
+    }
+
+    let time = milliseconds(exchange.duration());
+    let slow = !opaque && exchange.duration() >= Duration::from_secs(1);
+    let color = if slow { YELLOW } else { TEXT };
+    let time = line(ui, &time, theme::sans(11.5), color, 80.0);
+    let size = size_text(exchange.response.size + exchange.request.size);
+    let size = line(ui, &size, theme::sans(11.0), TEXT_DIM, 80.0);
+    let right = rect.right() - 12.0;
+    let edge = right - time.size().x.max(size.size().x) - 10.0;
+    let x = right - time.size().x;
+    draw_line(ui.painter(), x, top, time);
+    let x = right - size.size().x;
+    draw_line(ui.painter(), x, bottom, size);
+
+    let mut x = rect.left() + 58.0;
+    if !opaque {
+        let color = method_color(&exchange.method);
+        let method = line(ui, &exchange.method, theme::bold(11.5), color, 70.0);
+        x = draw_line(ui.painter(), x, top, method) + 7.0;
+    }
+    let title = line(ui, &title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, edge - x);
+    draw_line(ui.painter(), x, top, title);
+    let kind = http::short_type(&exchange.response.headers);
+    let mut below = match (&exchange.error, opaque) {
+        (Some(error), _) => error.clone(),
+        (None, true) => "HTTPS без расшифровки".into(),
+        (None, false) => exchange.host.clone(),
+    };
+    if !kind.is_empty() {
+        below = format!("{below} · {kind}");
+    }
+    let color = match exchange.error.is_some() && !opaque {
+        true => RED,
+        false => TEXT_DIM,
+    };
+    let left = rect.left() + 58.0;
+    let below = line(ui, &below, theme::sans(11.0), color, edge - left);
+    draw_line(ui.painter(), left, bottom, below);
+
+    let clicked = response.clicked();
+    response.context_menu(|ui| {
+        ui.set_width(200.0);
+        copy_menu(ui, exchange);
+    });
+    clicked
+}
+
+fn copy_menu(ui: &mut Ui, exchange: &Exchange) {
+    if MenuRow::new("Копировать адрес").show(ui).clicked() {
+        ui.ctx().copy_text(exchange.url());
+        ui.close();
+    }
+    if !exchange.is_opaque() && MenuRow::new("Копировать как cURL").show(ui).clicked()
+    {
+        ui.ctx().copy_text(exchange.curl());
+        ui.close();
+    }
+}
+
+/// The address and the outcome. Returns whether to close the details.
+fn summary(ui: &mut Ui, exchange: &Exchange) -> bool {
+    let rect = ui.max_rect();
+    let y = rect.top() + 20.0;
+    let mut x = rect.left();
+    if let Some(status) = exchange.status {
+        let text = format!("{status} {}", status_text(status));
+        x = pill(ui, x, y, text.trim(), status_color(status)) + 6.0;
+    }
+    let method = if exchange.is_opaque() {
+        "HTTPS"
+    } else {
+        &exchange.method
+    };
+    x = pill(ui, x, y, method, method_color(method)) + 10.0;
+    let mut close = false;
+    let buttons = Rect::from_min_max(
+        pos2(rect.right() - 82.0, y - 14.0),
+        pos2(rect.right(), y + 14.0),
+    );
+    let facts = format!(
+        "{} · ↓{} ↑{}",
+        milliseconds(exchange.duration()),
+        size_text(exchange.response.size),
+        size_text(exchange.request.size)
+    );
+    let facts = line(
+        ui,
+        &facts,
+        theme::sans(11.5),
+        TEXT_DIM,
+        buttons.left() - x - 4.0,
+    );
+    draw_line(ui.painter(), x, y, facts);
+    area(ui, "network-actions", buttons, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = Button::icon(icons::X, "Закрыть подробности").small();
+            close = button.hint(ui, "Закрыть").clicked();
+            if !exchange.is_opaque() {
+                let button = Button::icon(icons::ZAP, "Копировать как cURL").small();
+                if button.hint(ui, "Копировать как команду cURL").clicked() {
+                    ui.ctx().copy_text(exchange.curl());
+                }
+            }
+            let button = Button::icon(icons::COPY, "Копировать адрес").small();
+            if button.hint(ui, "Копировать адрес").clicked() {
+                ui.ctx().copy_text(exchange.url());
+            }
+        });
+    });
+    // Two lines are enough for most addresses; the rest is in the tooltip.
+    let url = exchange.url();
+    let mut job = eframe::egui::text::LayoutJob::simple(
+        url.clone(),
+        theme::mono(12.0),
+        TEXT_BRIGHT,
+        rect.width(),
+    );
+    job.wrap.max_rows = 2;
+    job.wrap.break_anywhere = true;
+    let galley = ui.painter().layout_job(job);
+    let place = Rect::from_min_size(pos2(rect.left(), rect.top() + 38.0), galley.size());
+    ui.painter().galley(place.min, galley, TEXT_BRIGHT);
+    ui.interact(place, Id::unique("network-url"), Sense::hover())
+        .on_hover_text(url);
+    close
+}
+
+fn page_tab(ui: &mut Ui, title: &str, active: bool) -> bool {
+    let color = if active { TEXT_BRIGHT } else { TEXT_DIM };
+    let galley = line(ui, title, theme::sans(12.5), color, 120.0);
+    let size = vec2(galley.size().x + 20.0, 29.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, title));
+    if response.hovered() && !active {
+        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+    }
+    draw_line(ui.painter(), rect.left() + 10.0, rect.center().y, galley);
+    if active {
+        let mark = rect.with_min_y(rect.bottom() - 2.0);
+        ui.painter().rect_filled(mark, 0.0, ACCENT);
+    }
+    response.clicked()
+}
+
+/// A header that opens and closes what is below. Returns whether it was clicked.
+fn fold(ui: &mut Ui, rect: Rect, title: &str, open: bool) -> bool {
+    let id = Id::unique("network-fold");
+    let response = ui.interact(rect, id, Sense::click());
+    response.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, title));
+    let color = if response.hovered() {
+        TEXT_BRIGHT
+    } else {
+        TEXT
+    };
+    let y = rect.center().y;
+    let arrow = if open {
+        icons::CHEVRON_DOWN
+    } else {
+        icons::CHEVRON_RIGHT
+    };
+    draw_icon(
+        ui.painter(),
+        pos2(rect.left() + 13.0, y),
+        arrow,
+        13.0,
+        color,
+    );
+    let galley = line(ui, title, theme::sans(12.0), color, rect.width() - 30.0);
+    draw_line(ui.painter(), rect.left() + 24.0, y, galley);
+    response.clicked()
+}
+
+/// Names and values in two columns; a click copies the value.
+fn pairs(ui: &mut Ui, list: &[(String, String)]) {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    for (name, value) in list {
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
+        response
+            .widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name}: {value}")));
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+        }
+        let y = rect.center().y;
+        let column = (rect.width() * 0.36).min(210.0);
+        let galley = line(ui, name, theme::sans(12.0), TEXT_DIM, column - 8.0);
+        draw_line(ui.painter(), rect.left() + 12.0, y, galley);
+        let x = rect.left() + 12.0 + column;
+        let galley = line(
+            ui,
+            value,
+            theme::mono(11.5),
+            TEXT_BRIGHT,
+            rect.right() - x - 10.0,
+        );
+        draw_line(ui.painter(), x, y, galley);
+        if response.clicked() {
+            ui.ctx().copy_text(value.clone());
+        }
+        response.on_hover_text(format!("{name}: {value}\n\nНажмите, чтобы скопировать"));
+    }
+}
+
+/// Where the time went, how fast it was, and what the address asks for.
+fn overview(ui: &mut Ui, exchange: &Exchange) {
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.add_space(8.0);
+        if let Some(error) = &exchange.error {
+            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            let color = if exchange.is_opaque() { YELLOW } else { RED };
+            let width = rect.width() - 24.0;
+            let galley = ui
+                .painter()
+                .layout(format!("{error}."), theme::sans(12.5), color, width);
+            let height = galley.size().y;
+            ui.painter()
+                .galley(rect.min + vec2(12.0, 0.0), galley, color);
+            ui.add_space(height + 10.0);
+        } else if exchange.is_opaque() {
+            let text = "Содержимое зашифровано. Здесь видны только адрес, время и объём.";
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(text).size(12.5).color(TEXT_DIM));
+            });
+            ui.add_space(10.0);
+        }
+        timeline(ui, exchange);
+        let mut facts = vec![("Начало".to_string(), time::date_time(exchange.time / 1000))];
+        let mut fact = |name: &str, value: String| facts.push((name.into(), value));
+        fact("Всего", milliseconds(exchange.duration()));
+        if let Some(responded) = exchange.responded {
+            let waited = responded.saturating_duration_since(exchange.started);
+            let end = exchange.finished.unwrap_or_else(Instant::now);
+            let loaded = end.saturating_duration_since(responded);
+            fact("Ожидание ответа", milliseconds(waited));
+            fact("Загрузка ответа", milliseconds(loaded));
+            // Over a moment, the speed would say nothing.
+            if loaded >= Duration::from_millis(5) {
+                let speed = exchange.response.size as f64 / loaded.as_secs_f64();
+                fact(
+                    "Скорость загрузки",
+                    format!("{}/с", size_text(speed as u64)),
+                );
+            }
+        }
+        fact("Получено", size_text(exchange.response.size));
+        fact("Отправлено", size_text(exchange.request.size));
+        fact("Сервер", exchange.host.clone());
+        pairs(ui, &facts);
+        let query = exchange.path.split_once('?').map(|(_, query)| query);
+        let query = http::query_pairs(query.unwrap_or(""));
+        if !query.is_empty() {
+            ui.add_space(8.0);
+            menu_title(ui, "Параметры адреса");
+            ui.add_space(4.0);
+            pairs(ui, &query);
+        }
+        ui.add_space(8.0);
+    });
+}
+
+/// Waiting and loading as two parts of one bar.
+fn timeline(ui: &mut Ui, exchange: &Exchange) {
+    let total = exchange.duration().as_secs_f32();
+    let (Some(responded), true) = (exchange.responded, total > 0.0) else {
+        return;
+    };
+    let waited = responded.saturating_duration_since(exchange.started);
+    let share = (waited.as_secs_f32() / total).clamp(0.0, 1.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::hover());
+    let bar = Rect::from_min_size(rect.min + vec2(12.0, 0.0), vec2(rect.width() - 24.0, 10.0));
+    let middle = bar.left() + bar.width() * share;
+    let radius = CornerRadius::same(4);
+    ui.painter().rect_filled(bar, radius, BLUE);
+    ui.painter()
+        .rect_filled(bar.with_max_x(middle), radius, YELLOW);
+    ui.painter()
+        .rect_stroke(bar, radius, Stroke::new(1.0, BG), StrokeKind::Outside);
+    let mut x = bar.left();
+    for (color, text) in [(YELLOW, "ожидание"), (BLUE, "загрузка")] {
+        let y = bar.bottom() + 13.0;
+        ui.painter().circle_filled(pos2(x + 4.0, y), 3.5, color);
+        let galley = line(ui, text, theme::sans(11.0), TEXT_DIM, 100.0);
+        x = draw_line(ui.painter(), x + 12.0, y, galley) + 14.0;
+    }
+}

@@ -13,6 +13,8 @@ pub enum Tab {
     #[default]
     None,
     Build,
+    /// The network inspector.
+    Network,
     /// By path.
     File(String),
     /// By chat id.
@@ -97,13 +99,19 @@ impl Model {
     /// Every open tab, in the order they are shown.
     pub fn open_tabs(&self) -> Vec<Tab> {
         let build = self.viewer.build_open.then_some(Tab::Build);
+        let network = self.network.open.then_some(Tab::Network);
         let files = self
             .viewer
             .files
             .iter()
             .map(|tab| Tab::File(tab.path.clone()));
         let chats = self.chats.open_ids.iter().map(|id| Tab::Chat(id.clone()));
-        build.into_iter().chain(files).chain(chats).collect()
+        build
+            .into_iter()
+            .chain(network)
+            .chain(files)
+            .chain(chats)
+            .collect()
     }
 
     /// When the selected tab goes away, falls back to any tab left.

@@ -16,7 +16,7 @@ use super::widgets::*;
 use crate::backend::screens::Helper;
 use crate::model::Model;
 use crate::model::screens::{State, Visit};
-use crate::text::screens::Function;
+use crate::text::screens::{Function, runs_by_place};
 use crate::text::time;
 
 const BAR: f32 = 42.0;
@@ -33,6 +33,10 @@ pub struct ScreensView {
     /// Functions of libraries are listed too.
     libraries: bool,
     explain: bool,
+    /// The runs of functions are drawn over the picture.
+    overlay: bool,
+    /// The function under the pointer in the list, by its name and file.
+    pointed: Option<(String, String)>,
 }
 
 impl Default for ScreensView {
@@ -42,6 +46,8 @@ impl Default for ScreensView {
             texture: None,
             libraries: false,
             explain: false,
+            overlay: true,
+            pointed: None,
         }
     }
 }
@@ -302,7 +308,10 @@ impl ScreensView {
                 let width = (body.height() * ratio).min(body.width() * 0.38) + 24.0;
                 let place = body.with_max_x(body.left() + width);
                 ui.painter().rect_filled(place, 0.0, BG_CODE);
-                self.picture(ui, image, place.shrink(12.0));
+                let shown = self.picture(ui, image, place.shrink(12.0));
+                if let (true, Some(shown)) = (self.overlay, shown) {
+                    self.areas(ui, visit, shown);
+                }
                 ui.painter()
                     .vline(place.right(), body.y_range(), (1.0, BORDER));
                 body.with_min_x(place.right() + 1.0)
@@ -322,7 +331,79 @@ impl ScreensView {
         }
     }
 
-    fn picture(&mut self, ui: &mut Ui, image: &Arc<RgbaImage>, rect: Rect) {
+    /// Draws the runs of the functions over the places where they are on the picture.
+    fn areas(&self, ui: &mut Ui, visit: &Visit, shown: Rect) {
+        let Some(((width, _), areas)) = &visit.outline else {
+            return;
+        };
+        let runs = runs_by_place(visit.composed.iter());
+        let scale = shown.width() / (*width).max(1) as f32;
+        let mut boxes: Vec<(Rect, &str, &str, u64)> = Vec::new();
+        for (name, file, left, top, right, bottom) in areas {
+            let count = runs
+                .get(&(name.as_str(), file.as_str()))
+                .copied()
+                .unwrap_or(0);
+            let min = shown.min + vec2(*left as f32, *top as f32) * scale;
+            let max = shown.min + vec2(*right as f32, *bottom as f32) * scale;
+            let rect = Rect::from_min_max(min, max).intersect(shown);
+            let same = |known: &(Rect, &str, &str, u64)| known.0 == rect && known.1 == name;
+            if count > 0 && rect.width() >= 3.0 && rect.height() >= 3.0 && !boxes.iter().any(same) {
+                boxes.push((rect, name, file, count));
+            }
+        }
+        // The larger ones first, so that those inside them stay in sight.
+        boxes.sort_by(|a, b| b.0.area().total_cmp(&a.0.area()));
+        let most = boxes.iter().map(|area| area.3).max().unwrap_or(1).max(2);
+        let pointer = ui
+            .input(|i| i.pointer.hover_pos())
+            .filter(|at| shown.contains(*at));
+        // The smallest one under the pointer is the one meant.
+        let hovered = pointer.and_then(|at| boxes.iter().rev().find(|area| area.0.contains(at)));
+        let painter = ui.painter_at(shown);
+        for area in &boxes {
+            let (rect, name, file, count) = *area;
+            let listed = self.pointed.as_ref();
+            let pointed = listed.is_some_and(|(n, f)| n == name && f == file)
+                || hovered.is_some_and(|hovered| hovered.1 == name && hovered.2 == file);
+            let color = heat(count, most);
+            if pointed {
+                painter.rect_filled(rect, 2.0, color.gamma_multiply(0.28));
+            }
+            let width = if pointed { 2.0 } else { 1.2 };
+            let stroke = eframe::egui::Stroke::new(width, color);
+            painter.rect_stroke(rect, 2.0, stroke, eframe::egui::StrokeKind::Inside);
+            let text = with_spaces(count as usize);
+            let number = line(
+                ui,
+                &text,
+                theme::bold(10.0),
+                eframe::egui::Color32::BLACK,
+                60.0,
+            );
+            let size = number.size() + vec2(6.0, 2.0);
+            if rect.width() >= size.x + 2.0 && rect.height() >= size.y + 2.0 {
+                let badge = Rect::from_min_size(rect.min, size);
+                painter.rect_filled(badge, 2.0, color);
+                painter.galley(
+                    badge.min + vec2(3.0, 1.0),
+                    number,
+                    eframe::egui::Color32::BLACK,
+                );
+            }
+        }
+        if let Some((rect, name, file, count)) = hovered {
+            let id = Id::unique("screen-area");
+            let response = ui.interact(*rect, id, Sense::hover());
+            response.on_hover_text_at_pointer(format!(
+                "{name} — {file}\nЗапусков: {} (всего по функции на этом экране)",
+                with_spaces(*count as usize)
+            ));
+        }
+    }
+
+    /// Returns where the picture was drawn.
+    fn picture(&mut self, ui: &mut Ui, image: &Arc<RgbaImage>, rect: Rect) -> Option<Rect> {
         let same = self
             .texture
             .as_ref()
@@ -335,15 +416,14 @@ impl ScreensView {
                 .load_texture("screen", pixels, TextureOptions::LINEAR);
             self.texture = Some((image.clone(), texture));
         }
-        let Some((_, texture)) = &self.texture else {
-            return;
-        };
+        let (_, texture) = self.texture.as_ref()?;
         let size = texture.resolution_vec2();
         let scale = (rect.size() / size).min_elem().clamp(0.01, 1.0);
         let place = Rect::from_center_size(rect.center(), size * scale);
         Image::new(texture).paint_at(ui, place);
         let response = ui.allocate_rect(place, Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Снимок экрана"));
+        Some(place)
     }
 
     /// Returns a request to show in the inspector.
@@ -425,12 +505,32 @@ impl ScreensView {
                     if button.on(self.libraries).show(ui).clicked() {
                         self.libraries = !self.libraries;
                     }
+                    let button = Button::text("Наложение на снимок").small().outlined();
+                    let hint = match visit.outline.is_some() {
+                        true => {
+                            "Рамки на снимке: где находится функция и сколько раз она запускалась"
+                        }
+                        false => {
+                            "Места функций пока не получены: помощник сообщает их раз в две \
+                                  секунды, а в Android до версии 10 не сообщает вовсе"
+                        }
+                    };
+                    if button.on(self.overlay).hint(ui, hint).clicked() {
+                        self.overlay = !self.overlay;
+                    }
                 });
                 ui.add_space(4.0);
                 let most = top.first().map_or(1, |first| first.1).max(1);
+                let mut pointed = None;
                 for (info, count) in top.iter().take(MAX_FUNCTIONS) {
-                    function(ui, info, *count, most);
+                    if function(ui, info, *count, most) {
+                        let function = Function::new(info);
+                        let place = function.place;
+                        let file = place.rsplit_once(':').map_or(place, |(file, _)| file);
+                        pointed = Some((function.name.to_string(), file.to_string()));
+                    }
                 }
+                self.pointed = pointed;
                 if top.len() > MAX_FUNCTIONS {
                     note(ui, &format!("…и ещё {}", top.len() - MAX_FUNCTIONS));
                 }
@@ -504,8 +604,27 @@ fn request(
         .clicked()
 }
 
-/// A Compose function with the number of its runs, as a bar against the busiest one.
-fn function(ui: &mut Ui, info: &str, count: u64, most: u64) {
+/// From calm blue through yellow to red for the functions that run most.
+fn heat(count: u64, most: u64) -> eframe::egui::Color32 {
+    // Counts differ by orders of magnitude, so the scale is not even.
+    let part = ((count as f32).ln() / (most as f32).ln()).clamp(0.0, 1.0);
+    let mix = |from: eframe::egui::Color32, to: eframe::egui::Color32, part: f32| {
+        let channel = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * part) as u8;
+        eframe::egui::Color32::from_rgb(
+            channel(from.r(), to.r()),
+            channel(from.g(), to.g()),
+            channel(from.b(), to.b()),
+        )
+    };
+    match part < 0.5 {
+        true => mix(BLUE, YELLOW, part * 2.0),
+        false => mix(YELLOW, RED, part * 2.0 - 1.0),
+    }
+}
+
+/// A Compose function with the number of its runs, as a bar against the busiest one. Returns
+/// whether the pointer is over it.
+fn function(ui: &mut Ui, info: &str, count: u64, most: u64) -> bool {
     let function = Function::new(info);
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
     let label = format!("{}: {count}", function.name);
@@ -559,10 +678,12 @@ fn function(ui: &mut Ui, info: &str, count: u64, most: u64) {
         ui.ctx()
             .copy_text(format!("{}.{}", function.package, function.name));
     }
+    let hovered = response.hovered();
     response.on_hover_text(format!(
         "{}.{}\n{}\nЗапусков: {count}\n\nНажмите, чтобы скопировать имя",
         function.package, function.name, function.place
     ));
+    hovered
 }
 
 /// What the tab is for, before anything is measured.

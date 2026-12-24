@@ -12,7 +12,7 @@ use super::network::Exchange;
 use super::viewer::Tab;
 use crate::backend::android::DeviceState;
 use crate::backend::screens::{self, Event, Helper, Session};
-use crate::text::screens::{Function, Place, Tick, Tracker};
+use crate::text::screens::{Area, Function, Place, Tick, Tracker};
 use crate::text::time;
 
 /// Older visits are forgotten first.
@@ -46,6 +46,8 @@ pub struct Visit {
     /// Runs of the application's own functions.
     pub runs: u64,
     pub image: Option<Arc<RgbaImage>>,
+    /// The size of the device's screen and where the functions were on it, as last reported.
+    pub outline: Option<((u32, u32), Vec<Area>)>,
     /// Started by the user's mark, not by a move in the application.
     pub marked: bool,
 }
@@ -125,6 +127,7 @@ impl Screens {
             composed: HashMap::new(),
             runs: 0,
             image: None,
+            outline: None,
             marked,
         });
         if self.visits.len() > MAX_VISITS {
@@ -136,7 +139,8 @@ impl Screens {
         self.next_id
     }
 
-    /// Returns the visit that has just begun, if the screen has changed.
+    /// Returns the visit whose picture is to be taken: one that has just begun, or the one in
+    /// front if the places of its functions have just been told.
     fn receive(&mut self, tick: Tick, now: i64) -> Option<u64> {
         let place = self.tracker.place(&tick);
         let current = self.visits.last().filter(|visit| visit.ended.is_none());
@@ -152,7 +156,12 @@ impl Screens {
             }
             *visit.composed.entry(info).or_default() += u64::from(count);
         }
-        begun
+        let outlined = tick.screen.is_some();
+        if let Some(screen) = tick.screen {
+            visit.outline = Some((screen, tick.boxes));
+        }
+        // The picture has to be of the same moment as the places.
+        begun.or(outlined.then_some(visit.id))
     }
 
     pub fn clear(&mut self) {
@@ -266,8 +275,11 @@ impl Model {
                 self.screens.end_last(now);
             }
             Event::Tick(tick) => {
+                let visits = self.screens.visits.len();
                 if let Some(id) = self.screens.receive(tick, now) {
-                    self.take_picture(id, SETTLE);
+                    // A new screen is given time to draw itself.
+                    let new = self.screens.visits.len() != visits;
+                    self.take_picture(id, if new { SETTLE } else { Duration::ZERO });
                 }
             }
         }

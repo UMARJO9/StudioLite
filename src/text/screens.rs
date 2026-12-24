@@ -39,6 +39,29 @@ pub struct Tick {
     pub frozen: u32,
     /// Compose functions that have run, and how many times, in the order of their first runs.
     pub composed: Vec<(String, u32)>,
+    /// The size of the device's screen, if this report tells where the functions are.
+    pub screen: Option<(u32, u32)>,
+    pub boxes: Vec<Area>,
+}
+
+/// Where a Compose function of the application is on the screen: its name, its file and its
+/// left, top, right and bottom in the device's pixels.
+pub type Area = (String, String, i32, i32, i32, i32);
+
+/// The runs of each function by its name and file, which is how its places are told.
+pub fn runs_by_place<'a>(
+    composed: impl Iterator<Item = (&'a String, &'a u64)>,
+) -> HashMap<(&'a str, &'a str), u64> {
+    let mut runs = HashMap::new();
+    for (info, count) in composed {
+        let function = Function::new(info);
+        let file = function
+            .place
+            .rsplit_once(':')
+            .map_or(function.place, |(file, _)| file);
+        *runs.entry((function.name, file)).or_default() += count;
+    }
+    runs
 }
 
 pub fn parse(line: &str) -> Option<Message> {
@@ -239,6 +262,23 @@ mod tests {
             (30, 2, &"a.C".to_string())
         );
         assert_eq!(tick.composed, [("a.Cart (Cart.kt:4)".to_string(), 3)]);
+        assert_eq!((tick.screen, tick.boxes.len()), (None, 0));
+        let places =
+            r#"{"t":"tick","screen":[1080,2400],"boxes":[["Cart","Cart.kt",0,10,1080,300]]}"#;
+        let Some(Message::Tick(tick)) = parse(places) else {
+            panic!()
+        };
+        assert_eq!(tick.screen, Some((1080, 2400)));
+        assert_eq!(
+            tick.boxes[0],
+            ("Cart".into(), "Cart.kt".into(), 0, 10, 1080, 300)
+        );
+        let composed = [
+            ("a.Cart (Cart.kt:4)".to_string(), 3),
+            ("a.Cart (Cart.kt:9)".to_string(), 2),
+        ];
+        let runs = runs_by_place(composed.iter().map(|(info, count)| (info, count)));
+        assert_eq!(runs.get(&("Cart", "Cart.kt")), Some(&5));
         assert_eq!(parse("{\"t\":\"other\"}"), None);
 
         let function = Function::new("com.shop.ui.CartScreen (CartScreen.kt:42)");

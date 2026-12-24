@@ -26,8 +26,17 @@ impl ShellEnv {
 
 /// Read once per app run, on first use: starting an interactive shell may take a second.
 pub async fn get() -> &'static ShellEnv {
-    static ENV: tokio::sync::OnceCell<ShellEnv> = tokio::sync::OnceCell::const_new();
     ENV.get_or_init(load).await
+}
+
+static ENV: tokio::sync::OnceCell<ShellEnv> = tokio::sync::OnceCell::const_new();
+
+/// A variable of the shell if it has been read already, or else of our own environment.
+pub fn var(name: &str) -> Option<OsString> {
+    match ENV.get() {
+        Some(env) => env.var(name),
+        None => std::env::var_os(name),
+    }
 }
 
 #[cfg(windows)]

@@ -363,7 +363,8 @@ fn menu(ui: &Ui, rect: Rect, item: &ChatItem, context: &mut Context) {
     }
     let call = &item.item;
     let inside = relative(&call.text, context.project) != call.text;
-    let file = call.kind == ItemKind::Tool && inside;
+    // The text may also be a folder that was searched or a command that starts with a path.
+    let file = call.kind == ItemKind::Tool && inside && std::path::Path::new(&call.text).is_file();
     let pointer = eframe::egui::PopupAnchor::PointerFixed;
     Popup::new(id, ui.ctx().clone(), pointer, ui.layer_id())
         .kind(eframe::egui::PopupKind::Menu)

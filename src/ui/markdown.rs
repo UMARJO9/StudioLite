@@ -60,11 +60,15 @@ pub fn show(ui: &mut Ui, blocks: &[Block]) {
                 }
                 text(ui, inline, true);
             }
-            Block::List { ordered, items } => {
+            Block::List {
+                ordered,
+                start,
+                items,
+            } => {
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 3.0;
                     for (number, item) in items.iter().enumerate() {
-                        list_item(ui, ordered.then_some(number + 1), item);
+                        list_item(ui, ordered.then_some(start + number), item);
                     }
                 });
             }

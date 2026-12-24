@@ -12,6 +12,7 @@ use crate::backend::error::{AppError, AppResult};
 use crate::backend::paths::{self, Place};
 use crate::backend::process::{TaskHandle, command, run_capture};
 use crate::backend::sdk::{self, Sdk};
+use crate::backend::shell_env;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -162,9 +163,7 @@ async fn avd_name(sdk: &Sdk, serial: &str) -> Option<String> {
 async fn list_avds(emulator: &Path) -> AppResult<Vec<String>> {
     let mut cmd = command(emulator);
     cmd.arg("-list-avds");
-    if let Some(avds) = paths::chosen(Place::Avds)? {
-        cmd.env("ANDROID_AVD_HOME", avds);
-    }
+    avd_places(cmd.as_std_mut())?;
     let out = run_capture(cmd, "emulator", ADB_TIMEOUT).await?;
     if !out.status.success() {
         return Err(AppError::Emulator(
@@ -190,7 +189,7 @@ pub(super) async fn connected(sdk: &Sdk) -> AppResult<Vec<Device>> {
 }
 
 pub async fn list_devices(project: Option<String>) -> AppResult<Vec<Device>> {
-    let sdk = sdk::locate_for(project.as_deref())?;
+    let sdk = sdk::locate_for(project.as_deref()).await?;
     let mut devices = Vec::new();
     let mut running_avds = Vec::new();
 
@@ -264,6 +263,24 @@ pub struct BootEvent {
     pub elapsed_secs: u64,
 }
 
+/// Tells the emulator where the AVDs are: the settings, or what the user's shell exports.
+fn avd_places(cmd: &mut std::process::Command) -> AppResult<()> {
+    if let Some(avds) = paths::chosen(Place::Avds)? {
+        cmd.env("ANDROID_AVD_HOME", avds);
+        return Ok(());
+    }
+    for name in [
+        "ANDROID_AVD_HOME",
+        "ANDROID_USER_HOME",
+        "ANDROID_EMULATOR_HOME",
+    ] {
+        if let Some(value) = shell_env::var(name).filter(|value| !value.is_empty()) {
+            cmd.env(name, value);
+        }
+    }
+    Ok(())
+}
+
 /// Starts the emulator so that it outlives StudioLite: own session on Unix,
 /// detached from our console and process group on Windows, no inherited pipes.
 fn spawn_detached(sdk: &Sdk, emulator: &Path, avd: &str) -> AppResult<std::process::Child> {
@@ -275,9 +292,7 @@ fn spawn_detached(sdk: &Sdk, emulator: &Path, avd: &str) -> AppResult<std::proce
     if let Some(root) = &sdk.root {
         cmd.env("ANDROID_SDK_ROOT", root).env("ANDROID_HOME", root);
     }
-    if let Some(avds) = paths::chosen(Place::Avds)? {
-        cmd.env("ANDROID_AVD_HOME", avds);
-    }
+    avd_places(&mut cmd)?;
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -363,6 +378,7 @@ pub async fn boot_avd(
         child = Some(spawn_detached(sdk, emulator, avd)?);
     }
 
+    let mut failures = 0;
     let result = loop {
         if started.elapsed() > EMULATOR_BOOT_TIMEOUT {
             break Err(AppError::Timeout(format!(
@@ -370,7 +386,19 @@ pub async fn boot_avd(
                 EMULATOR_BOOT_TIMEOUT.as_secs()
             )));
         }
-        match find_running_avd(sdk, avd).await? {
+        // adb may fail to answer once while the emulator takes all of the computer.
+        let running = match find_running_avd(sdk, avd).await {
+            Ok(running) => {
+                failures = 0;
+                running
+            }
+            Err(e) if failures >= 3 => break Err(e),
+            Err(_) => {
+                failures += 1;
+                None
+            }
+        };
+        match running {
             Some(dev) if dev.state == DeviceState::Online => {
                 if boot_completed(sdk, &dev.serial).await {
                     event(BootStage::Ready, Some(&dev.serial));
@@ -412,7 +440,7 @@ pub async fn start_avd(
     avd: String,
     on_event: Channel<BootEvent>,
 ) -> AppResult<String> {
-    let sdk = sdk::locate_for(project.as_deref())?;
+    let sdk = sdk::locate_for(project.as_deref()).await?;
     boot_avd(&sdk, &avd, None, |event| {
         on_event.send(event);
     })

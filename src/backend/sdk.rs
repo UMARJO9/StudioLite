@@ -5,6 +5,7 @@ use serde::Serialize;
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::fs::project_dir;
 use crate::backend::paths::{self, Paths, Place, exe};
+use crate::backend::shell_env;
 
 pub struct Sdk {
     /// None if only adb is known, from the settings.
@@ -129,7 +130,8 @@ pub fn locate_in(paths: &Paths, project: Option<&Path>) -> AppResult<Sdk> {
 fn candidates(project: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
     let mut candidates = Vec::new();
     for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Some(value) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+        // A program started from the Dock knows them only from the shell.
+        if let Some(value) = shell_env::var(var).filter(|v| !v.is_empty()) {
             candidates.push((var, PathBuf::from(value)));
         }
     }
@@ -143,7 +145,8 @@ fn candidates(project: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
 }
 
 /// `project` is optional so devices can be listed before any project is open.
-pub fn locate_for(project: Option<&str>) -> AppResult<Sdk> {
+pub async fn locate_for(project: Option<&str>) -> AppResult<Sdk> {
+    shell_env::get().await;
     let dir = project.and_then(|p| project_dir(p).ok());
     locate(dir.as_deref())
 }
@@ -158,7 +161,7 @@ pub struct SdkInfo {
 }
 
 pub async fn find_sdk(project: Option<String>) -> AppResult<SdkInfo> {
-    let sdk = locate_for(project.as_deref())?;
+    let sdk = locate_for(project.as_deref()).await?;
     Ok(SdkInfo {
         path: sdk.root.map(|p| p.to_string_lossy().into_owned()),
         adb: sdk.adb.to_string_lossy().into_owned(),

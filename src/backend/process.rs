@@ -323,7 +323,15 @@ pub async fn run_streaming_with_input(
             {
                 kill_tree(pid).await;
             }
-            child.wait().await
+            // Whatever has survived that is not waited for: Stop must always end.
+            match tokio::time::timeout(KILL_GRACE, child.wait()).await {
+                Ok(status) => status,
+                Err(_) => {
+                    let _ = child.start_kill();
+                    *handle.pid.lock().unwrap() = None;
+                    return Err(AppError::Cancelled);
+                }
+            }
         }
     };
     *handle.pid.lock().unwrap() = None;

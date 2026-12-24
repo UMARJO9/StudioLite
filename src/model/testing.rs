@@ -708,6 +708,23 @@ esac
         m.setting::<serde_json::Value>("networkRedirected")
             .is_none()
     );
+
+    // A phone that is away is not forgotten when another one is recorded.
+    m.toasts.items.clear();
+    m.save_setting(
+        "networkRedirected",
+        serde_json::json!({"serial": "AWAY", "port": 5, "previous": null}),
+    );
+    m.start_network();
+    m.wait("start", |m| m.network.state == State::On);
+    m.close_network();
+    m.wait("stop", |m| m.network.state == State::Off);
+    let waiting = m.setting::<serde_json::Value>("networkRedirectedWaiting");
+    assert_eq!(waiting.unwrap()[0]["serial"], "AWAY");
+    assert!(
+        m.setting::<serde_json::Value>("networkRedirected")
+            .is_none()
+    );
 }
 
 /// Adds phones through a scripted adb: `services` is what is seen in the network.

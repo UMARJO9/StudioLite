@@ -234,6 +234,8 @@ pub async fn git_log(
         branch.as_deref().unwrap_or("--all"),
         "--topo-order",
         "--decorate=full",
+        // Or `log.showSignature` of the user would add lines of its own.
+        "--no-show-signature",
         "-z",
         &skip_arg,
         &limit_arg,

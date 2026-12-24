@@ -29,6 +29,8 @@ const MAX_MESSAGES: usize = 5000;
 const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 /// Remembers, between runs too, which device still sends its traffic to us.
 const REDIRECTED: &str = "networkRedirected";
+/// More of them, left behind by earlier recordings.
+const WAITING: &str = "networkRedirectedWaiting";
 
 #[derive(Default)]
 pub struct Message {
@@ -554,6 +556,15 @@ impl Model {
         let Some(serial) = device.serial.clone() else {
             return;
         };
+        // Another phone may still be waiting for its settings: its record must not be lost.
+        if let Some(owed) = self.setting::<Redirected>(REDIRECTED)
+            && owed.serial != serial
+        {
+            let mut waiting = self.waiting_devices();
+            waiting.retain(|other| other.serial != owed.serial);
+            waiting.push(owed);
+            self.save_setting(WAITING, &waiting);
+        }
         self.network.device = device.name.clone();
         self.network.state = State::Starting;
         self.network.connected = true;
@@ -626,28 +637,41 @@ impl Model {
         }
     }
 
+    /// Devices that were out of reach when another one was recorded.
+    fn waiting_devices(&self) -> Vec<Redirected> {
+        self.setting(WAITING).unwrap_or_default()
+    }
+
     /// Cleans up a device that was out of reach, or a former run that was killed.
     pub(super) fn restore_redirected(&mut self) {
         if self.network.state != State::Off || self.network.restoring {
             return;
         }
-        let Some(redirected) = self.setting::<Redirected>(REDIRECTED) else {
+        let is_online = |redirected: &Redirected| {
+            self.devices.list.iter().any(|device| {
+                device.serial.as_ref() == Some(&redirected.serial)
+                    && device.state == DeviceState::Online
+            })
+        };
+        let last = self.setting::<Redirected>(REDIRECTED);
+        let mut owed = last.into_iter().chain(self.waiting_devices());
+        let Some(redirected) = owed.find(is_online) else {
             return;
         };
-        let online = self.devices.list.iter().any(|device| {
-            device.serial.as_ref() == Some(&redirected.serial)
-                && device.state == DeviceState::Online
-        });
-        if !online {
-            return;
-        }
         self.network.restoring = true;
+        let serial = redirected.serial.clone();
         let work = network::restore(self.sdk_project(), redirected);
-        self.jobs.spawn(work, |model, result| {
+        self.jobs.spawn(work, move |model, result| {
             model.network.restoring = false;
             match result {
                 Ok(()) => {
-                    model.save_setting(REDIRECTED, None::<Redirected>);
+                    let last = model.setting::<Redirected>(REDIRECTED);
+                    if last.is_some_and(|last| last.serial == serial) {
+                        model.save_setting(REDIRECTED, None::<Redirected>);
+                    }
+                    let mut waiting = model.waiting_devices();
+                    waiting.retain(|other| other.serial != serial);
+                    model.save_setting(WAITING, &waiting);
                     model.toasts.info("Настройки сети на устройстве возвращены");
                 }
                 // The next look at the devices tries again.

@@ -27,11 +27,11 @@ pub struct Part {
 /// The same text the viewer shows, or None if the file is not text.
 fn read(path: &Path, buffer: &mut Vec<u8>) -> Option<()> {
     buffer.clear();
-    // A pipe would never end.
-    let file = File::open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    // A pipe would never end, and opening one waits for whoever writes to it.
+    if !std::fs::metadata(path).ok()?.is_file() {
         return None;
     }
+    let file = File::open(path).ok()?;
     file.take(MAX_VIEW_BYTES).read_to_end(buffer).ok()?;
     let binary = buffer.iter().take(8000).any(|b| *b == 0);
     (!binary).then_some(())

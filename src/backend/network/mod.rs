@@ -72,7 +72,7 @@ pub struct Start {
 }
 
 pub async fn start(options: Start) -> AppResult<Session> {
-    let sdk = sdk::locate_for(options.project.as_deref())?;
+    let sdk = sdk::locate_for(options.project.as_deref()).await?;
     let adb = Arc::new(Adb::new(&sdk.adb, &options.serial));
     let folder = options.data_dir;
     let events = options.events;
@@ -123,7 +123,7 @@ pub async fn start(options: Start) -> AppResult<Session> {
 
 /// Cleans up a device after a run that ended without doing so.
 pub async fn restore(project: Option<String>, redirected: Redirected) -> AppResult<()> {
-    let sdk = sdk::locate_for(project.as_deref())?;
+    let sdk = sdk::locate_for(project.as_deref()).await?;
     let adb = Adb::new(&sdk.adb, &redirected.serial);
     adb.restore(&redirected).await
 }

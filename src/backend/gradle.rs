@@ -191,6 +191,7 @@ async fn build_steps(
 ) -> AppResult<i32> {
     let task = config.task("assemble");
     out.stage(task.clone());
+    shell_env::get().await;
     let sdk = sdk::locate(Some(project)).ok();
     let cmd = gradle_command(project, sdk.as_ref(), &[&task], out).await?;
     Ok(exit_code(run_streaming(cmd, "gradlew", handle, out).await?))
@@ -233,6 +234,7 @@ async fn run_gradle_task(
     let (out, forwarder) = TaskOutput::start(on_event);
     let result = async {
         out.stage(stage);
+        shell_env::get().await;
         let sdk = sdk::locate(Some(&project)).ok();
         let cmd = gradle_command(&project, sdk.as_ref(), args, &out).await?;
         Ok(exit_code(
@@ -428,6 +430,7 @@ async fn package_steps(
         tasks.push(config.task("bundle"));
     }
     out.stage(tasks.join(" "));
+    shell_env::get().await;
     let sdk = sdk::locate(Some(project)).ok();
     let args: Vec<&str> = tasks.iter().map(String::as_str).collect();
     let cmd = gradle_command(project, sdk.as_ref(), &args, out).await?;
@@ -589,7 +592,7 @@ async fn launch_app(
                     "-c",
                     LAUNCHER,
                 ],
-                &["Error"],
+                &["Error:", "Error type"],
             )
         }
         // Android before 7 has no such query; monkey starts whatever launcher activity it finds.
@@ -604,7 +607,9 @@ async fn launch_app(
         out.line(crate::backend::process::Stream::Stdout, line.trim_end());
     }
     // Both programs may exit with 0 even when nothing was started.
-    if !ok || failures.iter().any(|f| text.contains(f)) {
+    // A complaint begins a line; the name of the activity, printed too, may have any words.
+    let complains = |line: &str| failures.iter().any(|f| line.trim_start().starts_with(f));
+    if !ok || text.lines().any(complains) {
         return Err(AppError::Adb(format!(
             "не удалось запустить {application_id}: нет launcher-activity или устройство недоступно"
         )));
@@ -620,6 +625,7 @@ async fn run_steps(
     out: &TaskOutput,
     deployed_to: &mut Option<String>,
 ) -> AppResult<i32> {
+    shell_env::get().await;
     let sdk = sdk::locate(Some(project))?;
 
     let serial = match target {

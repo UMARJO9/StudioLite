@@ -19,9 +19,11 @@ pub type Inline = Vec<(Style, String)>;
 pub enum Block {
     Paragraph(Inline),
     Heading(Inline),
-    /// Items of a list; `ordered` ones are numbered from 1.
+    /// Items of a list; `ordered` ones are numbered from `start`.
     List {
         ordered: bool,
+        /// The number written at the first item: steps may go on after a block of code.
+        start: usize,
         items: Vec<Inline>,
     },
     Code {
@@ -116,14 +118,27 @@ pub fn parse_inline(text: &str) -> Inline {
     result
 }
 
+/// The language of a line that opens a block of code. What follows the language, such as
+/// a file name, is left out.
 fn fence(line: &str) -> Option<&str> {
-    let label = line.trim().strip_prefix("```")?.trim();
+    let label = line.trim().strip_prefix("```")?.trim_start_matches('`');
+    // ```code``` in one line is not a block.
+    if label.contains('`') {
+        return None;
+    }
     let valid = |c: char| c.is_alphanumeric() || "_+#.-".contains(c);
-    label.chars().all(valid).then_some(label)
+    let end = label.trim_start().find(|c| !valid(c));
+    let label = label.trim_start();
+    Some(&label[..end.unwrap_or(label.len())])
 }
 
-/// The text of a list item, and whether its list is numbered.
-fn list_item(line: &str) -> Option<(bool, &str)> {
+fn closes_code(line: &str) -> bool {
+    let line = line.trim();
+    line.starts_with("```") && line.chars().all(|c| c == '`')
+}
+
+/// The text of a list item, and its number if its list is numbered.
+fn list_item(line: &str) -> Option<(Option<usize>, &str)> {
     let line = line.trim_start();
     let digits = line.len() - line.trim_start_matches(|c: char| c.is_ascii_digit()).len();
     let marker = if digits > 0 { digits } else { 0 };
@@ -133,8 +148,9 @@ fn list_item(line: &str) -> Option<(bool, &str)> {
         &['-', '*', '+']
     };
     let rest = line[marker..].strip_prefix(expected)?;
+    let number = (digits > 0).then(|| line[..digits].parse().unwrap_or(1));
     rest.starts_with(char::is_whitespace)
-        .then(|| (digits > 0, rest.trim_start()))
+        .then(|| (number, rest.trim_start()))
 }
 
 fn is_rule(line: &str) -> bool {
@@ -213,7 +229,7 @@ pub fn parse(source: &str) -> Vec<Block> {
         if let Some(language) = fence(line) {
             flush(&mut blocks, &mut paragraph);
             in_list = false;
-            let code: Vec<&str> = lines.by_ref().take_while(|l| l.trim() != "```").collect();
+            let code: Vec<&str> = lines.by_ref().take_while(|l| !closes_code(l)).collect();
             let document = Document::new(language, &code.join("\n"));
             blocks.push(Block::Code {
                 language: language.into(),
@@ -258,15 +274,17 @@ pub fn parse(source: &str) -> Vec<Block> {
             blocks.push(Block::Rule);
             continue;
         }
-        if let Some((numbered, text)) = list_item(line) {
+        if let Some((number, text)) = list_item(line) {
+            let numbered = number.is_some();
             flush(&mut blocks, &mut paragraph);
             let item = parse_inline(text);
             match blocks.last_mut() {
-                Some(Block::List { ordered, items }) if in_list && *ordered == numbered => {
+                Some(Block::List { ordered, items, .. }) if in_list && *ordered == numbered => {
                     items.push(item);
                 }
                 _ => blocks.push(Block::List {
                     ordered: numbered,
+                    start: number.unwrap_or(1),
                     items: vec![item],
                 }),
             }
@@ -371,10 +389,12 @@ mod tests {
             Block::List {
                 ordered: false,
                 items,
+                ..
             },
             Block::List {
                 ordered: true,
                 items: numbered,
+                ..
             },
             Block::Paragraph(_),
         ] = &blocks[..]
@@ -433,5 +453,25 @@ mod tests {
             [code("kotlin", "val a = **1**\n\n# x")]
         );
         assert_eq!(parse("```\nabc"), [code("", "abc")]);
+    }
+
+    #[test]
+    fn steps_keep_their_numbers_and_code_its_borders() {
+        let source = "1. раз\n\n```kotlin:app/Main.kt\n# не заголовок\n````\n\n2. два\n3. три\n\n\
+                      ```x``` в строке";
+        let blocks = parse(source);
+        let starts: Vec<_> = blocks
+            .iter()
+            .map(|block| match block {
+                Block::List { start, items, .. } => format!("list {start} {}", items.len()),
+                Block::Code { language, document } => format!("{language}: {}", document.text),
+                Block::Paragraph(_) => "text".into(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            starts,
+            ["list 1 1", "kotlin: # не заголовок", "list 2 2", "text"]
+        );
     }
 }

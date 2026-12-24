@@ -89,7 +89,7 @@ pub async fn watch(
     cancel: Arc<TaskHandle>,
     found: Channel<Result<Vec<Service>, String>>,
 ) {
-    let sdk = match sdk::locate_for(project.as_deref()) {
+    let sdk = match sdk::locate_for(project.as_deref()).await {
         Ok(sdk) => sdk,
         Err(e) => return found.send(Err(e.to_string())),
     };
@@ -144,7 +144,7 @@ fn guid(answer: &str) -> Option<&str> {
 
 /// Pairs with a phone and waits until it is connected.
 pub async fn pair(project: Option<String>, address: String, secret: String) -> AppResult<Device> {
-    let sdk = sdk::locate_for(project.as_deref())?;
+    let sdk = sdk::locate_for(project.as_deref()).await?;
     let (_, text) = adb(&sdk, &["pair", &address, &secret], PAIR_TIMEOUT).await?;
     if !text.contains("Successfully paired") {
         return Err(AppError::Wireless(if text.contains("Wrong password") {
@@ -208,7 +208,7 @@ async fn connect_to(sdk: &Sdk, address: &str) -> AppResult<()> {
 
 /// Connects to a phone that is paired already or listens without pairing (`adb tcpip`).
 pub async fn connect(project: Option<String>, address: String) -> AppResult<Device> {
-    let sdk = sdk::locate_for(project.as_deref())?;
+    let sdk = sdk::locate_for(project.as_deref()).await?;
     connect_to(&sdk, &address).await?;
     let started = Instant::now();
     loop {

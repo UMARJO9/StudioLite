@@ -123,10 +123,19 @@ impl Model {
                 (None, None) => "Выберите устройство",
                 (Some(DeviceState::Unauthorized), _) => "Подтвердите отладку по USB на устройстве",
                 (Some(DeviceState::Offline), _) => "Устройство не в сети",
+                // Run would start the same emulator once more.
+                (Some(DeviceState::Stopped), _) if self.selected_is_booting() => {
+                    "Эмулятор ещё запускается, подождите"
+                }
                 (Some(DeviceState::Online | DeviceState::Stopped), _) => return None,
             }
         };
         Some(reason.to_string())
+    }
+
+    fn selected_is_booting(&self) -> bool {
+        let devices = &self.devices;
+        devices.selected().is_some_and(|d| devices.is_booting(d))
     }
 
     fn run_target(&self) -> Option<RunTarget> {

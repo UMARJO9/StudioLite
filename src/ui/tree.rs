@@ -1,11 +1,12 @@
 //! Sidebar section: the project's files.
 
-use eframe::egui::{Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{Color32, Popup, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::icons;
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::model::Model;
+use crate::text::gradle_modules::ModuleKind;
 
 const ROW: f32 = 22.0;
 const INDENT: f32 = 14.0;
@@ -23,6 +24,63 @@ pub fn buttons(ui: &mut Ui, model: &mut Model) {
     if collapse.hint(ui, "Свернуть все папки").clicked() {
         model.collapse_all_folders();
     }
+    if !model.tree.modules.is_empty() {
+        let button = Button::icon(icons::PACKAGE, "Модули проекта").small();
+        let response = button.hint(ui, "Модули проекта");
+        Popup::menu(&response).show(|ui| modules(ui, model));
+    }
+}
+
+/// The word for a kind of module, a colour for its icon.
+fn describe(kind: ModuleKind) -> (&'static str, Color32) {
+    match kind {
+        ModuleKind::App => ("приложение", GREEN),
+        ModuleKind::Feature => ("по запросу", ORANGE),
+        ModuleKind::Library => ("библиотека", BLUE),
+        ModuleKind::Multiplatform => ("multiplatform", LANES[3]),
+        ModuleKind::Jvm => ("Kotlin / Java", YELLOW),
+        ModuleKind::Test => ("тесты", LANES[5]),
+        ModuleKind::Other => ("модуль", TEXT),
+    }
+}
+
+/// All the modules; a click finds one in the tree.
+fn modules(ui: &mut Ui, model: &mut Model) {
+    const WIDTH: f32 = 300.0;
+    ui.set_width(WIDTH);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    menu_title(ui, &format!("Модули: {}", model.tree.modules.len()));
+    let mut chosen = None;
+    let area = ScrollArea::vertical().max_height(420.0);
+    // Otherwise the menu cuts the list short, for it does not know its height in advance.
+    area.min_scrolled_height(420.0).show(ui, |ui| {
+        for module in &model.tree.modules {
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+            response.widget_info(|| WidgetInfo::labeled(Role::MenuItem, true, &module.name));
+            if response.hovered() || response.has_focus() {
+                ui.painter().rect_filled(rect, 5.0, BG_ACTIVE);
+            }
+            let (kind, color) = describe(module.kind);
+            let y = rect.center().y;
+            let icon = pos2(rect.left() + 16.0, y);
+            draw_icon(ui.painter(), icon, icons::PACKAGE, 14.0, color);
+            let kind = line(ui, kind, theme::sans(11.0), TEXT_DIM, 100.0);
+            let right = rect.right() - 9.0 - kind.size().x;
+            draw_line(ui.painter(), right, y, kind);
+            let left = rect.left() + 30.0;
+            let font = theme::sans(TEXT_SIZE);
+            let name = line(ui, &module.name, font, TEXT_BRIGHT, right - left - 8.0);
+            draw_line(ui.painter(), left, y, name);
+            if response.on_hover_text(&module.path).clicked() {
+                chosen = Some(module.path.clone());
+            }
+        }
+    });
+    if let Some(path) = chosen {
+        model.reveal_folder(&path);
+        ui.close();
+    }
 }
 
 pub fn show(ui: &mut Ui, model: &mut Model) {
@@ -37,13 +95,20 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let mut todo: Action = None;
     let count = model.tree.rows.len();
-    ScrollArea::vertical()
-        .auto_shrink(false)
-        .show_rows(ui, ROW, count, |ui, range| {
-            for index in range {
-                row(ui, model, index, &mut todo);
-            }
-        });
+    let rows = &model.tree.rows;
+    let reveal = model.tree.reveal.as_ref();
+    let revealed = reveal.and_then(|path| rows.iter().position(|row| row.entry.path == *path));
+    let mut area = ScrollArea::vertical().auto_shrink(false);
+    if let Some(index) = revealed {
+        model.tree.reveal = None;
+        let above = ui.available_height() / 3.0;
+        area = area.vertical_scroll_offset((index as f32 * ROW - above).max(0.0));
+    }
+    area.show_rows(ui, ROW, count, |ui, range| {
+        for index in range {
+            row(ui, model, index, &mut todo);
+        }
+    });
     if let Some(todo) = todo {
         todo(model);
     }
@@ -74,7 +139,10 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
         };
         draw_icon(painter, pos2(left + 7.0, y), arrow, 13.0, TEXT_DIM);
     }
+    let module = model.tree.module(&entry.path).filter(|_| entry.is_dir);
+    let kind = module.map(|module| describe(module.kind));
     let (icon, icon_color) = match (entry.is_dir, row.expanded) {
+        _ if kind.is_some() => (icons::PACKAGE, kind.map_or(TEXT_DIM, |kind| kind.1)),
         (true, true) => (icons::FOLDER_OPEN, TEXT_DIM),
         (true, false) => (icons::FOLDER, TEXT_DIM),
         (false, _) => (icons::FILE, TEXT_DIM),
@@ -82,14 +150,19 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
     draw_icon(painter, pos2(left + 23.0, y), icon, 14.0, icon_color);
     let color = git_color(model.git.status.get(&entry.path)).unwrap_or(TEXT);
     let name_left = left + 35.0;
-    let name = line(
-        ui,
-        &entry.name,
-        theme::sans(TEXT_SIZE),
-        color,
-        rect.right() - name_left - 6.0,
-    );
-    draw_line(painter, name_left, y, name);
+    let font = match kind {
+        Some(_) => theme::bold(TEXT_SIZE),
+        None => theme::sans(TEXT_SIZE),
+    };
+    let name = line(ui, &entry.name, font, color, rect.right() - name_left - 6.0);
+    let end = draw_line(painter, name_left, y, name) + 8.0;
+    if let Some((kind, _)) = kind {
+        let kind = line(ui, kind, theme::sans(11.0), TEXT_DIM, 100.0);
+        // Only where it does not get in the way of the name.
+        if end + kind.size().x < rect.right() - 6.0 {
+            draw_line(painter, end, y, kind);
+        }
+    }
 
     if response.clicked() || response.secondary_clicked() {
         let (entry, open) = (entry.clone(), response.clicked());
@@ -130,5 +203,9 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
             ui.close();
         }
     });
-    response.on_hover_text(&entry.path);
+    let hint = match module {
+        Some(module) => format!("{}\nМодуль {}", entry.path, module.name),
+        None => entry.path.clone(),
+    };
+    response.on_hover_text(hint);
 }

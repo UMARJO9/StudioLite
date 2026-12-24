@@ -9,6 +9,7 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod gradle;
+pub mod modules;
 pub mod process;
 pub mod sdk;
 pub mod shell_env;

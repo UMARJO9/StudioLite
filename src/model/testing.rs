@@ -185,6 +185,25 @@ fn folders_open_close_and_survive_a_refresh() {
 }
 
 #[test]
+fn a_module_is_found_in_the_tree() {
+    let mut m = TestModel::new("modules");
+    let a = m.project("a");
+    let root = m.dir.join("a");
+    std::fs::create_dir_all(root.join("core/data")).unwrap();
+    std::fs::write(root.join("core/data/build.gradle"), "").unwrap();
+    std::fs::write(root.join("settings.gradle"), "include ':core:data'").unwrap();
+    m.switch_to(&a);
+    m.wait("modules", |m| !m.tree.modules.is_empty());
+    let module = m.tree.modules[0].clone();
+    assert_eq!(module.name, ":core:data");
+    m.reveal_folder(&module.path);
+    m.wait("folders", |m| m.tree.rows.len() == 7);
+    let row = m.tree.rows.iter().find(|r| r.entry.path == module.path);
+    assert_eq!(row.unwrap().depth, 1);
+    assert!(m.tree.module(&module.path).is_some());
+}
+
+#[test]
 fn preview_tabs_are_reused_and_closing_goes_to_a_neighbour() {
     let mut m = TestModel::new("tabs");
     let a = m.project("a");

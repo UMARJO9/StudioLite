@@ -7,6 +7,7 @@ pub mod diff;
 pub mod git_graph;
 pub mod git_refs;
 pub mod git_status;
+pub mod gradle_modules;
 pub mod highlight;
 pub mod markdown;
 pub mod time;

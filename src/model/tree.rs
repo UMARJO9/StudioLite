@@ -1,10 +1,12 @@
 //! The file tree. A folder is read when it is first expanded.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use super::Model;
 use crate::backend::error::AppError;
 use crate::backend::fs::{self, FileEntry};
+use crate::backend::modules::{self, Module};
 
 pub struct TreeRow {
     pub entry: FileEntry,
@@ -17,6 +19,10 @@ pub struct Tree {
     /// The tree flattened to what is currently visible.
     pub rows: Vec<TreeRow>,
     pub selected: Option<String>,
+    /// The project's Gradle modules.
+    pub modules: Vec<Module>,
+    /// Scroll to this entry as soon as it is there.
+    pub reveal: Option<String>,
     /// Loaded listings by folder path.
     children: HashMap<String, Vec<FileEntry>>,
     expanded: HashSet<String>,
@@ -29,6 +35,11 @@ pub struct Tree {
 impl Tree {
     pub fn loading(&self) -> bool {
         self.pending > 0
+    }
+
+    /// The module this folder belongs to as a whole.
+    pub fn module(&self, folder: &str) -> Option<&Module> {
+        self.modules.iter().find(|module| module.path == folder)
     }
 
     pub(super) fn reset(&mut self) {
@@ -77,6 +88,45 @@ impl Model {
         for folder in folders {
             self.load_folder(folder, |model, _| model.tree.pending -= 1);
         }
+        self.find_modules();
+    }
+
+    fn find_modules(&mut self) {
+        let Some(root) = self.project.path().map(String::from) else {
+            return;
+        };
+        let generation = self.tree.generation;
+        self.jobs
+            .spawn(modules::find_modules(root), move |model, modules| {
+                if let Ok(modules) = modules
+                    && model.tree.generation == generation
+                {
+                    model.tree.modules = modules;
+                }
+            });
+    }
+
+    /// Unfolds everything down to this folder and selects it.
+    pub fn reveal_folder(&mut self, path: &str) {
+        let Some(root) = self.project.path().map(String::from) else {
+            return;
+        };
+        if !Path::new(path).starts_with(&root) {
+            self.toasts
+                .info(format!("Модуль лежит вне папки проекта: {path}"));
+            return;
+        }
+        let folders = Path::new(path).ancestors();
+        for folder in folders.take_while(|folder| *folder != Path::new(&root)) {
+            let folder = folder.to_string_lossy().into_owned();
+            self.tree.expanded.insert(folder.clone());
+            if !self.tree.children.contains_key(&folder) {
+                self.load_folder(folder, |_, _| {});
+            }
+        }
+        self.tree.selected = Some(path.to_string());
+        self.tree.reveal = Some(path.to_string());
+        self.rebuild_tree();
     }
 
     /// `done` gets whether the folder could be read. Not called if the project was switched.

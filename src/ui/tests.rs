@@ -432,8 +432,77 @@ fn chats_are_started_and_chosen_from_the_toolbar() {
 }
 
 #[test]
+fn the_network_inspector_shows_socket_events() {
+    use crate::backend::network::proxy::Event;
+    use crate::model::network::Part;
+    use crate::text::websocket::{self, Kind};
+    let mut window = Window::open("ui-socket", true, true, None);
+    window.step();
+    window.click(Role::Button, "Инспектор сети");
+    let at = Instant::now();
+    let mut events = vec![
+        Event::Started {
+            id: 1,
+            at,
+            method: "GET".into(),
+            scheme: "https",
+            host: "chat.shop".into(),
+            path: "/live".into(),
+            headers: Vec::new(),
+        },
+        Event::Responded {
+            id: 1,
+            at,
+            status: 101,
+            headers: vec![("Upgrade".into(), "websocket".into())],
+        },
+    ];
+    for (sent, kind, data) in [
+        (true, Kind::Text, r#"{"type":"join","room":7}"#),
+        (false, Kind::Text, r#"{"type":"price","value":42}"#),
+        (false, Kind::Ping, ""),
+        (false, Kind::Close, "\u{3}\u{1}"),
+    ] {
+        let message = websocket::Message {
+            kind,
+            data: data.into(),
+            size: data.len() as u64,
+        };
+        events.push(Event::Message {
+            id: 1,
+            sent,
+            time: 0,
+            about: websocket::describe(&message, false),
+            message,
+        });
+    }
+    for event in events {
+        window.model().network.receive(0, event);
+    }
+    window.step();
+    window.click(Role::ListItem, "GET /live");
+    assert!(window.has(Role::ListItem, "Отправлено: join"));
+    assert!(!window.has(Role::ListItem, "Получено: ping"));
+    window.click(Role::Button, "Показывать ping и pong");
+    assert!(window.has(Role::ListItem, "Получено: ping"));
+    window.click(Role::Button, "Только полученные");
+    assert!(!window.has(Role::ListItem, "Отправлено: join"));
+
+    window.click(Role::ListItem, "Получено: price");
+    window.wait("body", |m| m.network.has_body(1, Part::Message(1)));
+    assert!(window.has(Role::Document, "Содержимое события"));
+    window.click(Role::Button, "Копировать событие");
+    window.click(Role::ListItem, "Получено: close");
+    assert!(!window.has(Role::Document, "Содержимое события"));
+    window.click(Role::Button, "Закрыть событие");
+    window.click(Role::Tab, "Обзор");
+    assert!(!window.has(Role::ListItem, "Получено: price"));
+}
+
+#[test]
 fn the_network_inspector_shows_requests() {
     use crate::backend::network::proxy::Event;
+    use crate::model::network::Part;
     let mut window = Window::open("ui-network", true, true, None);
     window.step();
     window.click(Role::Button, "Инспектор сети");
@@ -487,10 +556,10 @@ fn the_network_inspector_shows_requests() {
     window.click(Role::Button, "Только ошибки");
 
     window.click(Role::ListItem, "POST /good?a=1");
-    window.wait("body", |m| m.network.has_body(1, false));
+    window.wait("body", |m| m.network.has_body(1, Part::Response));
     window.click(Role::Button, "Копировать тело");
     window.click(Role::Tab, "Запрос");
-    window.wait("body", |m| m.network.has_body(1, true));
+    window.wait("body", |m| m.network.has_body(1, Part::Request));
     assert!(window.has(Role::Document, "Тело запроса"));
     window.click(Role::DisclosureTriangle, "Заголовки: 1");
     assert!(window.has(Role::Button, "Content-Type: application/json"));

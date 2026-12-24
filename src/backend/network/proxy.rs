@@ -24,6 +24,8 @@ use super::certificate::{Authority, provider};
 use crate::backend::error::{AppError, AppResult};
 use crate::backend::events::Channel;
 use crate::text::http::{self, Chunks, Framing, Head, Headers};
+use crate::text::time;
+use crate::text::websocket::{self, Messages};
 
 /// How much of each body is kept. The rest is passed on and only counted.
 const MAX_BODY: u64 = 2 * 1024 * 1024;
@@ -53,6 +55,15 @@ pub enum Event {
         size: u64,
         /// What of it belongs to the body and is kept.
         data: Vec<u8>,
+    },
+    /// A whole message of a WebSocket. Its bytes have been reported as traffic already.
+    Message {
+        id: u64,
+        sent: bool,
+        /// Milliseconds since 1970.
+        time: i64,
+        message: websocket::Message,
+        about: websocket::Event,
     },
     Responded {
         id: u64,
@@ -283,8 +294,15 @@ impl Target {
 enum Next {
     Continue,
     Close,
-    /// Another protocol from here on, such as WebSocket.
-    Switched(u64),
+    /// Another protocol from here on. The reader is there if it is WebSocket.
+    Switched(Option<Box<Sockets>>),
+}
+
+/// Finds the messages of a WebSocket in both directions.
+struct Sockets {
+    sent: Messages,
+    received: Messages,
+    socket_io: bool,
 }
 
 impl Proxy {
@@ -454,12 +472,13 @@ impl Proxy {
             client_writer,
             server_reader,
             server_writer,
+            None,
         )
         .await;
         self.finished(id, note.map(String::from));
     }
 
-    /// Copies both ways until both sides are done, only counting.
+    /// Copies both ways until both sides are done.
     async fn relay(
         &self,
         id: u64,
@@ -467,19 +486,25 @@ impl Proxy {
         mut client_writer: impl AsyncWrite + Unpin,
         mut server_reader: impl AsyncRead + Unpin,
         mut server_writer: impl AsyncWrite + Unpin,
+        sockets: Option<Box<Sockets>>,
     ) {
-        let up = self.count(id, true, &mut client_reader, &mut server_writer);
-        let down = self.count(id, false, &mut server_reader, &mut client_writer);
+        let (sent, received) = match sockets {
+            Some(s) => (Some((s.sent, s.socket_io)), Some((s.received, s.socket_io))),
+            None => (None, None),
+        };
+        let up = self.copy(id, true, &mut client_reader, &mut server_writer, sent);
+        let down = self.copy(id, false, &mut server_reader, &mut client_writer, received);
         // An error on one side ends both.
         let _ = tokio::try_join!(up, down);
     }
 
-    async fn count(
+    async fn copy(
         &self,
         id: u64,
         sent: bool,
         reader: &mut (impl AsyncRead + Unpin),
         writer: &mut (impl AsyncWrite + Unpin),
+        mut messages: Option<(Messages, bool)>,
     ) -> io::Result<()> {
         let mut buffer = Vec::with_capacity(PIECE);
         loop {
@@ -493,6 +518,18 @@ impl Proxy {
                 size: buffer.len() as u64,
                 data: Vec::new(),
             });
+            // Reported first, so that an answer never comes before its question.
+            if let Some((messages, socket_io)) = &mut messages {
+                for message in messages.feed(&buffer) {
+                    self.events.send(Event::Message {
+                        id,
+                        sent,
+                        time: time::now_ms(),
+                        about: websocket::describe(&message, *socket_io),
+                        message,
+                    });
+                }
+            }
             writer.write_all(&buffer).await?;
             writer.flush().await?;
         }
@@ -678,9 +715,9 @@ impl Proxy {
                     self.finished(id, None);
                     break;
                 }
-                Ok(Next::Switched(id)) => {
+                Ok(Next::Switched(sockets)) => {
                     if let Some(server) = server.take() {
-                        self.switched(id, client, server).await;
+                        self.switched(id, client, server, sockets).await;
                     }
                     self.finished(id, None);
                     return;
@@ -698,11 +735,24 @@ impl Proxy {
     }
 
     /// What has been read ahead belongs to the new protocol.
-    async fn switched<C: Stream, S: Stream>(&self, id: u64, client: Side<C>, server: Side<S>) {
+    async fn switched<C: Stream, S: Stream>(
+        &self,
+        id: u64,
+        client: Side<C>,
+        server: Side<S>,
+        sockets: Option<Box<Sockets>>,
+    ) {
         let from_client = client.buffer.as_slice().chain(client.reader);
         let from_server = server.buffer.as_slice().chain(server.reader);
-        self.relay(id, from_client, client.writer, from_server, server.writer)
-            .await;
+        self.relay(
+            id,
+            from_client,
+            client.writer,
+            from_server,
+            server.writer,
+            sockets,
+        )
+        .await;
     }
 
     /// One request and its response.
@@ -717,6 +767,7 @@ impl Proxy {
     ) -> io::Result<Next> {
         let request = http::request_framing(&head.headers);
         let request = request.ok_or_else(|| bad("неверная длина тела запроса"))?;
+        let socket_io = websocket::is_socket_io(&head.first);
         let recorder = |sent| Recorder {
             proxy: self,
             id,
@@ -777,7 +828,15 @@ impl Proxy {
                     continue;
                 }
                 if status == 101 {
-                    return Ok(Next::Switched(id));
+                    let sockets = websocket::is_websocket(status, &head.headers).then(|| {
+                        let compression = websocket::compression(&head.headers);
+                        Box::new(Sockets {
+                            sent: Messages::new(compression, true),
+                            received: Messages::new(compression, false),
+                            socket_io,
+                        })
+                    });
+                    return Ok(Next::Switched(sockets));
                 }
                 let framing = http::response_framing(method, status, &head.headers);
                 let framing = framing.ok_or_else(|| bad("неверная длина тела ответа"))?;
@@ -838,11 +897,14 @@ fn absolute(address: &str, head: &Head) -> Option<(Target, String)> {
         let found = http::split_authority(host, 80)?;
         return Some((target(found), address.to_string()));
     }
-    let scheme = address.get(..7)?;
-    if !scheme.eq_ignore_ascii_case("http://") {
+    let (scheme, rest) = address.split_once("://")?;
+    // Some ask for a WebSocket with its own scheme.
+    if !["http", "ws"]
+        .iter()
+        .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
         return None;
     }
-    let rest = &address[7..];
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let found = http::split_authority(&rest[..end], 80)?;
     let path = match &rest[end..] {

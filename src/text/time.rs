@@ -49,6 +49,15 @@ pub fn date_time(ts: i64) -> String {
     )
 }
 
+/// `09:05:12.345`, for moments that are close to each other.
+pub fn clock(ms: i64) -> String {
+    let ts = ms.div_euclid(1000);
+    let time = (ts + local_offset(ts).unwrap_or(0)).rem_euclid(86400);
+    let (hours, minutes, seconds) = (time / 3600, time / 60 % 60, time % 60);
+    let rest = ms.rem_euclid(1000);
+    format!("{hours:02}:{minutes:02}:{seconds:02}.{rest:03}")
+}
+
 /// Days since 1970-01-01 to a Gregorian date (Howard Hinnant's `civil_from_days`).
 fn civil(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
@@ -104,6 +113,7 @@ mod tests {
 
     #[test]
     fn formats_durations_and_dates() {
+        assert!(clock(1_000_000_000_042).ends_with(":40.042"));
         assert_eq!(duration(999), "999 мс");
         assert_eq!(duration(12_340), "12.3 с");
         assert_eq!(duration(125_000), "2 мин 5 с");

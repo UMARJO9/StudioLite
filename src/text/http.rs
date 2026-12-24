@@ -310,7 +310,7 @@ pub fn readable(headers: &Headers, bytes: &[u8]) -> Body {
     };
     let start = text.trim_start();
     if media.contains("json") || (start.starts_with(['{', '[']) && !media.contains("javascript")) {
-        let text = pretty_json(&text);
+        let text = pretty_json(&unescape(&text));
         return Body::Text {
             name: "body.json",
             text,
@@ -333,6 +333,45 @@ pub fn readable(headers: &Headers, bytes: &[u8]) -> Body {
         _ => "body.txt",
     };
     Body::Text { name, text }
+}
+
+/// Letters written as `\u043f` become letters again. Everything that would change the meaning of
+/// JSON, such as quotes, stays as it is.
+pub fn unescape(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("\\u") {
+        return text.into();
+    }
+    let code = |text: &str| {
+        let digits = text.strip_prefix("\\u")?.get(..4)?;
+        u16::from_str_radix(digits, 16).ok()
+    };
+    let mut result = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        result.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let first = code(rest);
+        // Rare characters take two.
+        let second = rest.get(6..).and_then(code);
+        let units: Vec<u16> = first.into_iter().chain(second).collect();
+        let letter = char::decode_utf16(units).next().and_then(Result::ok);
+        let letter = letter.filter(|c| *c >= '\u{a1}' && c.is_alphanumeric() || *c > '\u{2fff}');
+        let size = match letter {
+            Some(letter) => {
+                result.push(letter);
+                6 * letter.len_utf16()
+            }
+            // The character after a backslash belongs to it.
+            None => {
+                let size = 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+                result.push_str(&rest[..size]);
+                size
+            }
+        };
+        rest = &rest[size..];
+    }
+    result.push_str(rest);
+    result.into()
 }
 
 /// One value per line. Numbers and the order of keys stay as they came, and so does text that
@@ -472,6 +511,24 @@ pub fn curl(method: &str, url: &str, headers: &Headers, body: Option<&str>) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_escaped_letters() {
+        let cases = [
+            (r#""\u043f\u0440 \u00e9""#, "\"пр é\""),
+            (r#""\ud83d\ude00!""#, "\"😀!\""),
+            (r#""\\u043f \" \n""#, r#""\\u043f \" \n""#),
+            (
+                r#""\u0022\u000a\u200b\ud83d""#,
+                r#""\u0022\u000a\u200b\ud83d""#,
+            ),
+            (r"\u04", r"\u04"),
+            (r"\uяяяя\", r"\uяяяя\"),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(unescape(text), expected);
+        }
+    }
 
     fn headers(list: &[(&str, &str)]) -> Headers {
         let list = list.iter();

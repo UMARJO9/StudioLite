@@ -18,10 +18,14 @@ use crate::backend::network::{self, Session, Start};
 use crate::text::highlight::Document;
 use crate::text::http::{self, Body, Headers};
 use crate::text::time;
+use crate::text::websocket;
 
 /// Older exchanges are forgotten first.
 const MAX_EXCHANGES: usize = 3000;
 const MAX_KEPT_BYTES: usize = 128 * 1024 * 1024;
+/// Of one WebSocket; the oldest are forgotten first.
+const MAX_MESSAGES: usize = 5000;
+const MAX_MESSAGE_BYTES: usize = 32 * 1024 * 1024;
 /// Remembers, between runs too, which device still sends its traffic to us.
 const REDIRECTED: &str = "networkRedirected";
 
@@ -32,6 +36,44 @@ pub struct Message {
     pub body: Vec<u8>,
     /// Everything that went over the network, with the headers.
     pub size: u64,
+}
+
+/// One message of a WebSocket.
+pub struct Note {
+    pub number: u64,
+    pub sent: bool,
+    /// Milliseconds since 1970.
+    pub time: i64,
+    pub message: websocket::Message,
+    pub about: websocket::Event,
+}
+
+#[derive(Default)]
+pub struct Socket {
+    pub notes: VecDeque<Note>,
+    /// How many there have been, also those that are forgotten.
+    pub count: u64,
+    kept: usize,
+}
+
+impl Socket {
+    pub fn get(&self, number: u64) -> Option<&Note> {
+        let first = self.notes.front()?.number;
+        self.notes.get(number.checked_sub(first)? as usize)
+    }
+
+    fn add(&mut self, note: Note) {
+        self.count += 1;
+        self.kept += note.message.data.len();
+        self.notes.push_back(note);
+        while self.notes.len() > MAX_MESSAGES
+            || (self.kept > MAX_MESSAGE_BYTES && self.notes.len() > 1)
+        {
+            if let Some(old) = self.notes.pop_front() {
+                self.kept -= old.message.data.len();
+            }
+        }
+    }
 }
 
 pub struct Exchange {
@@ -48,6 +90,8 @@ pub struct Exchange {
     pub status: Option<u16>,
     pub request: Message,
     pub response: Message,
+    /// Some if the connection became a WebSocket.
+    pub socket: Option<Socket>,
     pub error: Option<String>,
 }
 
@@ -77,7 +121,8 @@ impl Exchange {
     }
 
     fn kept(&self) -> usize {
-        self.request.body.len() + self.response.body.len()
+        let messages = self.socket.as_ref().map_or(0, |socket| socket.kept);
+        self.request.body.len() + self.response.body.len() + messages
     }
 
     /// The request for a terminal.
@@ -158,6 +203,15 @@ pub enum View {
     Note(String),
 }
 
+/// What of an exchange is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Part {
+    Request,
+    Response,
+    /// Number of a WebSocket message.
+    Message(u64),
+}
+
 struct Prepared {
     /// Of how many bytes the view was made; more may have come since.
     size: usize,
@@ -184,8 +238,8 @@ pub struct Network {
     session: Option<Session>,
     last_id: u64,
     kept: usize,
-    /// Bodies of the selected exchange, by whether they were sent.
-    prepared: HashMap<(u64, bool), Prepared>,
+    /// Bodies of the selected exchange.
+    prepared: HashMap<(u64, Part), Prepared>,
     restoring: bool,
 }
 
@@ -252,6 +306,7 @@ impl Network {
                         ..Default::default()
                     },
                     response: Message::default(),
+                    socket: None,
                     error: None,
                 };
                 // Two that start at once may be reported in the other order.
@@ -278,6 +333,28 @@ impl Network {
                     self.forget_old();
                 }
             }
+            Event::Message {
+                id,
+                sent,
+                time,
+                message,
+                about,
+            } => {
+                if let Some(exchange) = self.get_mut(base + id) {
+                    let socket = exchange.socket.get_or_insert_default();
+                    let before = socket.kept;
+                    socket.add(Note {
+                        number: socket.count,
+                        sent,
+                        time,
+                        message,
+                        about,
+                    });
+                    let after = socket.kept;
+                    self.kept = self.kept + after - before;
+                    self.forget_old();
+                }
+            }
             Event::Responded {
                 id,
                 at,
@@ -287,6 +364,9 @@ impl Network {
                 if let Some(exchange) = self.get_mut(base + id) {
                     exchange.responded = Some(at);
                     exchange.status = Some(status);
+                    if websocket::is_websocket(status, &headers) {
+                        exchange.socket = Some(Socket::default());
+                    }
                     exchange.response.headers = headers;
                 }
             }
@@ -314,8 +394,8 @@ impl Network {
     }
 
     /// Whether a body is ready to be shown.
-    pub fn has_body(&self, id: u64, sent: bool) -> bool {
-        let known = self.prepared.get(&(id, sent));
+    pub fn has_body(&self, id: u64, part: Part) -> bool {
+        let known = self.prepared.get(&(id, part));
         known.is_some_and(|known| known.view.is_some())
     }
 
@@ -568,33 +648,45 @@ impl Model {
     }
 
     /// A body of an exchange as it can be shown. None while it is being prepared.
-    pub fn network_body(&mut self, id: u64, sent: bool) -> Option<Arc<View>> {
+    pub fn network_body(&mut self, id: u64, part: Part) -> Option<Arc<View>> {
         let exchange = self.network.get(id)?;
-        let message = exchange.message(sent);
-        let size = message.body.len();
-        let known = self.network.prepared.get(&(id, sent));
+        let bytes = match part {
+            Part::Request => &exchange.request.body[..],
+            Part::Response => &exchange.response.body[..],
+            Part::Message(number) => {
+                let note = exchange.socket.as_ref()?.get(number)?;
+                let socket_io = websocket::is_socket_io(&exchange.path);
+                websocket::content(&note.message.data, socket_io)
+            }
+        };
+        let size = bytes.len();
+        let known = self.network.prepared.get(&(id, part));
         let stale = known.is_none_or(|known| known.size != size && !known.busy);
         if stale {
-            let (headers, bytes) = (message.headers.clone(), message.body.clone());
-            let view_before = known.and_then(|known| known.view.clone());
+            let headers = match part {
+                Part::Request => exchange.request.headers.clone(),
+                Part::Response => exchange.response.headers.clone(),
+                Part::Message(_) => Headers::new(),
+            };
+            let bytes = bytes.to_vec();
             let entry = Prepared {
                 size,
-                view: view_before,
+                view: known.and_then(|known| known.view.clone()),
                 busy: true,
             };
-            self.network.prepared.insert((id, sent), entry);
+            self.network.prepared.insert((id, part), entry);
             self.jobs.spawn_blocking(
                 move || view(&headers, &bytes),
                 move |model, view| {
                     // Another exchange may have been selected meanwhile.
-                    if let Some(known) = model.network.prepared.get_mut(&(id, sent)) {
+                    if let Some(known) = model.network.prepared.get_mut(&(id, part)) {
                         known.busy = false;
                         known.view = Some(Arc::new(view));
                     }
                 },
             );
         }
-        self.network.prepared.get(&(id, sent))?.view.clone()
+        self.network.prepared.get(&(id, part))?.view.clone()
     }
 }
 
@@ -648,6 +740,49 @@ mod tests {
         network.receive(10, Event::Finished { id, at, error });
         network.end_all();
         assert!(network.exchanges.iter().all(|e| e.finished.is_some()));
+    }
+
+    #[test]
+    fn keeps_the_latest_messages() {
+        let mut network = Network::default();
+        start(&mut network, 0, 1);
+        let size = MAX_MESSAGE_BYTES / 4;
+        let add = |network: &mut Network, size: usize| {
+            let message = websocket::Message {
+                kind: websocket::Kind::Text,
+                data: vec![b'a'; size],
+                size: size as u64,
+            };
+            let (id, sent, time, about) = (1, false, 0, Default::default());
+            network.receive(
+                0,
+                Event::Message {
+                    id,
+                    sent,
+                    time,
+                    message,
+                    about,
+                },
+            );
+        };
+        for _ in 0..5 {
+            add(&mut network, size);
+        }
+        let socket = |network: &Network| {
+            let socket = network.exchanges[0].socket.as_ref().unwrap();
+            assert!(socket.get(0).is_none());
+            assert_eq!(
+                socket.get(socket.count - 1).unwrap().number + 1,
+                socket.count
+            );
+            (socket.notes.len(), socket.count)
+        };
+        assert_eq!((socket(&network), network.kept), ((4, 5), size * 4));
+        for _ in 0..MAX_MESSAGES {
+            add(&mut network, 1);
+        }
+        assert_eq!(socket(&network), (MAX_MESSAGES, MAX_MESSAGES as u64 + 5));
+        assert_eq!(network.kept, MAX_MESSAGES);
     }
 
     #[test]

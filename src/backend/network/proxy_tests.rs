@@ -1,6 +1,7 @@
 //! The proxy between a small client and a small server, with and without encryption.
 
 use super::*;
+use crate::text::websocket::tests::frame;
 use rustls::pki_types::pem::PemObject;
 use std::path::PathBuf;
 
@@ -12,6 +13,8 @@ struct Seen {
     status: Option<u16>,
     sent: (u64, Vec<u8>),
     received: (u64, Vec<u8>),
+    /// Names of events and whether they were sent.
+    messages: Vec<(bool, String)>,
     /// Some once it is over.
     end: Option<Option<String>>,
 }
@@ -75,6 +78,13 @@ impl World {
                     };
                     side.0 += size;
                     side.1.extend(data);
+                    (id, new)
+                }
+                Event::Message {
+                    id, sent, about, ..
+                } => {
+                    let mut new = at(id).unwrap();
+                    new.messages.push((sent, about.name));
                     (id, new)
                 }
                 Event::Responded { id, status, .. } => (
@@ -204,7 +214,12 @@ async fn answer(mut stream: impl Stream, answers: Vec<String>) {
             }
             buffer.drain(..length);
         }
-        stream.write_all(text.as_bytes()).await.unwrap();
+        // `~` stands for a WebSocket message that comes along.
+        let mut bytes = text.clone().into_bytes();
+        if bytes.pop_if(|b| *b == b'~').is_some() {
+            bytes.extend(frame(0x81, br#"{"type":"hello"}"#, None));
+        }
+        stream.write_all(&bytes).await.unwrap();
         stream.flush().await.unwrap();
         if text.contains("Connection: close") {
             let _ = stream.shutdown().await;
@@ -230,7 +245,7 @@ async fn read_until(stream: &mut (impl AsyncRead + Unpin), end: &str) -> String 
     tokio::time::timeout(limit, reading)
         .await
         .expect("no answer");
-    String::from_utf8(buffer).unwrap()
+    String::from_utf8_lossy(&buffer).into_owned()
 }
 
 const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
@@ -365,7 +380,7 @@ async fn follows_a_change_of_protocol() {
     let switch = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
     let port = world.server(None, &[switch]).await;
     let mut client = world.client().await;
-    let ask = format!("GET http://localhost:{port}/ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
+    let ask = format!("GET ws://localhost:{port}/ws HTTP/1.1\r\nUpgrade: websocket\r\n\r\n");
     client.write_all(ask.as_bytes()).await.unwrap();
     assert_eq!(read_until(&mut client, "\r\n\r\n").await, switch);
     client.write_all(b"ping").await.unwrap();
@@ -377,6 +392,31 @@ async fn follows_a_change_of_protocol() {
         (Some(101), Some(None))
     );
     assert_eq!(seen[0].received.0, switch.len() as u64 + 4);
+}
+
+#[tokio::test]
+async fn reads_websocket_messages() {
+    let world = World::new("websocket").await;
+    world.proxy.set_decrypt(true);
+    // The first message may come together with the answer.
+    let switch = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: WebSocket\r\n\r\n~";
+    let port = world.server(Some(&world.outside), &[switch]).await;
+    let stream = world.secure(port, &world.authority, &["http/1.1"]).await;
+    let mut client = stream.unwrap();
+    let ask = b"GET /socket.io/?EIO=4 HTTP/1.1\r\nUpgrade: websocket\r\n\r\n";
+    client.write_all(ask).await.unwrap();
+    read_until(&mut client, "\"hello\"}").await;
+    // The server sends everything back.
+    let sent = frame(0x81, br#"42["join",7]"#, Some([0; 4]));
+    client.write_all(&sent).await.unwrap();
+    read_until(&mut client, "7]").await;
+    drop(client);
+    let seen = world.wait(1).await;
+    let expected = [(false, "hello"), (true, "join"), (false, "join")];
+    assert_eq!(
+        seen[0].messages,
+        expected.map(|(sent, name)| (sent, name.to_string()))
+    );
 }
 
 #[tokio::test]

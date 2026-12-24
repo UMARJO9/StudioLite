@@ -13,3 +13,4 @@ pub mod highlight;
 pub mod http;
 pub mod markdown;
 pub mod time;
+pub mod websocket;

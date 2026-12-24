@@ -16,13 +16,15 @@ use super::viewer::{size_text, with_spaces};
 use super::widgets::*;
 use crate::backend::network::trust::Trust;
 use crate::model::Model;
-use crate::model::network::{Exchange, Speed, State, View};
+use crate::model::network::{Exchange, Note, Part, Speed, State, View};
 use crate::text::http;
 use crate::text::time;
+use crate::text::websocket::Kind;
 
 const BAR: f32 = 42.0;
 const GRAPH: f32 = 76.0;
 const ROW: f32 = 46.0;
+const MESSAGE_ROW: f32 = 25.0;
 /// Below this width the details go under the list instead of beside it.
 const NARROW: f32 = 720.0;
 
@@ -32,6 +34,17 @@ enum Page {
     Response,
     Request,
     Overview,
+    /// Of a WebSocket.
+    Messages,
+}
+
+/// Which messages of a WebSocket are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Direction {
+    #[default]
+    Both,
+    Sent,
+    Received,
 }
 
 pub struct NetworkView {
@@ -39,12 +52,23 @@ pub struct NetworkView {
     only_failed: bool,
     hide_opaque: bool,
     page: Page,
+    /// The page of a WebSocket, which has more of them.
+    socket_page: Page,
     headers_open: bool,
+    message_filter: String,
+    direction: Direction,
+    /// Pings and the like are left out unless asked for.
+    service: bool,
+    /// The chosen message of the selected WebSocket.
+    message: Option<(u64, u64)>,
+    /// The list has just become shorter, and the chosen message may be out of sight.
+    reveal: bool,
+    message_share: f32,
     /// The part of the space the list takes.
     share: f32,
     selection: Selection,
     /// What `selection` and `texture` belong to.
-    shown: Option<(u64, Page)>,
+    shown: Option<(u64, Page, Option<u64>)>,
     texture: Option<TextureHandle>,
     explain_https: bool,
 }
@@ -56,7 +80,14 @@ impl Default for NetworkView {
             only_failed: false,
             hide_opaque: false,
             page: Page::Response,
+            socket_page: Page::Messages,
             headers_open: false,
+            message_filter: String::new(),
+            direction: Direction::Both,
+            service: false,
+            message: None,
+            reveal: false,
+            message_share: 0.5,
             share: 0.48,
             selection: Selection::default(),
             shown: None,
@@ -391,9 +422,16 @@ impl NetworkView {
         };
         let id = exchange.id;
         let opaque = exchange.is_opaque();
-        let page = if opaque { Page::Overview } else { self.page };
-        if self.shown != Some((id, page)) {
-            self.shown = Some((id, page));
+        let socket = exchange.socket.is_some();
+        let page = match (opaque, socket) {
+            (true, _) => Page::Overview,
+            (_, true) => self.socket_page,
+            _ => self.page,
+        };
+        let message = self.message.filter(|(of, _)| *of == id);
+        let shown = Some((id, page, message.map(|(_, number)| number)));
+        if self.shown != shown {
+            self.shown = shown;
             self.selection = Selection::default();
             self.texture = None;
         }
@@ -411,12 +449,19 @@ impl NetworkView {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
                     for (this, title) in [
+                        (Page::Messages, "События"),
                         (Page::Response, "Ответ"),
                         (Page::Request, "Запрос"),
                         (Page::Overview, "Обзор"),
                     ] {
+                        if this == Page::Messages && !socket {
+                            continue;
+                        }
                         if page_tab(ui, title, page == this) {
-                            self.page = this;
+                            match socket {
+                                true => self.socket_page = this,
+                                false => self.page = this,
+                            }
                         }
                     }
                 });
@@ -431,6 +476,7 @@ impl NetworkView {
             }
             Page::Request => self.message(ui, model, id, true),
             Page::Response => self.message(ui, model, id, false),
+            Page::Messages => self.messages(ui, model, id),
         });
         if close {
             model.network.select(None);
@@ -439,7 +485,8 @@ impl NetworkView {
 
     /// Headers and the body of the request or the response.
     fn message(&mut self, ui: &mut Ui, model: &mut Model, id: u64, sent: bool) {
-        let view = model.network_body(id, sent);
+        let part = if sent { Part::Request } else { Part::Response };
+        let view = model.network_body(id, part);
         let Some(exchange) = model.network.get(id) else {
             return;
         };
@@ -508,7 +555,7 @@ impl NetworkView {
                         if message.size > message.body.len() as u64 + 256 * 1024 {
                             parts.push("показано начало".into());
                         }
-                        if !sent && exchange.finished.is_none() {
+                        if !sent && exchange.finished.is_none() && exchange.socket.is_none() {
                             parts.push("загружается…".into());
                         }
                         let text = parts.join(" · ");
@@ -518,8 +565,17 @@ impl NetworkView {
                 });
             },
         );
-        ui.painter().rect_filled(rest, 0.0, BG_CODE);
-        area(ui, "network-body", rest, |ui| match view.as_deref() {
+        let name = if sent {
+            "Тело запроса"
+        } else {
+            "Тело ответа"
+        };
+        self.body(ui, rest, (id, part), name, view.as_deref());
+    }
+
+    fn body(&mut self, ui: &mut Ui, rect: Rect, key: (u64, Part), name: &str, view: Option<&View>) {
+        ui.painter().rect_filled(rect, 0.0, BG_CODE);
+        area(ui, "network-body", rect, |ui| match view {
             None => empty_state(ui, "Загрузка…", |_| {}),
             Some(View::Empty) => empty_state(ui, "Тела нет.", |_| {}),
             Some(View::Note(text)) => empty_state(ui, text, |_| {}),
@@ -531,22 +587,21 @@ impl NetworkView {
                         .load_texture("network-image", pixels, TextureOptions::LINEAR)
                 });
                 let size = texture.resolution_vec2();
-                let space = rest.shrink(16.0).size();
+                let space = rect.shrink(16.0).size();
                 let scale = (space / size).min_elem().clamp(0.01, 1.0);
-                let place = Rect::from_center_size(rest.center(), size * scale);
+                let place = Rect::from_center_size(rect.center(), size * scale);
                 Image::new(&*texture).paint_at(ui, place);
             }
-            Some(View::Text { name, document }) => {
+            Some(View::Text {
+                name: file,
+                document,
+            }) => {
                 let view = LineView {
-                    id: Id::unique(("network-text", id, sent)),
-                    name: if sent {
-                        "Тело запроса"
-                    } else {
-                        "Тело ответа"
-                    },
+                    id: Id::unique(("network-text", key)),
+                    name,
                     row_height: 18.0,
                     font_size: 12.5,
-                    numbers: *name != "body.bin",
+                    numbers: *file != "body.bin",
                     follow: false,
                     scroll_to_end: false,
                 };
@@ -554,6 +609,242 @@ impl NetworkView {
             }
         });
     }
+
+    fn message_matches(&self, note: &Note) -> bool {
+        if (note.about.service && !self.service)
+            || (note.sent && self.direction == Direction::Received)
+            || (!note.sent && self.direction == Direction::Sent)
+        {
+            return false;
+        }
+        self.message_filter.split_whitespace().all(|word| {
+            let word = word.to_lowercase();
+            note.about.name.to_lowercase().contains(&word)
+                || note.about.preview.to_lowercase().contains(&word)
+        })
+    }
+
+    /// What has been said over a WebSocket, and the chosen message in full.
+    fn messages(&mut self, ui: &mut Ui, model: &mut Model, id: u64) {
+        let chosen = self.message.filter(|(of, _)| *of == id).map(|(_, n)| n);
+        let view = chosen.and_then(|number| model.network_body(id, Part::Message(number)));
+        let Some(exchange) = model.network.get(id) else {
+            return;
+        };
+        let Some(socket) = &exchange.socket else {
+            return;
+        };
+        let full = ui.max_rect();
+        let strip = Rect::from_min_size(full.min, vec2(full.width(), 34.0));
+        ui.painter()
+            .hline(strip.x_range(), strip.bottom() - 0.5, (1.0, BORDER));
+        let inner = strip.shrink2(vec2(10.0, 0.0));
+        area(ui, "socket-bar", inner, |ui| self.message_bar(ui));
+
+        let note = chosen.and_then(|number| socket.get(number));
+        let rest = full.with_min_y(strip.bottom());
+        let y = rest.top() + rest.height() * self.message_share.clamp(0.15, 0.85);
+        let list = if note.is_some() {
+            rest.with_max_y(y)
+        } else {
+            rest
+        };
+        area(ui, "socket-list", list, |ui| {
+            let shown: Vec<&Note> = socket
+                .notes
+                .iter()
+                .filter(|note| self.message_matches(note))
+                .collect();
+            if shown.is_empty() {
+                let text = match (socket.notes.is_empty(), exchange.finished.is_none()) {
+                    (true, true) => "Соединение открыто. События появятся здесь.",
+                    (true, false) => "Событий не было.",
+                    _ => "По этому фильтру ничего нет.",
+                };
+                return empty_state(ui, text, |_| {});
+            }
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let mut scroll = ScrollArea::vertical()
+                .id_salt(id)
+                .auto_shrink(false)
+                .stick_to_bottom(true);
+            if std::mem::take(&mut self.reveal)
+                && let Some(row) = shown.iter().position(|note| chosen == Some(note.number))
+            {
+                let above = (list.height() - MESSAGE_ROW) / 2.0;
+                let offset = (row as f32 * MESSAGE_ROW - above).max(0.0);
+                // Sticking would win over the offset.
+                scroll = scroll.stick_to_bottom(false).vertical_scroll_offset(offset);
+            }
+            scroll.show_rows(ui, MESSAGE_ROW, shown.len(), |ui, range| {
+                for note in &shown[range] {
+                    let selected = chosen == Some(note.number);
+                    if message_row(ui, id, note, selected) {
+                        self.reveal = chosen.is_none();
+                        self.message = (!selected).then_some((id, note.number));
+                    }
+                }
+            });
+        });
+        let Some(note) = note else {
+            return;
+        };
+
+        let line_rect = Rect::from_x_y_ranges(rest.x_range(), y..=y + 1.0);
+        let head = Rect::from_min_size(pos2(rest.left(), y + 1.0), vec2(rest.width(), 30.0));
+        area(ui, "socket-head", head.shrink2(vec2(12.0, 0.0)), |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = Button::icon(icons::X, "Закрыть событие").small();
+                if close.hint(ui, "Закрыть").clicked() {
+                    self.message = None;
+                }
+                if let Some(View::Text { document, .. }) = view.as_deref() {
+                    let copy = Button::icon(icons::COPY, "Копировать событие").small();
+                    if copy.hint(ui, "Копировать содержимое").clicked() {
+                        ui.ctx().copy_text(document.text.clone());
+                    }
+                }
+                let mut parts = vec![time::clock(note.time), size_text(note.message.size)];
+                if note.message.size > note.message.data.len() as u64 {
+                    parts.push("показано начало".into());
+                }
+                let side = if note.sent {
+                    "Отправлено"
+                } else {
+                    "Получено"
+                };
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let title = match note.about.name.as_str() {
+                        "" => side,
+                        name => name,
+                    };
+                    let width = ui.available_width();
+                    ui.label(line(ui, title, theme::bold(12.0), TEXT_BRIGHT, width * 0.5));
+                    let text = parts.join(" · ");
+                    let width = ui.available_width();
+                    ui.label(line(ui, &text, theme::sans(11.0), TEXT_DIM, width));
+                });
+            });
+        });
+        let body = rest.with_min_y(head.bottom());
+        if note.message.kind == Kind::Close {
+            // Two bytes of a code and a reason, already readable in the list.
+            area(ui, "socket-close", body, |ui| {
+                empty_state(ui, &close_text(&note.about.preview), |_| {});
+            });
+        } else {
+            let key = (id, Part::Message(note.number));
+            self.body(ui, body, key, "Содержимое события", view.as_deref());
+        }
+        if let (Some(at), _) = splitter(ui, "socket-split", line_rect, false) {
+            self.message_share = (at - rest.top()) / rest.height();
+        }
+    }
+
+    fn message_bar(&mut self, ui: &mut Ui) {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let button = Button::icon(icons::ACTIVITY, "Показывать ping и pong").small();
+            let hint = "Показывать служебные сообщения: ping и pong";
+            if button.on(self.service).hint(ui, hint).clicked() {
+                self.service = !self.service;
+            }
+            for (direction, icon, name) in [
+                (Direction::Sent, icons::ARROW_UP, "Только отправленные"),
+                (Direction::Received, icons::ARROW_DOWN, "Только полученные"),
+            ] {
+                let on = self.direction == direction;
+                let button = Button::icon(icon, name).small();
+                if button.on(on).hint(ui, name).clicked() {
+                    self.direction = if on { Direction::Both } else { direction };
+                }
+            }
+            let width = ui.available_width();
+            if width > 60.0 {
+                let search = TextEdit::singleline(&mut self.message_filter)
+                    .hint_text("Название или начало текста")
+                    .margin(vec2(7.0, 3.0))
+                    .desired_width(width - 20.0);
+                let response = ui.add(search);
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::TextInput, true, "Поиск по событиям")
+                });
+            }
+        });
+    }
+}
+
+/// `1000 reason` in words.
+fn close_text(preview: &str) -> String {
+    let (code, reason) = preview.split_once(' ').unwrap_or((preview, ""));
+    let meaning = match code {
+        "" => "без указания причины",
+        "1000" => "обычное завершение",
+        "1001" => "сторона уходит",
+        "1002" => "ошибка протокола",
+        "1003" => "неподдерживаемые данные",
+        "1007" => "неверные данные",
+        "1008" => "нарушение правил сервера",
+        "1009" => "слишком большое сообщение",
+        "1011" => "ошибка на сервере",
+        "1012" => "сервер перезапускается",
+        "1013" => "сервер перегружен",
+        _ => "код приложения",
+    };
+    let mut text = format!("Соединение закрывается: {meaning}");
+    if !code.is_empty() {
+        text.push_str(&format!(" ({code})"));
+    }
+    if !reason.is_empty() {
+        text.push_str(&format!(" — {reason}"));
+    }
+    text
+}
+
+/// Returns whether it was clicked.
+fn message_row(ui: &mut Ui, id: u64, note: &Note, selected: bool) -> bool {
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), MESSAGE_ROW));
+    let id = Id::unique(("message", id, note.number));
+    let response = ui.interact(rect, id, Sense::click());
+    let about = &note.about;
+    let side = if note.sent {
+        "Отправлено"
+    } else {
+        "Получено"
+    };
+    let name = match about.name.as_str() {
+        "" => format!("{side}: {}", about.preview),
+        name => format!("{side}: {name}"),
+    };
+    response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, &name));
+    if selected || response.hovered() {
+        let fill = if selected { BG_ACTIVE } else { BG_HOVER };
+        ui.painter().rect_filled(rect, 0.0, fill);
+    }
+    let y = rect.center().y;
+    let (icon, color) = match note.sent {
+        true => (icons::ARROW_UP, GREEN),
+        false => (icons::ARROW_DOWN, BLUE),
+    };
+    draw_icon(ui.painter(), pos2(rect.left() + 18.0, y), icon, 13.0, color);
+    let clock = time::clock(note.time);
+    let clock = line(ui, &clock, theme::mono(11.0), TEXT_DIM, 100.0);
+    let right = rect.right() - 12.0 - clock.size().x;
+    draw_line(ui.painter(), right, y, clock);
+    let edge = right - 10.0;
+    let mut x = rect.left() + 32.0;
+    if !about.name.is_empty() {
+        let color = match (note.message.kind, about.service) {
+            (Kind::Close, _) => YELLOW,
+            (_, true) => TEXT_DIM,
+            _ => TEXT_BRIGHT,
+        };
+        let width = (edge - x) * 0.6;
+        let title = line(ui, &about.name, theme::bold(12.0), color, width);
+        x = draw_line(ui.painter(), x, y, title) + 9.0;
+    }
+    let preview = line(ui, &about.preview, theme::mono(11.5), TEXT_DIM, edge - x);
+    draw_line(ui.painter(), x, y, preview);
+    response.clicked()
 }
 
 /// What is seen before anything has been recorded.
@@ -701,7 +992,8 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
     }
 
     let time = milliseconds(exchange.duration());
-    let slow = !opaque && exchange.duration() >= Duration::from_secs(1);
+    let slow =
+        !opaque && exchange.socket.is_none() && exchange.duration() >= Duration::from_secs(1);
     let color = if slow { YELLOW } else { TEXT };
     let time = line(ui, &time, theme::sans(11.5), color, 80.0);
     let size = size_text(exchange.response.size + exchange.request.size);
@@ -721,7 +1013,13 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool) -> bool {
     }
     let title = line(ui, &title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, edge - x);
     draw_line(ui.painter(), x, top, title);
-    let kind = http::short_type(&exchange.response.headers);
+    let kind = match &exchange.socket {
+        Some(socket) => format!(
+            "WebSocket · событий: {}",
+            with_spaces(socket.count as usize)
+        ),
+        None => http::short_type(&exchange.response.headers),
+    };
     let mut below = match (&exchange.error, opaque) {
         (Some(error), _) => error.clone(),
         (None, true) => "HTTPS без расшифровки".into(),

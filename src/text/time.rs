@@ -126,16 +126,19 @@ pub fn parse_iso(text: &str) -> Option<i64> {
     if !(1..=12).contains(&month) || !(1..=31).contains(&day) || !seconds.is_finite() {
         return None;
     }
-    // Days from a Gregorian date (Howard Hinnant's `days_from_civil`).
+    let whole = days(year, month, day) * 86400 + hours * 3600 + (minutes - offset) * 60;
+    Some(whole * 1000 + (seconds * 1000.0).round() as i64)
+}
+
+/// Days since 1970-01-01 from a Gregorian date (Howard Hinnant's `days_from_civil`).
+fn days(year: i64, month: i64, day: i64) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
     let mp = (month + 9) % 12;
     let doy = (153 * mp + 2) / 5 + day - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    let whole = days * 86400 + hours * 3600 + (minutes - offset) * 60;
-    Some(whole * 1000 + (seconds * 1000.0).round() as i64)
+    era * 146_097 + doe - 719_468
 }
 
 /// Days since 1970-01-01 to a Gregorian date (Howard Hinnant's `civil_from_days`).
@@ -163,8 +166,54 @@ fn local_offset(ts: i64) -> Option<i64> {
     ok.then_some(tm.tm_gmtoff as i64)
 }
 
-/// Windows has no simple call for this without another dependency; UTC is shown instead.
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn local_offset(ts: i64) -> Option<i64> {
+    /// `SYSTEMTIME`
+    #[repr(C)]
+    #[derive(Default)]
+    struct SystemTime {
+        year: u16,
+        month: u16,
+        day_of_week: u16,
+        day: u16,
+        hour: u16,
+        minute: u16,
+        second: u16,
+        milliseconds: u16,
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SystemTimeToTzSpecificLocalTime(
+            zone: *const std::ffi::c_void,
+            universal: *const SystemTime,
+            local: *mut SystemTime,
+        ) -> i32;
+    }
+    let (year, month, day) = civil(ts.div_euclid(86400));
+    let time = ts.rem_euclid(86400);
+    let universal = SystemTime {
+        year: year.try_into().ok()?,
+        month: month as u16,
+        day: day as u16,
+        hour: (time / 3600) as u16,
+        minute: (time / 60 % 60) as u16,
+        second: (time % 60) as u16,
+        ..Default::default()
+    };
+    let mut local = SystemTime::default();
+    // SAFETY: both structures are valid for the duration of the call; without a zone it takes
+    // the one the computer is in.
+    let done = unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &universal, &mut local) };
+    if done == 0 {
+        return None;
+    }
+    let date = days(local.year.into(), local.month.into(), local.day.into());
+    let clock =
+        i64::from(local.hour) * 3600 + i64::from(local.minute) * 60 + i64::from(local.second);
+    Some(date * 86400 + clock - ts)
+}
+
+#[cfg(not(any(unix, windows)))]
 fn local_offset(_ts: i64) -> Option<i64> {
     None
 }
@@ -219,6 +268,12 @@ mod tests {
         assert_eq!(civil(0), (1970, 1, 1));
         assert_eq!(civil(11_016), (2000, 2, 29));
         assert_eq!(civil(20_811), (2026, 12, 24));
+        for day in [-1, 0, 59, 11_016, 11_017, 20_811, 20_819] {
+            let (year, month, date) = civil(day);
+            assert_eq!(days(year, month, date), day);
+        }
+        // The zone of the computer is known, whatever it is.
+        assert!(!date_time(0).ends_with("UTC"));
         let moment = 1_798_103_112_345;
         assert_eq!(iso(moment), "2026-12-24T09:05:12.345Z");
         assert_eq!(parse_iso(&iso(moment)), Some(moment));

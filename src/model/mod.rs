@@ -9,6 +9,7 @@ pub mod devices;
 pub mod git;
 mod har;
 pub mod images;
+pub mod mirror;
 pub mod network;
 pub mod project;
 pub mod screens;
@@ -105,6 +106,7 @@ pub struct Model {
     pub chats: chats::Chats,
     pub network: network::Network,
     pub screens: screens::Screens,
+    pub mirror: mirror::Mirror,
     pub search: search::Search,
     pub settings_window: settings::Settings,
     pub wireless: wireless::Wireless,
@@ -138,6 +140,7 @@ impl Model {
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
             screens: Default::default(),
+            mirror: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
             wireless: Default::default(),
@@ -193,6 +196,7 @@ impl Model {
         process::shutdown(&handles);
         self.shutdown_network();
         self.stop_screens();
+        self.stop_mirror();
         self.close_wireless();
         self.save_interrupted_answers();
         self.settings.flush();

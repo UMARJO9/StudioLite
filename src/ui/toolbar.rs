@@ -31,6 +31,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             project(ui, model);
             divider(ui);
             device_selector(ui, model);
+            mirror(ui, model);
             target(ui, model);
             build(ui, model);
             package(ui, model);
@@ -621,7 +622,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
 
 fn network(ui: &mut Ui, model: &mut Model) {
     let recording = model.network.state == State::On;
-    let button = Button::text("Инспектор сети")
+    let button = Button::text("Сеть")
         .with_icon(icons::ACTIVITY)
         .busy(matches!(
             model.network.state,
@@ -637,10 +638,19 @@ fn network(ui: &mut Ui, model: &mut Model) {
     let hint = match (model.project.info.is_some(), recording) {
         (false, _) => "Сначала откройте проект",
         (true, true) => "Идёт запись запросов",
-        (true, false) => "Запросы и ответы приложения, скорость сети",
+        (true, false) => "Инспектор сети: запросы и ответы приложения, скорость сети",
     };
     if button.hint(ui, hint).clicked() {
         model.open_network();
+    }
+}
+
+fn mirror(ui: &mut Ui, model: &mut Model) {
+    let showing = model.mirror.state != crate::model::mirror::State::Off;
+    let button = Button::icon(icons::MONITOR_SMARTPHONE, "Экран устройства").on(showing);
+    let hint = "Показать экран устройства в окне: видео и управление мышью";
+    if button.hint(ui, hint).clicked() {
+        model.open_mirror();
     }
 }
 

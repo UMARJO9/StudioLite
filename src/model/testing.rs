@@ -892,3 +892,111 @@ fn the_module_and_flavor_to_build_are_chosen_and_remembered() {
         ":mobile:assembleDemoDebug"
     );
 }
+
+/// Shows the screen of a scripted phone that sends a real recording, and works it.
+#[cfg(unix)]
+#[test]
+fn a_phone_shows_its_screen_and_is_worked() {
+    use super::mirror::State;
+    use crate::text::video::{Input, KEY_BACK};
+    use std::os::unix::fs::PermissionsExt;
+
+    // These come before the project's own SDK, and a real one must not be touched.
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("ANDROID_HOME") || set("ANDROID_SDK_ROOT") {
+        return;
+    }
+    let mut m = TestModel::new("mirror");
+    let a = m.project("a");
+    let tools = m.dir.join("sdk/platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let video = include_bytes!("../../assets/tests/screen.h264");
+    std::fs::write(m.dir.join("screen.h264"), video).unwrap();
+    let script = r#"#!/bin/sh
+dir="$(dirname "$0")/../.."
+if [ "$1" = devices ]; then echo "PHONE device model:Pixel"; exit; fi
+echo "$*" >> "$dir/asked"
+case "$3 $4" in
+  "shell dumpsys") echo "  init=96x160 160dpi cur=96x160 app=96x160" ;;
+  "exec-out screenrecord") cat "$dir/screen.h264"; exec sleep 20 ;;
+  "shell ") exec cat >> "$dir/done" ;;
+esac
+"#;
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::set_permissions(tools.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+    let sdk = format!("sdk.dir={}", m.dir.join("sdk").display());
+    std::fs::write(m.dir.join("a/local.properties"), sdk).unwrap();
+    let dir = m.dir.clone();
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap_or_default();
+
+    m.switch_to(&a);
+    m.trust_project();
+    m.wait("phone", |m| m.devices.selected().is_some());
+    m.open_mirror();
+    assert_eq!(m.viewer.active, Tab::Mirror);
+    assert!(m.open_tabs().contains(&Tab::Mirror));
+    m.wait("video", |m| m.mirror.state == State::On && m.mirror.seen);
+    assert_eq!(m.mirror.screen, Some((96, 160)));
+    assert_eq!(m.mirror.device, "Pixel");
+    let picture = m.mirror.take_picture().unwrap();
+    assert_eq!((picture.width, picture.height), (96, 160));
+    assert!(m.mirror.take_picture().is_none());
+    let asked = read("asked");
+    let record = "exec-out screenrecord --output-format=h264 --size 96x160";
+    assert!(asked.contains(record), "{asked}");
+
+    m.mirror_input(Input::Tap(5, 6));
+    m.mirror_input(Input::Key(KEY_BACK));
+    m.mirror_input(Input::Text("да ok".into()));
+    let wanted = "input tap 5 6\ninput keyevent 4\ninput text '%sok'\n";
+    let started = Instant::now();
+    while read("done") != wanted && started.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(read("done"), wanted);
+    // Said once only.
+    m.mirror_input(Input::Text("ещё".into()));
+    assert_eq!(m.toasts().matches("только латиницу").count(), 1);
+
+    m.close_mirror();
+    assert_eq!(m.mirror.state, State::Off);
+    assert!(!m.open_tabs().contains(&Tab::Mirror));
+    assert!(m.mirror.take_picture().is_none());
+}
+
+/// A device that sends no video is told of, not waited for.
+#[cfg(unix)]
+#[test]
+fn a_phone_without_video_is_told_of() {
+    use super::mirror::State;
+    use std::os::unix::fs::PermissionsExt;
+
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("ANDROID_HOME") || set("ANDROID_SDK_ROOT") {
+        return;
+    }
+    let mut m = TestModel::new("mirror-none");
+    let a = m.project("a");
+    let tools = m.dir.join("sdk/platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let script = r#"#!/bin/sh
+if [ "$1" = devices ]; then echo "PHONE device model:Pixel"; exit; fi
+case "$3 $4" in
+  "shell wm") echo "Physical size: 96x160" ;;
+  "exec-out screenrecord") echo "screenrecord: not found" >&2; exit 127 ;;
+esac
+"#;
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::set_permissions(tools.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+    let sdk = format!("sdk.dir={}", m.dir.join("sdk").display());
+    std::fs::write(m.dir.join("a/local.properties"), sdk).unwrap();
+
+    m.switch_to(&a);
+    m.trust_project();
+    m.wait("phone", |m| m.devices.selected().is_some());
+    m.open_mirror();
+    m.wait("failure", |m| m.mirror.error.is_some());
+    assert_eq!(m.mirror.state, State::Off);
+    assert_eq!(m.mirror.error.as_deref(), Some("screenrecord: not found"));
+    assert!(m.mirror.open);
+}

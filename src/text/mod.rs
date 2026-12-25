@@ -22,4 +22,5 @@ pub mod screens;
 pub mod search;
 pub mod time;
 pub mod traffic;
+pub mod video;
 pub mod websocket;

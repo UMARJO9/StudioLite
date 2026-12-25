@@ -11,6 +11,7 @@ mod history;
 mod icons;
 mod lines;
 mod markdown;
+mod mirror;
 mod network;
 mod network_filter;
 mod network_rules;

@@ -31,6 +31,8 @@ pub enum AppError {
     Adb(String),
     #[error("Wi‑Fi: {0}")]
     Wireless(String),
+    #[error("Экран устройства: {0}")]
+    Mirror(String),
     #[error("Экраны: {0}")]
     Screens(String),
     #[error("Инспектор сети: {0}")]
@@ -67,6 +69,7 @@ impl AppError {
             AppError::Adb(_) => "adb",
             AppError::Network(_) => "network",
             AppError::Screens(_) => "screens",
+            AppError::Mirror(_) => "mirror",
             AppError::Wireless(_) => "wireless",
             AppError::Emulator(_) => "emulator",
             AppError::GradlewNotFound => "gradlewNotFound",

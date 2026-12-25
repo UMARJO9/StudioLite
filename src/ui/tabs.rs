@@ -10,6 +10,7 @@ use eframe::egui::{
 use super::chat::ChatView;
 use super::history::HistoryView;
 use super::lines::Selection;
+use super::mirror::MirrorView;
 use super::network::NetworkView;
 use super::screens::ScreensView;
 use super::theme::{self, *};
@@ -27,6 +28,7 @@ pub struct Center {
     network: NetworkView,
     history: HistoryView,
     screens: ScreensView,
+    mirror: MirrorView,
     /// Selected text by file path.
     files: HashMap<String, Selection>,
     /// The tab shown last; a newly selected one is scrolled into view.
@@ -72,6 +74,15 @@ fn labels(model: &Model) -> Vec<Label> {
                 icon: Some(icons::SMARTPHONE),
                 color: None,
                 busy: model.screens.state == crate::model::screens::State::Starting,
+                preview: false,
+                tab,
+            },
+            Tab::Mirror => Label {
+                title: "Устройство".into(),
+                hint: "Экран устройства: видео и управление мышью".into(),
+                icon: Some(icons::MONITOR_SMARTPHONE),
+                color: None,
+                busy: model.mirror.state == crate::model::mirror::State::Starting,
                 preview: false,
                 tab,
             },
@@ -135,6 +146,7 @@ fn close(model: &mut Model, tab: &Tab) {
         Tab::Network => model.close_network(),
         Tab::History => model.close_history(),
         Tab::Screens => model.close_screens(),
+        Tab::Mirror => model.close_mirror(),
         Tab::File(path) => model.viewer.close_file(path),
         Tab::Chat(id) => model.close_chat_tab(id),
     }
@@ -162,6 +174,7 @@ impl Center {
             Tab::Network => self.network.show(ui, model),
             Tab::History => self.history.show(ui, model),
             Tab::Screens => self.screens.show(ui, model),
+            Tab::Mirror => self.mirror.show(ui, model),
             Tab::File(path) => {
                 viewer::show(ui, model, self.files.entry(path.clone()).or_default());
             }
@@ -260,6 +273,7 @@ fn tab(ui: &mut Ui, label: Label, active: bool, todo: &mut Action) -> Rect {
             Tab::Build => "Закрыть (откроется снова при следующей сборке)",
             Tab::Network => "Закрыть и остановить запись",
             Tab::Screens => "Закрыть и остановить замер",
+            Tab::Mirror => "Закрыть и остановить показ экрана",
             Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",
             _ => "Закрыть",
         };

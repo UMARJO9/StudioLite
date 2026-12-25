@@ -20,6 +20,8 @@ pub enum Tab {
     Network,
     /// The screens of the application being measured.
     Screens,
+    /// The screen of the device, live.
+    Mirror,
     /// The graph of commits.
     History,
     /// By path.
@@ -142,6 +144,7 @@ impl Model {
         let build = self.viewer.build_open.then_some(Tab::Build);
         let network = self.network.open.then_some(Tab::Network);
         let screens = self.screens.open.then_some(Tab::Screens);
+        let mirror = self.mirror.open.then_some(Tab::Mirror);
         let history = self.git.history.open.then_some(Tab::History);
         let files = self
             .viewer
@@ -153,6 +156,7 @@ impl Model {
             .into_iter()
             .chain(network)
             .chain(screens)
+            .chain(mirror)
             .chain(history)
             .chain(files)
             .chain(chats)

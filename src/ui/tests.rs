@@ -436,7 +436,7 @@ fn the_network_inspector_shows_socket_events() {
     use crate::text::websocket::{self, Kind};
     let mut window = Window::open("ui-socket", true, true, None);
     window.step();
-    window.click(Role::Button, "Инспектор сети");
+    window.click(Role::Button, "Сеть");
     let at = Instant::now();
     let mut events = vec![
         Event::Started {
@@ -508,7 +508,7 @@ fn the_network_inspector_shows_requests() {
     use crate::model::network::Part;
     let mut window = Window::open("ui-network", true, true, None);
     window.step();
-    window.click(Role::Button, "Инспектор сети");
+    window.click(Role::Button, "Сеть");
     assert!(window.model().viewer.active == Tab::Network);
     let at = Instant::now();
     let header = |name: &str, value: &str| (name.to_string(), value.to_string());

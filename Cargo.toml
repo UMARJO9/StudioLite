@@ -1,6 +1,6 @@
 [package]
 name = "studiolite"
-version = "0.2.0"
+version = "0.3.0"
 description = "Lightweight control panel for Android projects"
 authors = ["Umarjon Nurmadov"]
 license = "MIT"

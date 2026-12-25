@@ -3,6 +3,20 @@
 Номера версий — по [семантическому версионированию](https://semver.org/lang/ru/): `0.МИНОР.ПАТЧ`,
 где минор — новые возможности, патч — исправления.
 
+## [0.3.0] — 2026-12-26
+
+**In English:** the interface now speaks English as well as Russian. It follows the language of your system,
+and you can change it in the settings (the gear icon). The README is in English too.
+
+### Новое
+
+- **Английский интерфейс:** язык берётся из системы, его можно сменить в настройках (шестерёнка) без перезапуска.
+- **README на английском,** русский — в [README.ru.md](https://github.com/UMARJO9/StudioLite/blob/main/README.ru.md).
+
+### Изменено
+
+- Окно «Настройки путей» называется «Настройки»: в нём теперь и язык.
+
 ## [0.2.0] — 2026-12-26
 
 Программа переписана: теперь это один файл на Rust, который рисует окно сам, без WebView.
@@ -30,4 +44,5 @@
 Первая версия, на Tauri и Vue: дерево файлов, граф коммитов, устройства, сборка и запуск, чат.
 Готовые сборки не выпускались.
 
+[0.3.0]: https://github.com/UMARJO9/StudioLite/releases/tag/v0.3.0
 [0.2.0]: https://github.com/UMARJO9/StudioLite/releases/tag/v0.2.0

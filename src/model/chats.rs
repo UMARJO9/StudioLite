@@ -561,7 +561,7 @@ impl Model {
 
     // --- chat program -------------------------------------------------------------------------
 
-    pub(super) fn restore_chat_settings(&mut self) {
+    pub(crate) fn restore_chat_settings(&mut self) {
         self.chats.models = self.setting("chatModels").unwrap_or_default();
         self.chats.known_models = self.setting("chatKnownModels").unwrap_or_default();
         let command = self.setting::<String>("chatCommand").unwrap_or_default();

@@ -1596,3 +1596,28 @@ fn connections_of_other_applications_are_kept_out() {
     window.click(Role::Button, "Показывать чужие соединения");
     assert_eq!(hidden(&window), Some(3));
 }
+
+#[test]
+fn a_long_list_of_models_scrolls() {
+    let mut window = Window::open("ui-models", true, true, Some(&chat("a", MESSAGE)));
+    let models: Vec<_> = (0..14)
+        .map(|n| serde_json::json!({"id": format!("m{n}"), "label": format!("Model {n}"), "hint": "x"}))
+        .collect();
+    window.model().save_setting("chatKnownModels", &models);
+    window.model().restore_chat_settings();
+    window.model().open_chat("a");
+    window.model().set_chat_model("a", Some("m13".into()));
+    window.step();
+    window.click(Role::Button, "Model 13");
+    window.step();
+    let rect = |window: &Window, role, label: &str| {
+        let node = window.harness.get_by_role_and_label(role, label);
+        node.rect()
+    };
+    // The chosen one is in view, right above the effort, though it is the last.
+    let title = rect(&window, Role::Label, "Выбор модели");
+    let effort = rect(&window, Role::RadioButton, "Medium");
+    let chosen = rect(&window, Role::MenuItem, "Model 13");
+    assert!(effort.top() - title.bottom() < 340.0);
+    assert!(title.bottom() < chosen.top() && chosen.bottom() < effort.top());
+}

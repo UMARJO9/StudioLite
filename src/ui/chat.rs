@@ -603,6 +603,9 @@ pub(super) fn pill_popup(response: &Response) -> Popup<'_> {
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
 }
 
+/// Height of the list of models: some six of them.
+const MODELS: f32 = 290.0;
+
 fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_text: f32) {
     const DEFAULT: &str = "По умолчанию";
     let current = match &chat.model {
@@ -627,41 +630,54 @@ fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_tex
         .tail(icons::CHEVRON_DOWN)
         .max_text(max_text);
     let response = button.hint(ui, "Модель и уровень усилий");
-    pill_popup(&response).show(|ui| {
+    // The chosen model is brought into view when the menu opens, and left alone after that.
+    let shown_for = response.id.with("frames");
+    let frames: u8 = ui.data(|data| data.get_temp(shown_for)).unwrap_or(0);
+    let opening = frames < 3;
+    let popup = pill_popup(&response).show(|ui| {
         ui.set_width(320.0);
         menu_title(ui, "Выбор модели");
         let mut picked: Option<Option<String>> = None;
-        let checked = chat.model.is_none();
-        let row = MenuRow {
-            hint: "Модель, выбранная в самой программе",
-            checked,
-            ..MenuRow::new(DEFAULT)
-        };
-        if row.show(ui).clicked() {
-            picked = Some(None);
-        }
-        for option in model.chats.model_options() {
-            let checked = chat.model.as_ref() == Some(&option.id);
-            let label = if option.label.is_empty() {
-                &option.id
-            } else {
-                &option.label
-            };
-            if (MenuRow {
-                hint: &option.hint,
+        // The effort below stays in view however many models there are.
+        let height = (ui.ctx().content_rect().height() - 220.0).clamp(120.0, MODELS);
+        let scroll = ScrollArea::vertical().max_height(height).animated(false);
+        // Otherwise the menu cuts the list short, for it does not know its height in advance.
+        scroll.min_scrolled_height(height).show(ui, |ui| {
+            let checked = chat.model.is_none();
+            let row = MenuRow {
+                hint: "Модель, выбранная в самой программе",
                 checked,
-                ..MenuRow::new(label)
-            })
-            .show(ui)
-            .clicked()
-            {
-                picked = Some(Some(option.id.clone()));
+                ..MenuRow::new(DEFAULT)
+            };
+            let row = row.show(ui);
+            if row.clicked() {
+                picked = Some(None);
             }
-        }
-        if model.chats.model_options().next().is_none() {
-            let text = "Другие модели появятся здесь после первого сообщения.";
-            ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
-        }
+            for option in model.chats.model_options() {
+                let checked = chat.model.as_ref() == Some(&option.id);
+                let label = if option.label.is_empty() {
+                    &option.id
+                } else {
+                    &option.label
+                };
+                let row = MenuRow {
+                    hint: &option.hint,
+                    checked,
+                    ..MenuRow::new(label)
+                };
+                let row = row.show(ui);
+                if checked && opening {
+                    row.scroll_to_me(Some(Align::Center));
+                }
+                if row.clicked() {
+                    picked = Some(Some(option.id.clone()));
+                }
+            }
+            if model.chats.model_options().next().is_none() {
+                let text = "Другие модели появятся здесь после первого сообщения.";
+                ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
+            }
+        });
         ui.separator();
         ui.horizontal(|ui| {
             ui.add_space(9.0);
@@ -697,6 +713,11 @@ fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_tex
             ui.close();
         }
     });
+    let frames = match popup {
+        Some(_) => frames.saturating_add(1),
+        None => 0,
+    };
+    ui.data_mut(|data| data.insert_temp(shown_for, frames));
 }
 
 fn access_pill(

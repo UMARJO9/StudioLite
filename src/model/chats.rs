@@ -1105,6 +1105,7 @@ impl Model {
         let tasks = &mut self.chats.runtime_mut(id).tasks;
         match update {
             TaskUpdate::Started(started) => {
+                let (call, agent) = (started.call.clone(), started.agent);
                 // The same one may be started again.
                 tasks.retain(|task| task.id != started.id);
                 tasks.push(Task {
@@ -1117,10 +1118,24 @@ impl Model {
                     doing: String::new(),
                     stopping: false,
                 });
+                if agent.is_some() {
+                    self.chats
+                        .tool_result(project, id, &call, |call| call.agent = agent);
+                }
             }
-            TaskUpdate::Progress { id, doing } => {
-                if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+            TaskUpdate::Progress {
+                id: task,
+                doing,
+                tokens,
+            } => {
+                if let Some(task) = tasks.iter_mut().find(|t| t.id == task) {
                     task.doing = doing;
+                    if task.kind == Kind::Agent {
+                        let call = task.call.clone();
+                        self.chats.tool_result(project, id, &call, |call| {
+                            chat_tasks::count_tokens(call, tokens);
+                        });
+                    }
                 }
             }
             TaskUpdate::Moved(id) => {
@@ -1142,11 +1157,17 @@ impl Model {
                 summary,
                 output,
                 duration_ms,
+                tokens,
             } => {
                 let Some(index) = tasks.iter().position(|task| task.id == ended) else {
                     return;
                 };
                 let task = tasks.remove(index);
+                if task.kind == Kind::Agent {
+                    self.chats.tool_result(project, id, &task.call, |call| {
+                        chat_tasks::count_tokens(call, tokens);
+                    });
+                }
                 self.chats
                     .task_ended(project, id, &task, outcome, &summary, duration_ms);
                 self.chats.save(project);

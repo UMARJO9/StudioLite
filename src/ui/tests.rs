@@ -1817,7 +1817,11 @@ fn agents_and_background_commands_are_seen() {
         json!({"type": "system", "subtype": "task_notification", "task_id": id,
             "status": status, "summary": summary, "output_file": output, "duration_ms": 9000})
     };
-    let agent = call("t1", "Agent", json!({"description": "Check the cart"}));
+    let agent = call(
+        "t1",
+        "Agent",
+        json!({"description": "Check the cart", "subagent_type": "reviewer"}),
+    );
     let command = call("t2", "Bash", json!({"command": "gradle test"}));
     tell(&mut window, message("assistant", None, agent));
     tell(
@@ -1850,8 +1854,11 @@ fn agents_and_background_commands_are_seen() {
     window.harness.key_press(Key::Escape);
     window.step();
 
+    let progress = json!({"type": "system", "subtype": "task_progress", "task_id": "a1",
+        "description": "Reading", "usage": {"total_tokens": 45_200}});
+    tell(&mut window, progress);
     // The steps are in the call, and the report after them.
-    window.click(Role::DisclosureTriangle, "Агент Check the cart");
+    window.click(Role::DisclosureTriangle, "Агент · reviewer Check the cart");
     assert!(window.has(Role::ListItem, "Чтение Cart.kt"));
     let report = json!({"type": "text", "text": "All is well in the cart"});
     tell(&mut window, message("assistant", Some("t1"), report));
@@ -1861,6 +1868,10 @@ fn agents_and_background_commands_are_seen() {
     let agent = window.model().chats.call("a", "t1").unwrap();
     assert_eq!(agent.result.as_deref(), Some("All is well in the cart"));
     assert_eq!(agent.steps.len(), 1);
+    assert_eq!(
+        (agent.tokens, agent.duration_ms),
+        (Some(45_200), Some(9000))
+    );
 
     // The end of the output of a command is read from its file.
     let output = window.files.dir.join("output");

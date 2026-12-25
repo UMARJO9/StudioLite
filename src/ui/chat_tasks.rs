@@ -12,8 +12,9 @@ use super::{diff, icons, markdown};
 use crate::model::Model;
 use crate::model::chats::Task;
 use crate::text::chat_protocol::{Item, ItemKind};
-use crate::text::chat_steps::step;
+use crate::text::chat_steps::{plural, step};
 use crate::text::chat_tasks::{self, Kind};
+use crate::text::limits::tokens;
 
 const ROW: f32 = 46.0;
 const STEP: f32 = 22.0;
@@ -28,6 +29,16 @@ fn icon(kind: Kind) -> char {
 
 pub fn passed(task: &Task) -> String {
     seconds(task.started.elapsed().as_millis() as u64)
+}
+
+/// How much an agent has done and what it took: `12 шагов`, `45 тыс. токенов`.
+pub fn notes(call: &Item) -> Vec<String> {
+    let steps = call.steps.iter();
+    let steps = steps.filter(|step| step.kind == ItemKind::Tool).count();
+    let steps = (steps > 0).then(|| plural(steps, "шаг", "шага", "шагов"));
+    let used = call.tokens.filter(|count| *count > 0);
+    let used = used.map(|count| format!("{} токенов", tokens(count)));
+    steps.into_iter().chain(used).collect()
 }
 
 /// The last thing an agent has done: `Чтение Cart.kt`.
@@ -106,6 +117,15 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
         None => None,
     };
     let doing = doing.unwrap_or_else(|| task.doing.clone());
+    // Which agent it is and what it has used come before what it does.
+    let mut about = Vec::new();
+    if let Some(call) = call.filter(|_| task.kind == Kind::Agent) {
+        about.extend(call.agent.clone());
+        about.extend(
+            call.tokens
+                .map(|count| format!("{} токенов", tokens(count))),
+        );
+    }
     let title = if task.title.is_empty() {
         &doing
     } else {
@@ -131,7 +151,9 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
     let width = right - left - 10.0;
     let title = line(ui, title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, width);
     draw_line(ui.painter(), left, rect.center().y - 9.0, title);
-    let doing = line(ui, &doing, theme::sans(11.5), TEXT_DIM, width);
+    about.push(doing.clone());
+    about.retain(|part| !part.is_empty());
+    let doing = line(ui, &about.join(" · "), theme::sans(11.5), TEXT_DIM, width);
     draw_line(ui.painter(), left, rect.center().y + 9.0, doing);
     stop
 }
@@ -149,6 +171,10 @@ pub fn steps(ui: &mut Ui, call: &Item, project: &str) {
         let size = vec2(ui.available_width(), STEP);
         let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
         let (kind, name) = step(item.tool.as_deref().unwrap_or(""));
+        let name = &match &item.agent {
+            Some(agent) => format!("{name} · {agent}"),
+            None => name.to_string(),
+        };
         let text = relative(&item.text, project);
         let label = format!("{name} {text}");
         response.widget_info(|| WidgetInfo::labeled(Role::ListItem, true, &label));
@@ -162,6 +188,14 @@ pub fn steps(ui: &mut Ui, call: &Item, project: &str) {
         let mut right = rect.right();
         if let Some(changes) = &item.diff {
             right = diff::counts(ui, right, y, changes);
+        }
+        // An agent may send others.
+        let notes = notes(item).join(" · ");
+        if !notes.is_empty() {
+            let notes = line(ui, &notes, theme::sans(11.0), TEXT_DIM, rect.width() * 0.4);
+            right -= notes.size().x;
+            draw_line(ui.painter(), right, y, notes);
+            right -= 8.0;
         }
         let left = rect.left() + 22.0;
         let color = if item.failed { RED } else { TEXT };

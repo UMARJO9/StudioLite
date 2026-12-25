@@ -15,7 +15,7 @@ use super::widgets::*;
 use super::{chat_tasks, diff, icons, markdown};
 use crate::model::chats::{ChatItem, Task};
 use crate::text::chat_protocol::{Item, ItemKind};
-use crate::text::chat_steps::{Step, Summary, plural, step};
+use crate::text::chat_steps::{Step, Summary, step};
 
 /// So much of a change is shown before the rest is asked for.
 const DIFF_LINES: usize = 16;
@@ -288,6 +288,10 @@ impl ChatView {
         };
         let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), STEP), sense);
         let (kind, name) = step(call.tool.as_deref().unwrap_or(""));
+        let name = &match &call.agent {
+            Some(agent) => format!("{name} · {agent}"),
+            None => name.to_string(),
+        };
         let text = relative(&call.text, context.project);
         response.widget_info(|| {
             let label = format!("{name} {text}");
@@ -312,17 +316,15 @@ impl ChatView {
             draw_icon(ui.painter(), pos2(right - 6.0, y), icon, 13.0, color);
             right -= 20.0;
         }
-        let count = call.steps.iter().filter(|s| s.kind == ItemKind::Tool);
-        let count = count.count();
-        let mut notes = Vec::new();
-        if count > 0 {
-            notes.push(plural(count, "шаг", "шага", "шагов"));
-        }
+        let mut notes = chat_tasks::notes(call);
         if let Some(task) = task.filter(|task| task.is_aside()) {
             notes.push(chat_tasks::passed(task));
+        } else if let Some(ms) = call.duration_ms {
+            notes.push(seconds(ms));
         }
         if !notes.is_empty() {
-            let notes = line(ui, &notes.join(" · "), theme::sans(11.5), TEXT_DIM, 160.0);
+            let width = rect.width() * 0.45;
+            let notes = line(ui, &notes.join(" · "), theme::sans(11.5), TEXT_DIM, width);
             right -= notes.size().x;
             draw_line(ui.painter(), right, y, notes);
             right -= 10.0;

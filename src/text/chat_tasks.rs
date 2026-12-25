@@ -23,6 +23,8 @@ pub struct Started {
     pub call: String,
     pub kind: Kind,
     pub title: String,
+    /// Which agent it is.
+    pub agent: Option<String>,
     /// The answer does not wait for it.
     pub background: bool,
 }
@@ -41,6 +43,7 @@ pub enum TaskUpdate {
     Progress {
         id: String,
         doing: String,
+        tokens: Option<u64>,
     },
     /// The answer goes on without waiting for it any more.
     Moved(String),
@@ -52,6 +55,7 @@ pub enum TaskUpdate {
         /// Where a command has written to.
         output: String,
         duration_ms: Option<u64>,
+        tokens: Option<u64>,
     },
     /// All that run in the background now.
     Alive(Vec<String>),
@@ -60,6 +64,7 @@ pub enum TaskUpdate {
 pub fn read(data: &Value) -> Option<TaskUpdate> {
     let text = |key: &str| data[key].as_str().unwrap_or("").to_string();
     let id = text("task_id");
+    let tokens = data["usage"]["total_tokens"].as_u64();
     // The program's own housekeeping is of no interest.
     if data["ambient"] == true || data["skip_transcript"] == true {
         return None;
@@ -76,6 +81,7 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
                 _ => Kind::Other,
             },
             title: text("description"),
+            agent: data["subagent_type"].as_str().map(String::from),
             background: data["is_backgrounded"] != false,
         }),
         "task_progress" => TaskUpdate::Progress {
@@ -84,6 +90,7 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
                 summary if summary.is_empty() => text("description"),
                 summary => summary,
             },
+            tokens,
         },
         "task_updated" if data["patch"]["is_backgrounded"] == true => TaskUpdate::Moved(id),
         "task_notification" => TaskUpdate::Ended {
@@ -98,6 +105,7 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
             duration_ms: data["duration_ms"]
                 .as_u64()
                 .or(data["usage"]["duration_ms"].as_u64()),
+            tokens,
         },
         "background_tasks_changed" => {
             let tasks = data["tasks"].as_array()?.iter();
@@ -162,9 +170,17 @@ pub fn add_step(call: &mut Item, step: Item) {
     call.steps.drain(..extra);
 }
 
+/// The number at the end may leave out what was counted before, and it must not go down.
+pub fn count_tokens(call: &mut Item, tokens: Option<u64>) {
+    call.tokens = call.tokens.max(tokens);
+}
+
 /// Writes down how the task of a call ended.
 pub fn finish(call: &mut Item, kind: Kind, outcome: Outcome, summary: &str, ms: Option<u64>) {
     call.failed = outcome == Outcome::Failed;
+    if kind == Kind::Agent {
+        call.duration_ms = ms;
+    }
     let end = ending(outcome, ms);
     if kind != Kind::Agent || outcome == Outcome::Stopped {
         call.result = Some(end);
@@ -196,6 +212,7 @@ mod tests {
             call: "t1".into(),
             kind: Kind::Agent,
             title: "Check".into(),
+            agent: Some("general-purpose".into()),
             background: false,
         };
         assert_eq!(read(&started), Some(TaskUpdate::Started(expected)));
@@ -203,10 +220,11 @@ mod tests {
         own["ambient"] = json!(true);
         assert_eq!(read(&own), None);
         let progress = json!({"subtype": "task_progress", "task_id": "a1",
-            "description": "Reading a.kt", "usage": {}});
+            "description": "Reading a.kt", "usage": {"total_tokens": 1200}});
         let doing = TaskUpdate::Progress {
             id: "a1".into(),
             doing: "Reading a.kt".into(),
+            tokens: Some(1200),
         };
         assert_eq!(read(&progress), Some(doing));
         let ended = json!({"subtype": "task_notification", "task_id": "b1", "status": "failed",
@@ -217,6 +235,7 @@ mod tests {
             summary: "exit code 1".into(),
             output: "/x".into(),
             duration_ms: Some(9012),
+            tokens: None,
         };
         assert_eq!(read(&ended), Some(end));
         let alive = json!({"subtype": "background_tasks_changed", "tasks": [{"task_id": "b1"}]});

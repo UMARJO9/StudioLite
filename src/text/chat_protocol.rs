@@ -42,7 +42,7 @@ pub struct Item {
     /// How the tool changed a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff: Option<Diff>,
-    /// How long the thinking took.
+    /// How long the thinking, or the work of an agent, took.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     /// Small previews (data URLs) of the pictures sent with a user message.
@@ -51,6 +51,12 @@ pub struct Item {
     /// What an agent has done, for the call that has sent it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Item>,
+    /// Which agent it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// How many tokens the agent has used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
 }
 
 impl Item {
@@ -67,6 +73,8 @@ impl Item {
             duration_ms: None,
             images: Vec::new(),
             steps: Vec::new(),
+            agent: None,
+            tokens: None,
         }
     }
 }
@@ -248,6 +256,7 @@ fn assistant_block(block: &Value, message: &Value, updates: &mut Vec<Update>) {
             };
             item.tool = Some(string(&block["name"]));
             item.detail = tool_detail(input);
+            item.agent = input["subagent_type"].as_str().map(String::from);
             item.tool_id = block["id"].as_str().map(String::from);
             updates.push(Update::Item(item));
         }

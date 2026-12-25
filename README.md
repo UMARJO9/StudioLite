@@ -4,145 +4,149 @@
 
 # StudioLite
 
-**Всё, что нужно Android-проекту, кроме редактора кода, — в одном лёгком окне**
+**English** · [Русский](README.ru.md)
 
-[![Версия](https://img.shields.io/github/v/release/UMARJO9/StudioLite?label=версия&color=3574f0)](https://github.com/UMARJO9/StudioLite/releases/latest)
-![Системы](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-2b2d30)
-![Rust](https://img.shields.io/badge/Rust-без%20WebView-e08855)
-[![Лицензия](https://img.shields.io/badge/лицензия-MIT-6aab73)](LICENSE)
+**Everything an Android project needs besides the code editor, in one lightweight window**
 
-[**Скачать**](https://github.com/UMARJO9/StudioLite/releases/latest) · [Возможности](#возможности) · [Установка](#установка) · [История версий](CHANGELOG.md)
+[![Version](https://img.shields.io/github/v/release/UMARJO9/StudioLite?label=version&color=3574f0)](https://github.com/UMARJO9/StudioLite/releases/latest)
+![Platforms](https://img.shields.io/badge/macOS%20·%20Windows%20·%20Linux-2b2d30)
+![Rust](https://img.shields.io/badge/Rust-no%20WebView-e08855)
+[![License](https://img.shields.io/badge/license-MIT-6aab73)](LICENSE)
 
-<img src="docs/images/main.png" alt="Дерево проекта, код и авторы строк">
+[**Download**](https://github.com/UMARJO9/StudioLite/releases/latest) · [Features](#features) · [Installation](#installation) · [Changelog (in Russian)](CHANGELOG.md)
+
+<img src="docs/images/main.png" alt="Project tree, source code and line authors">
 
 </div>
 
-Код вы пишете в любимом редакторе, а Android Studio держите открытой ради кнопки Run, Logcat и эмулятора?
-StudioLite берёт эту часть на себя: собирает и запускает приложение, показывает его лог, сеть и экран,
-ведёт граф git. Это один файл без WebView и фоновых служб.
+Do you write code in your favorite editor but keep Android Studio open just for the Run button, Logcat and the emulator?
+StudioLite takes over that part: it builds and runs your app, shows its logs, network traffic and screen,
+and draws the git graph. It is a single file with no WebView and no background services.
 
-## Возможности
+> [!NOTE]
+> The interface is currently in Russian only.
 
-### Сборка и запуск
+## Features
 
-Выберите устройство, модуль и вариант (flavor) — **Run** соберёт, установит и откроет приложение. Выключенный
-эмулятор запустится сам. Видно, сколько процентов готово, что делается сейчас и сколько заняла прошлая сборка.
-APK и AAB собираются отдельной кнопкой и складываются в `dist/`.
+### Build and run
 
-<img src="docs/images/build.png" alt="Ход сборки">
+Pick a device, module and variant (flavor), and **Run** builds, installs and opens the app. If the emulator is off,
+it starts by itself. You see the percentage done, the current step and how long the previous build took.
+APKs and AABs have their own build button and are saved to `dist/`.
 
-### Инспектор сети
+<img src="docs/images/build.png" alt="Build progress">
 
-Запросы приложения с заголовками и содержимым — HTTPS, HTTP/2, gRPC и WebSocket. Ответ сервера можно подменить,
-запрос — изменить и повторить, а сеть — замедлить до 3G или выключить. Запись сохраняется в HAR.
+### Network inspector
 
-<img src="docs/images/network.png" alt="Список запросов и содержимое ответа">
+See your app's requests with headers and bodies: HTTPS, HTTP/2, gRPC and WebSocket. Mock a server response,
+edit and resend a request, slow the network down to 3G or turn it off. Recordings can be saved as HAR.
+
+<img src="docs/images/network.png" alt="Request list and response body">
 
 ### Logcat
 
-Сначала — только ваше приложение, без системного шума. Если оно упало, причина показана сверху, а кнопка рядом
-открывает нужную строку кода. Поиск понимает `слово`, `-лишнее` и `tag:Имя`.
+It starts with your app only, without the system noise. If the app crashes, the cause is shown at the top, and a button
+next to it opens the right line of code. Search understands `word`, `-exclude` and `tag:Name`.
 
-<img src="docs/images/logcat.png" alt="Падение приложения в логе">
+<img src="docs/images/logcat.png" alt="App crash in the log">
 
 ### Git
 
-Граф всех веток, изменения каждого коммита построчно, отложенное (stash) и авторы строк прямо в файле. Изменённые
-и новые файлы выделены цветом в дереве проекта.
+A graph of all branches, line-by-line changes for every commit, stashes, and line authors right in the file. Modified
+and new files are highlighted in the project tree.
 
-<img src="docs/images/git.png" alt="Граф коммитов">
+<img src="docs/images/git.png" alt="Commit graph">
 
-### Чат о проекте
+### Project chat
 
-Подключается к агенту командной строки, который установлен на вашем компьютере. Он читает проект и предлагает
-правки, а вы решаете, что ему разрешено: только чтение, вопрос перед каждым действием или больше свободы.
-Изменения файлов показаны построчно.
+Connects to a command-line agent installed on your computer. It reads the project and suggests edits, and you decide
+what it may do: read only, ask before every action, or act more freely. File changes are shown line by line.
 
-<img src="docs/images/chat.png" alt="Чат с правкой файла">
+<img src="docs/images/chat.png" alt="Chat with a file edit">
 
-### И ещё
+### And more
 
 | | |
 | --- | --- |
-| **Экран телефона в окне** | Живое видео, управление мышью и клавиатурой. На телефон ничего не ставится |
-| **Телефон по Wi‑Fi** | Подключение по QR-коду, коду сопряжения или адресу |
-| **Замер экранов** | Снимок, запросы, пропущенные кадры и число рекомпозиций каждого экрана Compose |
-| **Поиск по проекту** | Двойной Shift: имена файлов и текст сразу, `mact` найдёт `MainActivity` |
-| **Своя верхняя панель** | Кнопки можно переставить или скрыть |
+| **Phone screen in a window** | Live video with mouse and keyboard control. Nothing is installed on the phone |
+| **Phone over Wi‑Fi** | Connect with a QR code, a pairing code or an address |
+| **Screen profiling** | Screenshot, requests, dropped frames and recomposition count for every Compose screen |
+| **Project search** | Press Shift twice to search file names and text at once; `mact` finds `MainActivity` |
+| **Customizable toolbar** | Buttons can be rearranged or hidden |
 
-## Установка
+## Installation
 
-Скачайте файл для своей системы на [странице релизов](https://github.com/UMARJO9/StudioLite/releases/latest).
+Download the file for your system from the [releases page](https://github.com/UMARJO9/StudioLite/releases/latest).
 
-| Система | Файл | Что сделать |
+| System | File | What to do |
 | --- | --- | --- |
-| **macOS** 11+, Apple Silicon и Intel | `…-macos.dmg` | Перетащить StudioLite в «Программы» |
-| **Windows** x64 | `…-windows-x64.zip` | Распаковать и открыть `StudioLite.exe` |
-| **Linux** x64 | `…-linux-x64.tar.gz` | Распаковать и запустить `./StudioLite` |
+| **macOS** 11+, Apple Silicon and Intel | `…-macos.dmg` | Drag StudioLite to Applications |
+| **Windows** x64 | `…-windows-x64.zip` | Unzip and open `StudioLite.exe` |
+| **Linux** x64 | `…-linux-x64.tar.gz` | Extract and run `./StudioLite` |
 
-Программа не подписана сертификатом разработчика, поэтому при первом запуске система предупредит об этом:
+The app is not signed with a developer certificate, so your system will warn you on first launch:
 
-- **macOS:** «Системные настройки» → «Конфиденциальность и безопасность» → «Всё равно открыть»;
-- **Windows:** «Подробнее» → «Выполнить в любом случае».
+- **macOS:** System Settings → Privacy & Security → Open Anyway;
+- **Windows:** More info → Run anyway.
 
-Для работы нужны:
+You need:
 
-- Android SDK с `platform-tools`, для эмуляторов — ещё пакет `emulator`;
+- the Android SDK with `platform-tools`, plus the `emulator` package if you use emulators;
 - git;
-- JDK — подойдёт и тот, что внутри Android Studio;
-- проект с `gradlew`.
+- a JDK (the one bundled with Android Studio works too);
+- a project with `gradlew`.
 
-Всё это обычно находится само. Если нет, укажите путь в настройках (шестерёнка вверху).
+These are usually found automatically. If not, set the paths in the settings (the gear icon at the top).
 
-## С чего начать
+## Getting started
 
-1. Откройте папку проекта.
-2. Нажмите «Доверять проекту». Сборка и чат выполняют код из проекта, поэтому без этого они выключены.
-3. Выберите устройство и нажмите **Run**.
+1. Open your project folder.
+2. Click «Доверять проекту» (Trust project). Builds and chat execute code from the project, so they stay disabled until you do.
+3. Pick a device and press **Run**.
 
-| Клавиши | Действие |
+| Keys | Action |
 | --- | --- |
-| `Shift` `Shift` | Поиск по проекту |
-| `⌘B` / `Ctrl+B` | Показать или скрыть дерево файлов |
-| `⌘,` / `Ctrl+,` | Настройки |
+| `Shift` `Shift` | Search the project |
+| `⌘B` / `Ctrl+B` | Show or hide the file tree |
+| `⌘,` / `Ctrl+,` | Settings |
 
-## Что меняется в проекте и на телефоне
+## What changes in your project and on your phone
 
-- **Чтение HTTPS и замер экранов** добавляют файлы в `src/debug` — только по кнопке и с показом списка.
-  В релизную сборку они не попадают.
-- **Запись сети** временно меняет прокси телефона и возвращает его после остановки. Если программа закрылась
-  аварийно, это произойдёт при следующем запуске с подключённым телефоном.
-- **Сертификат** для чтения HTTPS создаётся на вашем компьютере, его ключ там и остаётся.
+- **Reading HTTPS and profiling screens** add files to `src/debug`, only when you click the button and after showing
+  you the list. They are not included in release builds.
+- **Recording network traffic** temporarily changes the phone's proxy and restores it when you stop. If StudioLite
+  crashes, the proxy is restored the next time you start it with the phone connected.
+- **The certificate** for reading HTTPS is created on your computer, and its key never leaves it.
 
-## Ограничения
+## Limitations
 
-- Файлы открываются только для чтения.
-- Программа разрабатывается на macOS. На Windows и Linux возможны недочёты — пишите о них в
+- Files are read-only.
+- StudioLite is developed on macOS. You may run into rough edges on Windows and Linux; please report them in
   [Issues](https://github.com/UMARJO9/StudioLite/issues).
-- Инспектор не видит приложения, которые обходят системный прокси (например, на Flutter), и соединения
-  с закреплённым сертификатом.
-- Release-сборка подписывается, только если подпись настроена в самом проекте.
+- The inspector cannot see apps that bypass the system proxy (Flutter apps, for example) or connections
+  with a pinned certificate.
+- Release builds are signed only if signing is configured in the project itself.
 
-## Для разработчиков
+## Development
 
-Нужен только [Rust](https://www.rust-lang.org/tools/install):
+All you need is [Rust](https://www.rust-lang.org/tools/install):
 
 ```sh
-cargo run --release           # собрать и запустить
-cargo test                    # тесты, включая клики по интерфейсу
-./package-macos.sh            # StudioLite.app и .dmg
+cargo run --release           # build and run
+cargo test                    # tests, including clicks through the UI
+./package-macos.sh            # StudioLite.app and .dmg
 ```
 
-| Папка | Что в ней |
+| Folder | Contents |
 | --- | --- |
-| `src/ui` | интерфейс на [egui](https://github.com/emilk/egui) |
-| `src/model` | состояние программы и действия |
-| `src/backend` | git, Gradle, adb, файлы, прокси, чат |
-| `src/text` | разбор и подсветка текста, протоколы |
+| `src/ui` | the interface, built with [egui](https://github.com/emilk/egui) |
+| `src/model` | app state and actions |
+| `src/backend` | git, Gradle, adb, files, proxy, chat |
+| `src/text` | text parsing and highlighting, protocols |
 
-Чтобы выпустить версию, поменяйте номер в `Cargo.toml`, опишите её в [CHANGELOG.md](CHANGELOG.md) и отправьте
-тег `vX.Y.Z`: сборки для всех систем и релиз появятся сами.
+To release a version, change the number in `Cargo.toml`, describe it in [CHANGELOG.md](CHANGELOG.md) and push
+a `vX.Y.Z` tag: the builds for all systems and the release are created automatically.
 
-## Лицензия
+## License
 
 [MIT](LICENSE)

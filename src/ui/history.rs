@@ -34,6 +34,8 @@ pub struct HistoryView {
     commit: String,
     /// Selected text of the shown changes.
     selection: Selection,
+    /// A stash the user is asked about: its commit, its title and whether to remove it.
+    asking: Option<(String, String, bool)>,
 }
 
 impl Default for HistoryView {
@@ -43,6 +45,7 @@ impl Default for HistoryView {
             closed: HashSet::new(),
             commit: String::new(),
             selection: Selection::default(),
+            asking: None,
         }
     }
 }
@@ -113,6 +116,7 @@ impl HistoryView {
             });
         });
 
+        self.ask(ui, model);
         let rest = full.with_min_y(bar.bottom());
         let chosen = model.git.selected_commit().is_some();
         let max = (rest.width() - LIST_MIN).max(LIST_MIN);
@@ -259,6 +263,63 @@ impl HistoryView {
         }
     }
 
+    /// Asks before the working files are changed or a stash is lost.
+    fn ask(&mut self, ui: &mut Ui, model: &mut Model) {
+        let Some((hash, title, remove)) = self.asking.clone() else {
+            return;
+        };
+        let frame = eframe::egui::Frame::popup(ui.style()).inner_margin(16);
+        let modal = eframe::egui::Modal::new(Id::unique("stash-ask")).frame(frame);
+        let answer = modal.show(ui.ctx(), |ui| {
+            ui.set_width(420.0);
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let question = match remove {
+                true => "Удалить набор?",
+                false => "Применить набор?",
+            };
+            ui.label(
+                RichText::new(question)
+                    .font(theme::bold(15.0))
+                    .color(TEXT_BRIGHT),
+            );
+            ui.add(Label::new(RichText::new(&title).size(12.5)).wrap());
+            let text = match remove {
+                true => "Отложенные изменения будут удалены навсегда. Вернуть их не получится.",
+                false => {
+                    "Изменения набора попадут в рабочие файлы проекта. Сам набор останется в \
+                     списке. Если файлы с тех пор менялись, git может отказаться или оставить \
+                     конфликты."
+                }
+            };
+            ui.add(Label::new(RichText::new(text).size(12.0).color(TEXT_DIM)).wrap());
+            let mut answer = None;
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let yes = match remove {
+                    true => Button::text("Удалить набор").color(RED).outlined(),
+                    false => Button::text("Применить набор").primary(),
+                };
+                if yes.show(ui).clicked() {
+                    answer = Some(true);
+                }
+                if Button::text("Отмена").outlined().show(ui).clicked() {
+                    answer = Some(false);
+                }
+            });
+            answer
+        });
+        let escape = eframe::egui::Key::Escape;
+        let escape = ui.input_mut(|i| i.consume_key(eframe::egui::Modifiers::NONE, escape));
+        match answer.inner {
+            Some(true) => {
+                self.asking = None;
+                model.act_on_stash(&hash, remove);
+            }
+            Some(false) => self.asking = None,
+            None if escape => self.asking = None,
+            None => {}
+        }
+    }
+
     fn details(&mut self, ui: &mut Ui, model: &mut Model) {
         let git = &model.git;
         let (Some((commit, badges)), Some((_, changes))) =
@@ -270,6 +331,7 @@ impl HistoryView {
             self.commit.clone_from(&commit.hash);
             self.closed.clear();
         }
+        let mut ask = None;
         let mut close = false;
         let mut open = None;
         // Another commit starts from the top.
@@ -320,6 +382,24 @@ impl HistoryView {
                                 .on_hover_text("Показано, что изменилось в основной ветке");
                         }
                     });
+                    if git.shows_stashes() {
+                        ui.horizontal(|ui| {
+                            let busy = git.history.acting;
+                            let apply = Button::text("Применить").small().primary();
+                            let hint = "Вернуть эти изменения в рабочие файлы. Набор останется";
+                            if apply.busy(busy).enabled(!busy).hint(ui, hint).clicked() {
+                                ask = Some(false);
+                            }
+                            let remove = Button::text("Удалить").small().outlined().color(RED);
+                            if remove
+                                .enabled(!busy)
+                                .hint(ui, "Удалить набор навсегда")
+                                .clicked()
+                            {
+                                ask = Some(true);
+                            }
+                        });
+                    }
                     if !badges.is_empty() {
                         let size = vec2(ui.available_width(), 18.0);
                         let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -356,6 +436,9 @@ impl HistoryView {
             }
             ui.add_space(10.0);
         });
+        if let Some(remove) = ask {
+            self.asking = Some((commit.hash.clone(), commit.subject.clone(), remove));
+        }
         if close {
             model.select_commit(None);
         }

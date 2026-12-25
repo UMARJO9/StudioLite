@@ -66,6 +66,8 @@ pub struct History {
     /// Hash of the chosen commit and what it has changed.
     pub selected: Option<(String, Changes)>,
     pub change: Option<OpenChange>,
+    /// A stash is being applied or removed.
+    pub acting: bool,
 }
 
 #[derive(Default)]
@@ -308,6 +310,42 @@ impl Model {
                     Err(e) => Changes::Failed(e.to_string()),
                 };
             }
+        });
+    }
+
+    /// Puts the changes of a stash back into the working files, or removes the stash for good.
+    pub fn act_on_stash(&mut self, hash: &str, remove: bool) {
+        let Some(path) = self.repository().filter(|_| !self.git.history.acting) else {
+            return;
+        };
+        self.git.history.acting = true;
+        let generation = self.git.generation;
+        let hash = hash.to_string();
+        let work = async move {
+            match remove {
+                true => git::git_stash_drop(path, hash).await,
+                false => git::git_stash_apply(path, hash).await,
+            }
+        };
+        self.jobs.spawn(work, move |model, result| {
+            if model.git.generation != generation {
+                return;
+            }
+            model.git.history.acting = false;
+            match (result, remove) {
+                (Ok(()), true) => {
+                    model.select_commit(None);
+                    model.toasts.success("Набор удалён".to_string());
+                }
+                (Ok(()), false) => {
+                    let text = "Изменения применены к рабочим файлам. Набор остался в списке";
+                    model.toasts.success(text.to_string());
+                }
+                (Err(e), true) => model.toasts.error("Удаление набора", e),
+                (Err(e), false) => model.toasts.error("Применение набора", e),
+            }
+            // The files and the list are other than they were.
+            model.refresh_project_data();
         });
     }
 

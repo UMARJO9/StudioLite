@@ -308,6 +308,37 @@ pub async fn git_stashes(project: String) -> AppResult<Vec<Commit>> {
     Ok(parse_log(&String::from_utf8_lossy(&raw)))
 }
 
+/// Puts the changes of a stash back into the working files. The stash itself stays.
+pub async fn git_stash_apply(project: String, hash: String) -> AppResult<()> {
+    let project = project_dir(&project)?;
+    is_hash(&hash)?;
+    run_git(&project, &["stash", "apply", "--quiet", &hash]).await?;
+    Ok(())
+}
+
+/// Removes a stash for good. Stashes are numbered anew whenever one is added or removed, so
+/// the one to remove is found by its commit.
+pub async fn git_stash_drop(project: String, hash: String) -> AppResult<()> {
+    let project = project_dir(&project)?;
+    is_hash(&hash)?;
+    let raw = run_git(&project, &["stash", "list", "--format=%H"]).await?;
+    let list = String::from_utf8_lossy(&raw);
+    let place = list.lines().position(|line| line.trim() == hash);
+    let place = place.ok_or_else(|| AppError::Git("этого набора уже нет".into()))?;
+    let name = format!("stash@{{{place}}}");
+    run_git(&project, &["stash", "drop", "--quiet", &name]).await?;
+    Ok(())
+}
+
+/// Only a commit's own name may get into these commands.
+fn is_hash(text: &str) -> AppResult<()> {
+    let valid = text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit());
+    match valid {
+        true => Ok(()),
+        false => Err(AppError::InvalidArgument(format!("коммит «{text}»"))),
+    }
+}
+
 /// What a commit has changed; a merge is compared with its first parent. `untracked` is the
 /// commit in which a stash keeps the files git did not know, if it has one.
 pub async fn git_changes(
@@ -575,11 +606,33 @@ mod tests {
                 ("new.kt", GitStatusKind::Untracked, Some((2, 0))),
             ]
         );
-        let patch = git_patch(path, untracked, None, files[1].clone())
-            .await
-            .unwrap();
+        let patch = git_patch(path.clone(), untracked, None, files[1].clone());
+        let patch = patch.await.unwrap();
         let lines: Vec<&str> = patch.rows.iter().map(|row| row.text.as_str()).collect();
         assert_eq!(lines, ["fresh", "lines"]);
+
+        // The older one is removed, though it is not the first in the list.
+        let (latest, older) = (stashes[0].hash.clone(), stashes[1].hash.clone());
+        git_stash_drop(path.clone(), older.clone()).await.unwrap();
+        let left = git_stashes(path.clone()).await.unwrap();
+        assert_eq!(left.iter().map(|s| &s.hash).collect::<Vec<_>>(), [&latest]);
+        assert!(git_stash_drop(path.clone(), older).await.is_err());
+        assert!(
+            git_stash_drop(path.clone(), "stash@{0}; x".into())
+                .await
+                .is_err()
+        );
+        // Applying brings the files back and keeps the stash.
+        git_stash_apply(path.clone(), latest).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.kt")).unwrap(),
+            "three\n"
+        );
+        assert!(dir.join("new.kt").is_file());
+        assert_eq!(git_stashes(path.clone()).await.unwrap().len(), 1);
+        // Once more it would write over what is there, which git refuses.
+        let again = git_stashes(path.clone()).await.unwrap()[0].hash.clone();
+        assert!(git_stash_apply(path, again).await.is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

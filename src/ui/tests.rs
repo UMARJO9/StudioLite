@@ -1255,4 +1255,28 @@ fn what_was_put_aside_is_listed_with_its_files() {
     let change = window.model().git.history.change.as_ref().unwrap();
     let patch = change.patch.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(patch.rows[0].text, "new");
+
+    // Nothing happens before the question is answered.
+    window.click(Role::Button, "Применить");
+    window.click(Role::Button, "Отмена");
+    assert!(!folder.join("draft.kt").exists());
+    window.click(Role::Button, "Применить");
+    window.click(Role::Button, "Применить набор");
+    window.wait("applied", |m| !m.git.history.acting);
+    assert_eq!(
+        std::fs::read_to_string(folder.join("draft.kt")).unwrap(),
+        "new\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(folder.join("shop.kt")).unwrap(),
+        "changed\n"
+    );
+    window.wait("list", |m| !m.git.history_log().loading);
+    assert_eq!(window.model().git.history_log().commits.len(), 1);
+
+    window.click(Role::Button, "Удалить");
+    window.click(Role::Button, "Удалить набор");
+    window.wait("removed", |m| !m.git.history.acting);
+    window.wait("list", |m| m.git.history_log().commits.is_empty());
+    assert!(window.model().git.history.selected.is_none());
 }

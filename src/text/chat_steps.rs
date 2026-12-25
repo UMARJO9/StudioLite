@@ -17,6 +17,7 @@ pub enum Step {
     Web,
     Question,
     Plan,
+    Agent,
     Other,
 }
 
@@ -32,7 +33,7 @@ pub fn step(tool: &str) -> (Step, &str) {
         "WebSearch" => (Step::Web, "Поиск в сети"),
         "AskUserQuestion" => (Step::Question, "Вопрос"),
         "TodoWrite" => (Step::Plan, "Шаги"),
-        "Task" | "Agent" => (Step::Other, "Помощник"),
+        "Task" | "Agent" => (Step::Agent, "Агент"),
         name => (Step::Other, name),
     }
 }
@@ -43,7 +44,8 @@ fn is_quiet(item: &Item) -> bool {
         ItemKind::Thinking => true,
         ItemKind::Tool => {
             let kind = step(item.tool.as_deref().unwrap_or("")).0;
-            item.diff.is_none() && !matches!(kind, Step::Question | Step::Plan | Step::Edit)
+            item.diff.is_none()
+                && !matches!(kind, Step::Question | Step::Plan | Step::Edit | Step::Agent)
         }
         _ => false,
     }

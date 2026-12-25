@@ -5,6 +5,7 @@ mod chat_ask;
 mod chat_items;
 mod chat_limits;
 mod chat_list;
+mod chat_tasks;
 mod console;
 mod diff;
 mod graph;

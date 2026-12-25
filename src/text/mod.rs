@@ -5,6 +5,7 @@ pub mod binary;
 pub mod build_progress;
 pub mod chat_protocol;
 pub mod chat_steps;
+pub mod chat_tasks;
 pub mod completion;
 pub mod console_level;
 pub mod diff;

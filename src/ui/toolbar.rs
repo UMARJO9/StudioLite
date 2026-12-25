@@ -891,7 +891,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
         .compact(folds.text(ui, Fold::Chat, "Чат"))
         .with_icon(icons::ASTERISK)
         .icon_size(18.0)
-        .busy(model.chats.any_running() && !waiting)
+        .busy(model.chats.any_busy() && !waiting)
         .dot(waiting.then_some(ORANGE))
         .tail(icons::CHEVRON_DOWN)
         .outlined()

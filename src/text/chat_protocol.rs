@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::chat_tasks::{self, TaskUpdate};
 use super::diff::Diff;
 use super::limits::{Limits, Memory};
 
@@ -47,6 +48,9 @@ pub struct Item {
     /// Small previews (data URLs) of the pictures sent with a user message.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// What an agent has done, for the call that has sent it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Item>,
 }
 
 impl Item {
@@ -62,6 +66,7 @@ impl Item {
             diff: None,
             duration_ms: None,
             images: Vec::new(),
+            steps: Vec::new(),
         }
     }
 }
@@ -115,6 +120,16 @@ pub enum Update {
         failed: bool,
         diff: Option<Diff>,
     },
+    /// The tool goes on working in the background.
+    Launched(String),
+    /// Something from inside an agent, by the call that has sent it.
+    Inside(String, Box<Update>),
+    Task(TaskUpdate),
+    /// A task could not be stopped.
+    NotStopped {
+        id: String,
+        error: String,
+    },
     Request(Request),
     /// The question with this id needs no answer any more.
     RequestGone(String),
@@ -139,6 +154,8 @@ pub enum Update {
 const START: &str = "start";
 const LIMITS: &str = "limits";
 const MEMORY: &str = "memory";
+/// With the id of the task after it.
+const STOP_TASK: &str = "stop-task-";
 
 const DECLINED: &str = "The user declined this action";
 const DECLINED_COMMENT: &str = " and said: ";
@@ -239,7 +256,16 @@ fn assistant_block(block: &Value, message: &Value, updates: &mut Vec<Update>) {
 }
 
 fn tool_result(block: &Value, details: &Value) -> Update {
-    let content = &block["content"];
+    // What the tool says then is meant for the model.
+    if details["status"] == "async_launched" || details["backgroundTaskId"].is_string() {
+        return Update::Launched(string(&block["tool_use_id"]));
+    }
+    // The report of an agent comes with notes for the model, but is here without them.
+    let report = details["agentId"].is_string() && details["content"].is_array();
+    let content = match report {
+        true => &details["content"],
+        false => &block["content"],
+    };
     let parts = content.as_array().into_iter().flatten();
     let parts: Vec<&str> = parts.filter_map(|part| part["text"].as_str()).collect();
     let text = content.as_str().map_or(parts.join("\n"), String::from);
@@ -285,6 +311,20 @@ fn tool_result(block: &Value, details: &Value) -> Update {
         text,
         failed,
         diff,
+    }
+}
+
+fn assistant_message(data: &Value, updates: &mut Vec<Update>) {
+    for block in data["message"]["content"].as_array().into_iter().flatten() {
+        assistant_block(block, data, updates);
+    }
+}
+
+fn tool_results(data: &Value, updates: &mut Vec<Update>) {
+    for block in data["message"]["content"].as_array().into_iter().flatten() {
+        if block["type"] == "tool_result" {
+            updates.push(tool_result(block, &data["tool_use_result"]));
+        }
     }
 }
 
@@ -376,6 +416,16 @@ pub fn interpret(line: &str) -> Vec<Update> {
                 if response["subtype"] == "success" {
                     updates.push(Update::Limits(Limits::read(&response["response"])));
                 }
+            } else if let Some(id) = response["request_id"]
+                .as_str()
+                .and_then(|id| id.strip_prefix(STOP_TASK))
+            {
+                if response["subtype"] == "error" {
+                    updates.push(Update::NotStopped {
+                        id: id.to_string(),
+                        error: string(&response["error"]),
+                    });
+                }
             } else if response["request_id"] == MEMORY {
                 updates.extend(Memory::read(&response["response"]).map(Update::Memory));
             } else if response["subtype"] == "error" {
@@ -384,13 +434,28 @@ pub fn interpret(line: &str) -> Vec<Update> {
                 updates.push(ready(&response["response"]));
             }
         }
-        // Other messages from inside a sub-agent are its internal work.
-        _ if data["parent_tool_use_id"].is_string() => {}
+        // The rest of what a sub-agent does belongs to the call that has sent it.
+        kind if data["parent_tool_use_id"].is_string() => {
+            let mut inside = Vec::new();
+            match kind {
+                "assistant" => assistant_message(&data, &mut inside),
+                "user" => tool_results(&data, &mut inside),
+                _ => {}
+            }
+            let call = string(&data["parent_tool_use_id"]);
+            let inside = inside.into_iter().filter(|update| match update {
+                Update::Item(item) => item.kind != ItemKind::Thinking,
+                Update::ToolResult { .. } => true,
+                _ => false,
+            });
+            updates.extend(inside.map(|update| Update::Inside(call.clone(), update.into())));
+        }
         "system" if data["subtype"] == "init" => {
             updates.extend(session);
             updates.extend(mode);
         }
         "system" if data["subtype"] == "status" => updates.extend(mode),
+        "system" => updates.extend(chat_tasks::read(&data).map(Update::Task)),
         "rate_limit_event" => updates.push(Update::LimitsChanged),
         "conversation_reset" => updates.push(Update::Cleared),
         "stream_event" => {
@@ -404,18 +469,8 @@ pub fn interpret(line: &str) -> Vec<Update> {
                 updates.push(Update::ThinkingDelta(string(&delta["thinking"])));
             }
         }
-        "assistant" => {
-            for block in data["message"]["content"].as_array().into_iter().flatten() {
-                assistant_block(block, &data, &mut updates);
-            }
-        }
-        "user" => {
-            for block in data["message"]["content"].as_array().into_iter().flatten() {
-                if block["type"] == "tool_result" {
-                    updates.push(tool_result(block, &data["tool_use_result"]));
-                }
-            }
-        }
+        "assistant" => assistant_message(&data, &mut updates),
+        "user" => tool_results(&data, &mut updates),
         "result" => {
             updates.extend(session);
             updates.push(done(&data));
@@ -449,6 +504,11 @@ pub fn ask_memory() -> Value {
 
 pub fn interrupt() -> Value {
     control("interrupt", json!({ "subtype": "interrupt" }))
+}
+
+pub fn stop_task(id: &str) -> Value {
+    let request = json!({ "subtype": "stop_task", "task_id": id });
+    control(&format!("{STOP_TASK}{id}"), request)
 }
 
 pub fn set_mode(mode: &str) -> Value {
@@ -570,9 +630,60 @@ mod tests {
         assert!(interpret("warning: something").is_empty());
         assert!(interpret("[1,2]").is_empty());
         assert!(run(json!({"type": "system", "subtype": "status"})).is_empty());
-        let internal = json!({"type": "assistant", "parent_tool_use_id": "t",
-            "message": {"content": [{"type": "text", "text": "internal"}]}});
-        assert!(run(internal).is_empty());
+    }
+
+    #[test]
+    fn tells_what_agents_do_from_the_answer() {
+        let inside = |kind: &str, block: Value| {
+            run(json!({"type": kind, "parent_tool_use_id": "t", "message": {"content": [block]}}))
+        };
+        let step = Item::new(ItemKind::Assistant, "looking");
+        assert_eq!(
+            inside("assistant", json!({"type": "text", "text": "looking"})),
+            [Update::Inside("t".into(), Update::Item(step).into())]
+        );
+        let thought = json!({"type": "thinking", "thinking": "hm"});
+        assert!(inside("assistant", thought).is_empty());
+        // The task itself is already in the call.
+        assert!(inside("user", json!({"type": "text", "text": "Check it"})).is_empty());
+        let result = json!({"type": "tool_result", "tool_use_id": "u", "content": "ok"});
+        let updates = inside("user", result);
+        assert!(matches!(&updates[..], [Update::Inside(call, _)] if call == "t"));
+
+        let result = |details: Value| {
+            let block = json!({"type": "tool_result", "tool_use_id": "t",
+                "content": "for the model only"});
+            run(
+                json!({"type": "user", "parent_tool_use_id": null, "tool_use_result": details,
+                "message": {"content": [block]}}),
+            )
+        };
+        let launched = [Update::Launched("t".into())];
+        assert_eq!(
+            result(json!({"status": "async_launched", "agentId": "a"})),
+            launched
+        );
+        assert_eq!(
+            result(json!({"stdout": "", "backgroundTaskId": "b"})),
+            launched
+        );
+        let report = json!({"status": "completed", "agentId": "a",
+            "content": [{"type": "text", "text": "All is well"}]});
+        assert!(matches!(&result(report)[..],
+            [Update::ToolResult { text, .. }] if text == "All is well"));
+
+        let line = stop_task("a1");
+        assert_eq!(
+            line["request"],
+            json!({"subtype": "stop_task", "task_id": "a1"})
+        );
+        let refused = json!({"type": "control_response", "response": {"subtype": "error",
+            "request_id": line["request_id"], "error": "no such task"}});
+        let expected = Update::NotStopped {
+            id: "a1".into(),
+            error: "no such task".into(),
+        };
+        assert_eq!(run(refused), [expected]);
     }
 
     #[test]

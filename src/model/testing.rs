@@ -590,6 +590,37 @@ done
     }
 
     #[test]
+    fn work_in_the_background_keeps_the_program() {
+        let (mut m, a, _) = start_chat("chat-aside", "null", "quick");
+        m.wait("answer", |m| !m.chats.is_running("a"));
+        let started = r#"{"type":"system","subtype":"task_started","task_id":"b",
+            "tool_use_id":"t","task_type":"local_bash","description":"x"}"#;
+        m.ask_for_test("a", started);
+        m.close_idle_now("a");
+        assert!(m.has_program("a") && m.chats.is_busy("a"));
+        // Closing the tab does not end it either.
+        m.open_chat("a");
+        m.close_chat_tab("a");
+        assert!(m.has_program("a"));
+
+        let ended = r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#;
+        m.ask_for_test("a", ended);
+        assert!(!m.chats.is_busy("a"));
+        m.close_idle_now("a");
+        assert!(!m.has_program("a"));
+        assert_eq!(m.toasts(), "");
+
+        // Another project ends it all, which is said.
+        m.prepare_chat("a");
+        m.ask_for_test("a", started);
+        let b = m.project("b");
+        m.switch_to(&b);
+        assert!(!m.has_program("a") && !m.chats.is_busy("a"));
+        assert!(m.toasts().contains("фоновые команды"));
+        m.switch_to(&a);
+    }
+
+    #[test]
     fn the_limits_are_learnt_from_the_program() {
         let (mut m, ..) = start_chat("chat-limits", "null", "quick");
         m.wait("limits", |m| m.chats.limits.is_some());

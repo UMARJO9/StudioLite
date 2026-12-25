@@ -173,7 +173,7 @@ fn labels(model: &Model) -> Vec<Label> {
                         icons::MESSAGE_SQUARE
                     }),
                     color: None,
-                    busy: model.chats.is_running(id) && !model.chats.is_waiting(id),
+                    busy: model.chats.is_busy(id) && !model.chats.is_waiting(id),
                     preview: false,
                     tab,
                 }

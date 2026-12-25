@@ -83,6 +83,22 @@ fn is_gradle_module(names: &[String]) -> bool {
 }
 
 /// One level of the tree: directories first, then files, both sorted by name.
+/// The last `max` bytes of a text file, from the beginning of a line.
+pub fn read_end(path: &Path, max: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let meta = file.metadata().ok().filter(|meta| meta.is_file())?;
+    let start = meta.len().saturating_sub(max);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(max).read_to_end(&mut bytes).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    Some(match text.split_once('\n') {
+        Some((_, rest)) if start > 0 => format!("…\n{rest}"),
+        _ => text.into_owned(),
+    })
+}
+
 pub async fn read_dir(project: String, path: String) -> AppResult<Vec<FileEntry>> {
     let dir = path_in_project(&project, &path)?;
     let mut entries: Vec<FileEntry> = std::fs::read_dir(&dir)?

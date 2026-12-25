@@ -15,7 +15,7 @@ use super::chat_items::{Context, gap, thoughts};
 use super::suggest::Suggest;
 use super::theme::*;
 use super::widgets::*;
-use super::{chat_ask, chat_limits, icons, markdown};
+use super::{chat_ask, chat_limits, chat_tasks, icons, markdown};
 use crate::backend::chat::{ChatAccess, ChatEffort};
 use crate::backend::fs::FileEntry;
 use crate::model::Model;
@@ -186,6 +186,7 @@ impl ChatView {
         let mut context = Context {
             project: model.project.path().unwrap_or(""),
             active: rt.map(|rt| &rt.active_tools),
+            tasks: rt.map_or(&[], |rt| &rt.tasks),
             open_file: &mut open_file,
             again: &mut again,
         };
@@ -347,6 +348,7 @@ impl ChatView {
         let mut child = ui.new_child(eframe::egui::UiBuilder::new().max_rect(inner));
         // After a decision the box is where the next thing is written.
         let answered = chat_ask::show(&mut child, model, id);
+        chat_tasks::show(&mut child, model, id);
         queue(&mut child, model, id);
         let frame = Frame::new()
             .fill(BG_PANEL)

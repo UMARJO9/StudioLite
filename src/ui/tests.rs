@@ -1797,3 +1797,91 @@ fn the_bar_at_the_top_fits_the_window() {
     assert!(window.has(Role::MenuItem, "Clean"));
     assert!(window.has(Role::MenuItem, "Stop Gradle"));
 }
+
+#[test]
+fn agents_and_background_commands_are_seen() {
+    use serde_json::json;
+    let mut window = Window::open("ui-tasks", true, true, Some(&chat("a", MESSAGE)));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.model().open_chat("a");
+    let tell = |window: &mut Window, line: serde_json::Value| {
+        window.model().ask_for_test("a", &line.to_string());
+    };
+    let message = |kind: &str, parent: Option<&str>, block: serde_json::Value| json!({"type": kind, "parent_tool_use_id": parent, "message": {"content": [block]}});
+    let call = |id: &str, name: &str, input: serde_json::Value| json!({"type": "tool_use", "id": id, "name": name, "input": input});
+    let task = |id: &str, call: &str, kind: &str, title: &str| {
+        json!({"type": "system", "subtype": "task_started", "task_id": id, "tool_use_id": call,
+            "task_type": kind, "description": title, "is_backgrounded": true})
+    };
+    let ended = |id: &str, status: &str, summary: &str, output: &str| {
+        json!({"type": "system", "subtype": "task_notification", "task_id": id,
+            "status": status, "summary": summary, "output_file": output, "duration_ms": 9000})
+    };
+    let agent = call("t1", "Agent", json!({"description": "Check the cart"}));
+    let command = call("t2", "Bash", json!({"command": "gradle test"}));
+    tell(&mut window, message("assistant", None, agent));
+    tell(
+        &mut window,
+        task("a1", "t1", "local_agent", "Check the cart"),
+    );
+    tell(&mut window, message("assistant", None, command));
+    tell(&mut window, task("b1", "t2", "local_bash", "Run tests"));
+    for id in ["t1", "t2"] {
+        let block = json!({"type": "tool_result", "tool_use_id": id, "content": "internal"});
+        let mut line = message("user", None, block);
+        line["tool_use_result"] = json!({"status": "async_launched"});
+        tell(&mut window, line);
+    }
+    tell(
+        &mut window,
+        json!({"type": "result", "num_turns": 1, "result": "ok"}),
+    );
+    window.step();
+    // The answer is over, but the work is not.
+    assert!(!window.model().chats.is_running("a") && window.model().chats.is_busy("a"));
+    let read = call("t3", "Read", json!({"file_path": "Cart.kt"}));
+    tell(&mut window, message("assistant", Some("t1"), read));
+    let block = json!({"type": "tool_result", "tool_use_id": "t3", "content": "1 fun a()"});
+    tell(&mut window, message("user", Some("t1"), block));
+    window.step();
+    window.click(Role::Button, "Работают: 1 агент, 1 команда");
+    assert!(window.has(Role::ListItem, "Check the cart"));
+    assert!(window.has(Role::ListItem, "Run tests"));
+    window.harness.key_press(Key::Escape);
+    window.step();
+
+    // The steps are in the call, and the report after them.
+    window.click(Role::DisclosureTriangle, "Агент Check the cart");
+    assert!(window.has(Role::ListItem, "Чтение Cart.kt"));
+    let report = json!({"type": "text", "text": "All is well in the cart"});
+    tell(&mut window, message("assistant", Some("t1"), report));
+    tell(&mut window, ended("a1", "completed", "All is", ""));
+    window.step();
+    assert!(window.has(Role::Button, "Работают: 1 команда"));
+    let agent = window.model().chats.call("a", "t1").unwrap();
+    assert_eq!(agent.result.as_deref(), Some("All is well in the cart"));
+    assert_eq!(agent.steps.len(), 1);
+
+    // The end of the output of a command is read from its file.
+    let output = window.files.dir.join("output");
+    std::fs::write(&output, "BUILD SUCCESSFUL\n").unwrap();
+    let output = output.to_string_lossy().into_owned();
+    tell(
+        &mut window,
+        ended("b1", "completed", "exit code 0", &output),
+    );
+    let result = |m: &Model| m.chats.call("a", "t2").unwrap().result.clone().unwrap();
+    window.wait("output", |m| result(m).starts_with("BUILD SUCCESSFUL"));
+    assert!(result(window.model()).ends_with("Завершено за 9.0 с"));
+    assert!(!window.model().chats.is_busy("a"));
+
+    // What ends with the program is not shown as if it was still at work.
+    let again = call("t4", "Bash", json!({"command": "sleep 100"}));
+    tell(&mut window, message("assistant", None, again));
+    tell(&mut window, task("b2", "t4", "local_bash", "Wait"));
+    window.model().close_session_now("a");
+    window.step();
+    assert!(!window.model().chats.is_busy("a"));
+    let stopped = window.model().chats.call("a", "t4").unwrap();
+    assert_eq!(stopped.result.as_deref(), Some("Остановлено"));
+}

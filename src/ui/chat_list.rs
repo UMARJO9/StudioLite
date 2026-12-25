@@ -275,7 +275,7 @@ impl ChatList {
                 .rect_filled(rect, 7.0, if active { BG_ACTIVE } else { BG_HOVER });
         }
         let y = rect.center().y;
-        let running = model.chats.is_running(&chat.id);
+        let running = model.chats.is_busy(&chat.id);
         let icon = pos2(rect.left() + 16.0, y);
         if model.chats.is_waiting(&chat.id) {
             draw_icon(ui.painter(), icon, icons::CIRCLE_ALERT, 14.0, ORANGE);

@@ -12,10 +12,10 @@ use super::chat::ChatView;
 use super::chat_ask::{code_colored, relative};
 use super::theme::{self, *};
 use super::widgets::*;
-use super::{diff, icons, markdown};
-use crate::model::chats::ChatItem;
+use super::{chat_tasks, diff, icons, markdown};
+use crate::model::chats::{ChatItem, Task};
 use crate::text::chat_protocol::{Item, ItemKind};
-use crate::text::chat_steps::{Step, Summary, step};
+use crate::text::chat_steps::{Step, Summary, plural, step};
 
 /// So much of a change is shown before the rest is asked for.
 const DIFF_LINES: usize = 16;
@@ -27,13 +27,15 @@ pub struct Context<'a> {
     pub project: &'a str,
     /// Tool calls being carried out.
     pub active: Option<&'a HashSet<String>>,
+    /// Agents and commands at work, also after the answer.
+    pub tasks: &'a [Task],
     /// A file to show in the viewer.
     pub open_file: &'a mut Option<String>,
     /// A former message to be written once more.
     pub again: &'a mut Option<String>,
 }
 
-fn step_icon(step: Step) -> char {
+pub fn step_icon(step: Step) -> char {
     match step {
         Step::Read => icons::FILE_TEXT,
         Step::Search => icons::SEARCH,
@@ -42,6 +44,7 @@ fn step_icon(step: Step) -> char {
         Step::Web => icons::GLOBE,
         Step::Question => icons::MESSAGE_SQUARE,
         Step::Plan => icons::LIST_CHECKS,
+        Step::Agent => icons::USER,
         Step::Other => icons::WRENCH,
     }
 }
@@ -68,7 +71,7 @@ fn starts_open(item: &Item) -> bool {
     item.kind == ItemKind::Tool && !own_plan && (item.failed || item.diff.is_some() || telling)
 }
 
-fn seconds(ms: u64) -> String {
+pub fn seconds(ms: u64) -> String {
     match ms / 1000 {
         s if s < 60 => format!("{} с", s.max(1)),
         s => format!("{} мин {} с", s / 60, s % 60),
@@ -265,12 +268,18 @@ impl ChatView {
     fn tool(&mut self, ui: &mut Ui, item: &ChatItem, context: &mut Context) {
         let call = &item.item;
         let result = call.result.as_deref().unwrap_or("");
-        let foldable = !result.is_empty() || call.diff.is_some() || call.detail.is_some();
+        let foldable = !result.is_empty()
+            || call.diff.is_some()
+            || call.detail.is_some()
+            || !call.steps.is_empty();
         let open = foldable && starts_open(call) != self.toggled.contains(&item.id);
         let active = call.tool_id.as_ref().is_some_and(|id| {
             let active = context.active;
             active.is_some_and(|active| active.contains(id))
         });
+        let mut tasks = context.tasks.iter();
+        let task = tasks.find(|task| Some(&task.call) == call.tool_id.as_ref());
+        let active = active || task.is_some();
 
         let sense = if foldable {
             Sense::click()
@@ -302,6 +311,21 @@ impl ChatView {
             let color = if hovered { TEXT_BRIGHT } else { TEXT_DIM };
             draw_icon(ui.painter(), pos2(right - 6.0, y), icon, 13.0, color);
             right -= 20.0;
+        }
+        let count = call.steps.iter().filter(|s| s.kind == ItemKind::Tool);
+        let count = count.count();
+        let mut notes = Vec::new();
+        if count > 0 {
+            notes.push(plural(count, "шаг", "шага", "шагов"));
+        }
+        if let Some(task) = task.filter(|task| task.is_aside()) {
+            notes.push(chat_tasks::passed(task));
+        }
+        if !notes.is_empty() {
+            let notes = line(ui, &notes.join(" · "), theme::sans(11.5), TEXT_DIM, 160.0);
+            right -= notes.size().x;
+            draw_line(ui.painter(), right, y, notes);
+            right -= 10.0;
         }
         if call.failed {
             let failed = line(ui, "ошибка", theme::sans(11.5), RED, 80.0);
@@ -357,7 +381,14 @@ impl ChatView {
                     }
                 }
             }
-            if !result.is_empty() && call.tool.as_deref() != Some("TodoWrite") {
+            if !call.steps.is_empty() {
+                chat_tasks::steps(ui, call, context.project);
+                ui.add_space(8.0);
+            }
+            if kind == Step::Agent && !call.failed {
+                // A report is written like an answer.
+                markdown::show(ui, &crate::text::markdown::parse(result));
+            } else if !result.is_empty() && call.tool.as_deref() != Some("TodoWrite") {
                 code_colored(ui, result, if call.failed { RED } else { TEXT });
             }
         });

@@ -20,6 +20,7 @@ pub use crate::text::chat_protocol::ChatModel;
 use crate::text::chat_protocol::{
     self as protocol, Command, Decision, Item, ItemKind, Request, Update, interpret, shorten,
 };
+use crate::text::chat_tasks::{self, Kind, Outcome, TaskUpdate};
 use crate::text::diff::Diff;
 use crate::text::limits::{Limits, Memory};
 use crate::text::markdown::{self, Block};
@@ -40,6 +41,10 @@ const LIMITS_WAIT: Duration = Duration::from_secs(15);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// The list of files to mention is read again after this time.
 const FILES_AGE: Duration = Duration::from_secs(10);
+/// So much of what a step of an agent has answered is kept.
+const MAX_STEP_CHARS: usize = 600;
+/// So much of the output of a background command is shown, in bytes.
+const MAX_OUTPUT: u64 = 4000;
 const LOST_SESSION: &str = "No conversation found";
 const STOPPED: &str = "Ответ остановлен.";
 
@@ -160,6 +165,27 @@ impl Pending {
     }
 }
 
+/// An agent or a command the program has started and that is still at work.
+pub struct Task {
+    pub id: String,
+    /// The call it comes from.
+    pub call: String,
+    pub kind: Kind,
+    pub title: String,
+    pub background: bool,
+    pub started: Instant,
+    /// What it does now.
+    pub doing: String,
+    pub stopping: bool,
+}
+
+impl Task {
+    /// A command the answer waits for is just a step of it.
+    pub fn is_aside(&self) -> bool {
+        self.background || self.kind == Kind::Agent
+    }
+}
+
 /// A message on its way to the program.
 pub struct Outgoing {
     pub text: String,
@@ -179,6 +205,8 @@ pub struct ChatRuntime {
     pub thinking: String,
     /// Tool calls that have not answered yet.
     pub active_tools: HashSet<String>,
+    /// Agents and commands at work, also after the answer.
+    pub tasks: Vec<Task>,
     /// Decisions the program is waiting for, the oldest first.
     pub requests: VecDeque<Pending>,
     /// Messages written during an answer, sent after it.
@@ -326,8 +354,24 @@ impl Chats {
         self.runtime.values().any(|rt| !rt.requests.is_empty())
     }
 
-    pub fn any_running(&self) -> bool {
-        self.runtime.values().any(|rt| rt.running)
+    /// The call of a tool, also of one within an agent.
+    pub fn call(&self, id: &str, call: &str) -> Option<&Item> {
+        let mut items = self.get(id)?.items.iter().rev();
+        items.find_map(|item| chat_tasks::look(&item.item, call))
+    }
+
+    /// Whether the program is at work, be it on an answer or aside.
+    pub fn is_busy(&self, id: &str) -> bool {
+        self.is_running(id) || self.has_background_tasks(id)
+    }
+
+    pub fn any_busy(&self) -> bool {
+        self.runtime.keys().any(|id| self.is_busy(id))
+    }
+
+    fn has_background_tasks(&self, id: &str) -> bool {
+        let tasks = self.runtime.get(id).map(|rt| &rt.tasks);
+        tasks.is_some_and(|tasks| tasks.iter().any(|task| task.background))
     }
 
     pub fn runtime_mut(&mut self, id: &str) -> &mut ChatRuntime {
@@ -398,10 +442,49 @@ impl Chats {
         let Some(chat) = self.find_mut(project, id) else {
             return;
         };
-        let mut items = chat.items.iter_mut().rev();
-        if let Some(item) = items.find(|item| item.item.tool_id.as_deref() == Some(tool)) {
-            change(&mut item.item);
-            item.version += 1;
+        for item in chat.items.iter_mut().rev() {
+            if let Some(call) = chat_tasks::find(&mut item.item, tool) {
+                change(call);
+                item.version += 1;
+                return;
+            }
+        }
+    }
+
+    /// The program is gone, and with it all it has started. Returns how many there were.
+    fn drop_tasks(&mut self, id: &str) -> usize {
+        let Some(rt) = self.runtime.get_mut(id) else {
+            return 0;
+        };
+        let tasks = std::mem::take(&mut rt.tasks);
+        let holds = |chats: &[Chat]| chats.iter().any(|chat| chat.id == id);
+        let project = self.by_project.iter().find(|(_, chats)| holds(chats));
+        let Some(project) = project.map(|(project, _)| project.clone()) else {
+            return tasks.len();
+        };
+        for task in &tasks {
+            self.task_ended(&project, id, task, Outcome::Stopped, "", None);
+        }
+        if !tasks.is_empty() {
+            self.save(&project);
+        }
+        tasks.len()
+    }
+
+    fn task_ended(
+        &mut self,
+        project: &str,
+        id: &str,
+        task: &Task,
+        outcome: Outcome,
+        summary: &str,
+        duration_ms: Option<u64>,
+    ) {
+        // A command that was waited for has answered with its output.
+        if task.is_aside() {
+            self.tool_result(project, id, &task.call, |call| {
+                chat_tasks::finish(call, task.kind, outcome, summary, duration_ms);
+            });
         }
     }
 
@@ -416,7 +499,12 @@ impl Chats {
         rt.thinking.clear();
         rt.active_tools.clear();
         rt.requests.clear();
+        // Those the answer has waited for are over with it.
+        let waited: Vec<Task> = rt.tasks.extract_if(.., |task| !task.background).collect();
         rt.unanswered = None;
+        for task in waited {
+            self.task_ended(project, id, &task, Outcome::Stopped, "", None);
+        }
         if !streamed.trim().is_empty() {
             self.add_item(project, id, Item::new(ItemKind::Assistant, streamed));
         }
@@ -624,7 +712,7 @@ impl Model {
         };
         self.chats.open_ids.remove(index);
         self.viewer.leave(&Tab::Chat(id.to_string()));
-        if !self.chats.is_running(id) {
+        if !self.chats.is_busy(id) {
             self.close_session(id);
         }
     }
@@ -806,6 +894,10 @@ impl Model {
         if let Some(rt) = self.chats.runtime.get_mut(id) {
             (rt.process, rt.started_as) = (None, None);
         }
+        if self.chats.drop_tasks(id) > 0 {
+            let text = "Вместе с программой чата остановлены её агенты и фоновые команды";
+            self.toasts.warning(text);
+        }
         if let Some(handle) = self.chats.state.close(id) {
             let work = async move {
                 tokio::time::sleep(STOP_GRACE).await;
@@ -813,6 +905,21 @@ impl Model {
             };
             self.jobs.spawn(work, |_, ()| {});
         }
+    }
+
+    /// As if nothing had been said for long.
+    #[cfg(test)]
+    pub fn close_idle_now(&mut self, id: &str) {
+        let turn = self.chats.runtime_mut(id).turn;
+        self.close_idle(id, turn);
+    }
+
+    /// Whether the chat's program is there.
+    #[cfg(test)]
+    pub fn has_program(&self, id: &str) -> bool {
+        self.chats
+            .runtime(id)
+            .is_some_and(|rt| rt.process.is_some())
     }
 
     #[cfg(test)]
@@ -928,6 +1035,19 @@ impl Model {
                     self.reload_active_file();
                 }
             }
+            Update::Launched(tool) => {
+                chats.runtime_mut(id).active_tools.remove(&tool);
+            }
+            Update::Inside(call, update) => self.agent_step(project, id, &call, *update),
+            Update::Task(update) => self.chat_task(project, id, update),
+            Update::NotStopped { id: task, error } => {
+                let mut tasks = chats.runtime_mut(id).tasks.iter_mut();
+                // Otherwise it has ended by itself just before.
+                if let Some(task) = tasks.find(|t| t.id == task) {
+                    task.stopping = false;
+                    self.toasts.error("Остановка задачи", error);
+                }
+            }
             Update::Request(request) => self.chat_asks(project, id, request),
             Update::RequestGone(request) => {
                 let requests = &mut chats.runtime_mut(id).requests;
@@ -953,6 +1073,116 @@ impl Model {
                 error,
                 aborted,
             } => self.answer_done(project, id, text, error, aborted),
+        }
+    }
+
+    /// Something an agent has done, kept with the call that has sent it.
+    fn agent_step(&mut self, project: &str, id: &str, call: &str, update: Update) {
+        match update {
+            Update::Item(item) => self.chats.tool_result(project, id, call, |call| {
+                chat_tasks::add_step(call, item);
+            }),
+            Update::ToolResult {
+                id: tool,
+                text,
+                failed,
+                diff,
+            } => {
+                let changed = diff.is_some();
+                self.chats.tool_result(project, id, &tool, |step| {
+                    let text = shorten(&text, MAX_STEP_CHARS);
+                    (step.result, step.failed, step.diff) = (Some(text), failed, diff);
+                });
+                if changed && self.project.path() == Some(project) {
+                    self.reload_active_file();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn chat_task(&mut self, project: &str, id: &str, update: TaskUpdate) {
+        let tasks = &mut self.chats.runtime_mut(id).tasks;
+        match update {
+            TaskUpdate::Started(started) => {
+                // The same one may be started again.
+                tasks.retain(|task| task.id != started.id);
+                tasks.push(Task {
+                    id: started.id,
+                    call: started.call,
+                    kind: started.kind,
+                    title: started.title,
+                    background: started.background,
+                    started: Instant::now(),
+                    doing: String::new(),
+                    stopping: false,
+                });
+            }
+            TaskUpdate::Progress { id, doing } => {
+                if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+                    task.doing = doing;
+                }
+            }
+            TaskUpdate::Moved(id) => {
+                if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
+                    task.background = true;
+                }
+            }
+            TaskUpdate::Alive(alive) => {
+                let gone = |task: &mut Task| task.background && !alive.contains(&task.id);
+                let gone: Vec<Task> = tasks.extract_if(.., gone).collect();
+                for task in gone {
+                    self.chats
+                        .task_ended(project, id, &task, Outcome::Done, "", None);
+                }
+            }
+            TaskUpdate::Ended {
+                id: ended,
+                outcome,
+                summary,
+                output,
+                duration_ms,
+            } => {
+                let Some(index) = tasks.iter().position(|task| task.id == ended) else {
+                    return;
+                };
+                let task = tasks.remove(index);
+                self.chats
+                    .task_ended(project, id, &task, outcome, &summary, duration_ms);
+                self.chats.save(project);
+                if task.kind == Kind::Command && task.background {
+                    self.read_output(project, id, task.call, output);
+                }
+                self.refresh_after_chat(project);
+            }
+        }
+    }
+
+    /// Shows the end of what a command in the background has written.
+    fn read_output(&mut self, project: &str, id: &str, call: String, output: String) {
+        let (project, id) = (project.to_string(), id.to_string());
+        self.jobs.spawn_blocking(
+            move || fs::read_end(Path::new(&output), MAX_OUTPUT),
+            move |model, text| {
+                let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+                    return;
+                };
+                model.chats.tool_result(&project, &id, &call, |call| {
+                    let end = call.result.take().unwrap_or_default();
+                    call.result = Some(format!("{}\n\n{end}", text.trim_end()));
+                });
+                model.chats.save(&project);
+            },
+        );
+    }
+
+    /// Stops one agent or command; the answer goes on.
+    pub fn stop_chat_task(&mut self, id: &str, task: &str) {
+        let mut tasks = self.chats.runtime_mut(id).tasks.iter_mut();
+        if let Some(task) = tasks.find(|t| t.id == task && !t.stopping) {
+            task.stopping = true;
+            let line = protocol::stop_task(&task.id);
+            self.chats.state.send(id, &line);
         }
     }
 
@@ -1022,14 +1252,23 @@ impl Model {
         let turn = self.chats.runtime_mut(id).turn;
         let id = id.to_string();
         let wait = async { tokio::time::sleep(IDLE_LIMIT).await };
-        self.jobs.spawn(wait, move |model, ()| {
-            let rt = model.chats.runtime(&id);
-            if rt.is_some_and(|rt| !rt.running && rt.turn == turn) {
-                model.close_session(&id);
-                // A draft left in the field must not start it again; sending will.
-                model.chats.runtime_mut(&id).prepared = true;
-            }
-        });
+        self.jobs
+            .spawn(wait, move |model, ()| model.close_idle(&id, turn));
+    }
+
+    /// Nothing has been answered for long since this turn.
+    pub(super) fn close_idle(&mut self, id: &str, turn: u64) {
+        let rt = self.chats.runtime(id);
+        if rt.is_none_or(|rt| rt.running || rt.turn != turn) {
+            return;
+        }
+        // Ending the program would end what it has left running.
+        if self.chats.has_background_tasks(id) {
+            return self.close_when_idle(id);
+        }
+        self.close_session(id);
+        // A draft left in the field must not start it again; sending will.
+        self.chats.runtime_mut(id).prepared = true;
     }
 
     /// The agent may have changed files in the project.
@@ -1047,7 +1286,10 @@ impl Model {
         };
         (rt.process, rt.started_as) = (None, None);
         let errors = std::mem::take(&mut rt.errors).join("\n");
-        if !rt.running {
+        let running = rt.running;
+        self.chats.drop_tasks(id);
+        let rt = self.chats.runtime_mut(id);
+        if !running {
             return;
         }
         if std::mem::take(&mut rt.lost_session)
@@ -1245,6 +1487,10 @@ impl Model {
             .flat_map(|(project, chats)| chats.iter().map(move |c| (project.clone(), c.id.clone())))
             .filter(|(_, id)| self.chats.is_running(id))
             .collect();
+        let ids: Vec<String> = self.chats.runtime.keys().cloned().collect();
+        for id in ids {
+            self.chats.drop_tasks(&id);
+        }
         for (project, id) in running {
             self.chats.end_answer(&project, &id);
             self.chats

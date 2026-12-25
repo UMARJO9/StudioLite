@@ -6,7 +6,7 @@ use std::path::{MAIN_SEPARATOR_STR, Path};
 use super::Model;
 use super::viewer::Tab;
 use crate::backend::fs::FileEntry;
-use crate::backend::git::{self, Branch, Commit};
+use crate::backend::git::{self, Branch, Commit, GitStatusKind};
 use crate::text::git_changes::{self, ChangedFile, Row};
 use crate::text::git_graph::{self, Layout};
 use crate::text::git_patch::Patch;
@@ -14,6 +14,8 @@ use crate::text::git_refs::{self, RefBadge};
 use crate::text::git_status::StatusIndex;
 
 const PAGE: u32 = 300;
+/// Stands in the place of a branch for what was put aside with `git stash`.
+pub const STASHES: &str = "stash@";
 
 /// Commits as they are shown: a page or several.
 #[derive(Default)]
@@ -28,11 +30,13 @@ pub struct Log {
 }
 
 impl Log {
-    fn show(&mut self, commits: Vec<Commit>) {
+    /// `flat` is for commits that are a list and not a history.
+    fn show(&mut self, commits: Vec<Commit>, flat: bool) {
         self.refs = commits.iter().map(|c| git_refs::parse(&c.refs)).collect();
-        let links = commits
-            .iter()
-            .map(|c| (c.hash.as_str(), c.parents.as_slice()));
+        let links = commits.iter().map(|c| {
+            let parents: &[String] = if flat { &[] } else { &c.parents };
+            (c.hash.as_str(), parents)
+        });
         self.graph = git_graph::layout(links);
         self.commits = commits;
     }
@@ -82,6 +86,11 @@ impl Git {
             generation: self.generation + 1,
             ..Default::default()
         };
+    }
+
+    /// The tab lists what was put aside with `git stash`.
+    pub fn shows_stashes(&self) -> bool {
+        self.history.branch.as_deref() == Some(STASHES)
     }
 
     /// The commits in the tab.
@@ -181,7 +190,14 @@ impl Model {
         };
         log.loading = true;
         let generation = self.git.generation;
-        let work = git::git_log(path, branch.clone(), skip, limit);
+        let stashes = branch.as_deref() == Some(STASHES);
+        let asked = branch.clone();
+        let work = async move {
+            match stashes {
+                true => git::git_stashes(path).await,
+                false => git::git_log(path, asked, skip, limit).await,
+            }
+        };
         self.jobs.spawn(work, move |model, result| {
             if model.git.generation != generation {
                 return;
@@ -193,7 +209,7 @@ impl Model {
             log.error = None;
             match result {
                 Ok(page) => {
-                    log.has_more = page.len() == limit as usize;
+                    log.has_more = !stashes && page.len() == limit as usize;
                     let mut commits = Vec::new();
                     if skip > 0 {
                         commits = std::mem::take(&mut log.commits);
@@ -201,7 +217,7 @@ impl Model {
                     // Refs may have moved between requests; never show the same commit twice.
                     let known: HashSet<String> = commits.iter().map(|c| c.hash.clone()).collect();
                     commits.extend(page.into_iter().filter(|c| !known.contains(&c.hash)));
-                    log.show(commits);
+                    log.show(commits, stashes);
                 }
                 // The branch may be gone, which the tab says itself.
                 Err(e) if branch.is_some() => log.error = Some(e.to_string()),
@@ -223,7 +239,8 @@ impl Model {
                 let Ok(branches) = result else {
                     return; // the graph reports the same trouble
                 };
-                let gone = |shown: &String| !branches.iter().any(|b| b.full == *shown);
+                let gone =
+                    |shown: &String| shown != STASHES && !branches.iter().any(|b| b.full == *shown);
                 let gone = model.git.history.branch.as_ref().is_some_and(gone);
                 model.git.branches = branches;
                 if gone {
@@ -272,9 +289,12 @@ impl Model {
             return;
         };
         let parent = commit.parents.first().cloned();
+        // A stash keeps the files git did not know in a commit of their own.
+        let untracked = commit.parents.get(2).filter(|_| self.git.shows_stashes());
+        let untracked = untracked.cloned();
         let hash = hash.to_string();
         self.git.history.selected = Some((hash.clone(), Changes::Loading));
-        let work = git::git_changes(path, hash.clone(), parent);
+        let work = git::git_changes(path, hash.clone(), parent, untracked);
         self.jobs.spawn(work, move |model, result| {
             // The hash says it all, even if the project is another one by now.
             if let Some((selected, changes)) = &mut model.git.history.selected
@@ -311,7 +331,15 @@ impl Model {
             patch: None,
         });
         let path = file.path.clone();
-        let work = git::git_patch(project, hash.clone(), parent, file);
+        let commit = self.git.selected_commit();
+        let aside = commit.and_then(|(commit, _)| commit.parents.get(2).cloned());
+        let work = match (file.kind, aside) {
+            // The whole file is new, and it is in the commit of such files.
+            (GitStatusKind::Untracked, Some(aside)) if self.git.shows_stashes() => {
+                git::git_patch(project, aside, None, file)
+            }
+            _ => git::git_patch(project, hash.clone(), parent, file),
+        };
         self.jobs.spawn(work, move |model, result| {
             let history = &mut model.git.history;
             if let (Some((selected, _)), Some(change)) = (&history.selected, &mut history.change)

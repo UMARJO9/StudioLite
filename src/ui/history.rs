@@ -15,7 +15,7 @@ use super::viewer::{layout_line, with_spaces};
 use super::widgets::*;
 use crate::backend::git::GitStatusKind;
 use crate::model::Model;
-use crate::model::git::{Changes, Git};
+use crate::model::git::{Changes, Git, STASHES};
 use crate::text::git_changes::{ChangedFile, Row};
 use crate::text::git_patch::{Kind, Patch, PatchRow};
 use crate::text::time;
@@ -314,7 +314,7 @@ impl HistoryView {
                         {
                             ui.ctx().copy_text(commit.hash.clone());
                         }
-                        if commit.parents.len() > 1 {
+                        if commit.parents.len() > 1 && !git.shows_stashes() {
                             let text = RichText::new("слияние").size(11.5).color(TEXT_DIM);
                             ui.label(text)
                                 .on_hover_text("Показано, что изменилось в основной ветке");
@@ -534,6 +534,7 @@ fn about(file: &ChangedFile) -> String {
     let kind = match (&file.renamed_from, file.kind) {
         (Some(from), _) => format!("Переименован из {from}"),
         (_, GitStatusKind::Added) => "Добавлен".into(),
+        (_, GitStatusKind::Untracked) => "Новый файл, которого не было в git".into(),
         (_, GitStatusKind::Deleted) => "Удалён".into(),
         _ => "Изменён".into(),
     };
@@ -553,13 +554,18 @@ fn totals(files: &[ChangedFile]) -> String {
     )
 }
 
+/// How what `git stash` has put aside is called.
+pub const STASHES_TITLE: &str = "Отложенное (stash)";
+
 fn bar(ui: &mut Ui, model: &mut Model) {
     let git = &model.git;
     let shown = git.history.branch.clone();
+    let stashes = git.shows_stashes();
     let name = shown.as_ref().map_or("Все ветки", |full| {
         let branch = git.branches.iter().find(|branch| branch.full == *full);
         branch.map_or(full, |branch| &branch.name)
     });
+    let name = if stashes { STASHES_TITLE } else { name };
     let button = Button::text(name)
         .with_icon(icons::GIT_BRANCH)
         .tail(icons::CHEVRON_DOWN)
@@ -578,6 +584,15 @@ fn bar(ui: &mut Ui, model: &mut Model) {
         if all.show(ui).clicked() {
             chosen = Some(None);
         }
+        let aside = MenuRow {
+            icon: Some(icons::PACKAGE),
+            checked: stashes,
+            hint: "то, что убрано командой git stash",
+            ..MenuRow::new(STASHES_TITLE)
+        };
+        if aside.show(ui).clicked() {
+            chosen = Some(Some(STASHES.to_string()));
+        }
         ui.separator();
         if let Some(branch) = branches(ui, git, shown.as_deref()) {
             chosen = Some(Some(branch));
@@ -590,7 +605,12 @@ fn bar(ui: &mut Ui, model: &mut Model) {
     let refresh = Button::icon(icons::REFRESH_CW, "Обновить граф").small();
     let refresh = refresh.busy(log.loading).hint(ui, "Обновить").clicked();
     let more = if log.has_more { "+" } else { "" };
-    let count = format!("коммитов: {}{more}", with_spaces(log.commits.len()));
+    let what = if stashes {
+        "наборов"
+    } else {
+        "коммитов"
+    };
+    let count = format!("{what}: {}{more}", with_spaces(log.commits.len()));
     ui.label(RichText::new(count).size(11.5).color(TEXT_DIM));
     if refresh {
         model.refresh_git_status();
@@ -608,6 +628,9 @@ fn commits(ui: &mut Ui, model: &Model) -> Option<Choice> {
         let text = match &log.error {
             Some(error) => error.as_str(),
             None if log.loading => "Загрузка…",
+            None if git.shows_stashes() => {
+                "Отложенных изменений нет. Они появляются после команды git stash."
+            }
             None => "Коммитов пока нет",
         };
         empty_state(ui, text, |_| {});

@@ -1214,3 +1214,45 @@ fn the_helper_for_screens_is_added_to_debug_builds() {
     assert!(!window.has(Role::Button, "Добавить помощника"));
     assert!(window.has(Role::Button, "Начать замер"));
 }
+
+#[test]
+fn what_was_put_aside_is_listed_with_its_files() {
+    let mut window = Window::open("ui-stash", true, true, None);
+    let folder = window.files.dir.join("shop");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(&folder);
+        command.args(["-c", "user.name=Анна", "-c", "user.email=t@t"]);
+        command.args(["-c", "commit.gpgsign=false"]).args(args);
+        assert!(command.status().unwrap().success());
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "shop.kt"]);
+    git(&["commit", "-qm", "First"]);
+    std::fs::write(folder.join("shop.kt"), "changed\n").unwrap();
+    std::fs::write(folder.join("draft.kt"), "new\n").unwrap();
+    git(&["stash", "push", "-q", "-u", "-m", "черновик корзины"]);
+    let path = folder.to_string_lossy().into_owned();
+    window.model().open_project(path);
+    window.wait("git", |m| {
+        m.git.branch.is_some() && !m.git.log.commits.is_empty()
+    });
+
+    window.click(Role::Button, "Git");
+    window.click(Role::MenuItem, "Отложенное (stash)");
+    window.wait("stashes", |m| m.git.history_log().commits.len() == 1);
+    assert!(window.has(Role::Button, "Отложенное (stash)"));
+    window.click(Role::ListItem, "On main: черновик корзины");
+    window.wait("files", |m| {
+        matches!(&m.git.history.selected, Some((_, Changes::Ready(files, _))) if files.len() == 3)
+    });
+    assert!(window.has(Role::TreeItem, "draft.kt"));
+    window.click(Role::TreeItem, "draft.kt");
+    window.wait("patch", |m| {
+        let change = m.git.history.change.as_ref();
+        change.is_some_and(|change| change.patch.is_some())
+    });
+    let change = window.model().git.history.change.as_ref().unwrap();
+    let patch = change.patch.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(patch.rows[0].text, "new");
+}

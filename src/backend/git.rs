@@ -298,25 +298,53 @@ pub async fn git_branches(project: String) -> AppResult<Vec<Branch>> {
     Ok(parse_branches(&String::from_utf8_lossy(&raw)))
 }
 
-/// What a commit has changed; a merge is compared with its first parent.
+/// What was put aside with `git stash`, the latest first. The name of each (`stash@{0}`) is
+/// where a commit has its branches, and the subject is what git says about it.
+pub async fn git_stashes(project: String) -> AppResult<Vec<Commit>> {
+    let project = project_dir(&project)?;
+    require_repo(&project).await?;
+    let format = "--format=%H%x1f%P%x1f%an%x1f%at%x1f%gd%x1f%gs%x1f%b";
+    let raw = run_git(&project, &["stash", "list", "-z", format]).await?;
+    Ok(parse_log(&String::from_utf8_lossy(&raw)))
+}
+
+/// What a commit has changed; a merge is compared with its first parent. `untracked` is the
+/// commit in which a stash keeps the files git did not know, if it has one.
 pub async fn git_changes(
     project: String,
     hash: String,
     parent: Option<String>,
+    untracked: Option<String>,
 ) -> AppResult<Vec<ChangedFile>> {
     let project = project_dir(&project)?;
-    let list = async |format: &str| {
+    let list = async |format: &str, hash: &str, parent: Option<&String>| {
         let mut args = vec!["diff-tree", "-r", "-z", "-M", "--no-commit-id", format];
-        match &parent {
+        match parent {
             Some(parent) => args.push(parent),
             None => args.push("--root"),
         }
-        args.extend([hash.as_str(), "--"]);
+        args.extend([hash, "--"]);
         let raw = run_git(&project, &args).await?;
         AppResult::Ok(String::from_utf8_lossy(&raw).into_owned())
     };
-    let (statuses, numbers) = tokio::try_join!(list("--name-status"), list("--numstat"))?;
-    Ok(git_changes::parse(&statuses, &numbers))
+    let parent = parent.as_ref();
+    let (statuses, numbers) = tokio::try_join!(
+        list("--name-status", &hash, parent),
+        list("--numstat", &hash, parent)
+    )?;
+    let mut files = git_changes::parse(&statuses, &numbers);
+    if let Some(untracked) = untracked {
+        let (statuses, numbers) = tokio::try_join!(
+            list("--name-status", &untracked, None),
+            list("--numstat", &untracked, None)
+        )?;
+        let new = git_changes::parse(&statuses, &numbers).into_iter();
+        files.extend(new.map(|file| ChangedFile {
+            kind: GitStatusKind::Untracked,
+            ..file
+        }));
+    }
+    Ok(files)
 }
 
 /// What a commit has changed inside one of the files `git_changes` has listed.
@@ -468,7 +496,7 @@ mod tests {
         let read = async |subject: &str| {
             let commit = log.iter().find(|c| c.subject == subject).unwrap();
             let (hash, parent) = (commit.hash.clone(), commit.parents.first().cloned());
-            let files = git_changes(path.clone(), hash.clone(), parent.clone());
+            let files = git_changes(path.clone(), hash.clone(), parent.clone(), None);
             let mut found = Vec::new();
             for file in files.await.unwrap() {
                 let patch = git_patch(path.clone(), hash.clone(), parent.clone(), file.clone());
@@ -489,6 +517,69 @@ mod tests {
         assert_eq!(read("rename").await, side);
         assert_eq!(read("merge").await, side);
         assert_eq!(read("root").await, [file("root.txt", 2, false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lists_what_was_put_aside() {
+        let dir = std::env::temp_dir().join(format!("studiolite-stashes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = ["-c", "user.name=Анна", "-c", "user.email=t@t"];
+        let sign = ["-c", "commit.gpgsign=false"];
+        let run = async |args: &[&str]| {
+            let args = [&config[..], &sign, args].concat();
+            run_git(&dir, &args).await.unwrap()
+        };
+        run(&["init", "-q", "-b", "main"]).await;
+        std::fs::write(dir.join("a.kt"), "one\n").unwrap();
+        run(&["add", "."]).await;
+        run(&["commit", "-qm", "first"]).await;
+        let path = dir.to_string_lossy().into_owned();
+        assert!(git_stashes(path.clone()).await.unwrap().is_empty());
+
+        std::fs::write(dir.join("a.kt"), "two\n").unwrap();
+        run(&["stash", "push", "-q", "-m", "правка"]).await;
+        std::fs::write(dir.join("a.kt"), "three\n").unwrap();
+        std::fs::write(dir.join("new.kt"), "fresh\nlines\n").unwrap();
+        run(&["stash", "push", "-q", "-u"]).await;
+
+        let stashes = git_stashes(path.clone()).await.unwrap();
+        let names: Vec<&str> = stashes.iter().map(|s| s.refs.as_str()).collect();
+        assert_eq!(names, ["stash@{0}", "stash@{1}"]);
+        assert!(
+            stashes[1].subject.ends_with("правка"),
+            "{}",
+            stashes[1].subject
+        );
+        assert_eq!((stashes[0].parents.len(), stashes[1].parents.len()), (3, 2));
+        assert_eq!(stashes[0].author, "Анна");
+
+        let latest = &stashes[0];
+        let (parent, untracked) = (latest.parents[0].clone(), latest.parents[2].clone());
+        let files = git_changes(
+            path.clone(),
+            latest.hash.clone(),
+            Some(parent),
+            Some(untracked.clone()),
+        );
+        let files = files.await.unwrap();
+        let short: Vec<_> = files
+            .iter()
+            .map(|f| (f.path.as_str(), f.kind, f.lines))
+            .collect();
+        assert_eq!(
+            short,
+            [
+                ("a.kt", GitStatusKind::Modified, Some((1, 1))),
+                ("new.kt", GitStatusKind::Untracked, Some((2, 0))),
+            ]
+        );
+        let patch = git_patch(path, untracked, None, files[1].clone())
+            .await
+            .unwrap();
+        let lines: Vec<&str> = patch.rows.iter().map(|row| row.text.as_str()).collect();
+        assert_eq!(lines, ["fresh", "lines"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

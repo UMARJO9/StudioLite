@@ -107,6 +107,15 @@ fn git(ui: &mut Ui, model: &mut Model) {
             chosen = Some(Some(branch));
         }
         ui.separator();
+        let aside = MenuRow {
+            icon: Some(icons::PACKAGE),
+            hint: "то, что убрано командой git stash",
+            ..MenuRow::new(history::STASHES_TITLE)
+        };
+        if aside.show(ui).clicked() {
+            chosen = Some(Some(crate::model::git::STASHES.to_string()));
+        }
+        ui.separator();
         ui.add_space(4.0);
         let graph = Button::text("Посмотреть граф").with_icon(icons::GIT_BRANCH);
         ui.vertical_centered(|ui| {

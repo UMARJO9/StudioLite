@@ -81,6 +81,10 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
                     model.save_settings();
                 }
                 close = Button::text("Закрыть").outlined().show(ui).clicked();
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let version = concat!("StudioLite ", env!("CARGO_PKG_VERSION"));
+                    ui.label(RichText::new(version).size(12.0).color(TEXT_DIM));
+                });
             });
         });
         close

@@ -1,5 +1,6 @@
 #!/bin/sh
 # Builds StudioLite.app and a .dmg with it into target/package. Run on macOS.
+# With `universal`, the program is for both Apple Silicon and Intel.
 set -eu
 cd "$(dirname "$0")"
 
@@ -8,7 +9,18 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=target/package
 app="$out/StudioLite.app"
 
-cargo build --release
+if [ "${1:-}" = universal ]; then
+    programs=
+    for arch in aarch64 x86_64; do
+        cargo build --release --locked --target "$arch-apple-darwin"
+        programs="$programs $target/$arch-apple-darwin/release/StudioLite"
+    done
+    mkdir -p "$target/release"
+    # shellcheck disable=SC2086
+    lipo -create -output "$target/release/StudioLite" $programs
+else
+    cargo build --release --locked
+fi
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$target/release/StudioLite" "$app/Contents/MacOS/StudioLite"

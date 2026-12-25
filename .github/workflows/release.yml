@@ -1,0 +1,109 @@
+# A tag `v1.2.3` builds the program for every system and publishes a release with it.
+# Started by hand, it builds the same files and publishes nothing.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        name: The tag, Cargo.toml and CHANGELOG.md must agree
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          if ! grep -qF "## [$version]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has nothing about $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macos, os: macos-latest }
+          - { name: windows, os: windows-latest }
+          # An older system, so that the program runs on more of them.
+          - { name: linux, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      FILE: StudioLite-${{ needs.version.outputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --locked
+      - name: Package for macOS
+        if: matrix.name == 'macos'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          ./package-macos.sh universal
+          mkdir out
+          mv target/package/*.dmg "out/$FILE.dmg"
+      - name: Package for Windows
+        if: matrix.name == 'windows'
+        run: |
+          cargo build --release --locked
+          mkdir out
+          cp target/release/StudioLite.exe .
+          7z a "out/$FILE-x64.zip" StudioLite.exe LICENSE
+      - name: Package for Linux
+        if: matrix.name == 'linux'
+        run: |
+          cargo build --release --locked
+          mkdir -p out "$FILE-x64"
+          cp target/release/StudioLite LICENSE "$FILE-x64"
+          cp "assets/icon/128x128@2x.png" "$FILE-x64/studiolite.png"
+          tar -czf "out/$FILE-x64.tar.gz" "$FILE-x64"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          (cd files && sha256sum -- * > SHA256SUMS.txt)
+          # What the changelog says about this version, up to the next one.
+          awk -v head="## [$VERSION]" '
+            index($0, head) == 1 { on = 1; next }
+            on && (/^## / || /^\[[0-9]/) { exit }
+            on' CHANGELOG.md > notes.md
+          gh release create "$GITHUB_REF_NAME" files/* --verify-tag \
+            --title "StudioLite $VERSION" --notes-file notes.md

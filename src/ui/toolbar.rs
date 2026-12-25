@@ -1024,12 +1024,23 @@ fn status(ui: &mut Ui, model: &mut Model) {
     } else {
         return;
     };
-    let time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
-    let max_width = ui.available_width() - time.size().x - 32.0;
+    const ICON: f32 = 22.0;
+    let room = ui.available_width();
+    let hint = format!("{text}, {time}. Показать вывод сборки");
+    let mut time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
+    if ICON + time.size().x > room {
+        time = line(ui, "", theme::sans(12.0), TEXT_DIM, 0.0);
+    }
+    let max_width = room - time.size().x - ICON - 10.0;
     // A letter or two tell nothing; the icon and the time do.
     let label = if max_width < 30.0 { "" } else { &text };
     let label = line(ui, label, theme::sans(12.0), color, max_width.max(0.0));
-    let size = vec2(label.size().x + time.size().x + 32.0, 28.0);
+    // The gap after the label is only there with the label.
+    let (before_time, after) = match label.size().x {
+        0.0 => (ICON, 0.0),
+        width => (ICON + width + 8.0, 2.0),
+    };
+    let size = vec2(before_time + time.size().x + after, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Status, true, &text));
     let center = pos2(rect.left() + 8.0, rect.center().y);
@@ -1037,12 +1048,9 @@ fn status(ui: &mut Ui, model: &mut Model) {
         Some(icon) => draw_icon(ui.painter(), center, icon, 15.0, color),
         None => draw_spinner(ui, center, 15.0, ACCENT),
     }
-    let x = draw_line(ui.painter(), rect.left() + 22.0, center.y, label);
-    draw_line(ui.painter(), x + 8.0, center.y, time);
-    if response
-        .on_hover_text(format!("{text}. Показать вывод сборки"))
-        .clicked()
-    {
+    draw_line(ui.painter(), rect.left() + ICON, center.y, label);
+    draw_line(ui.painter(), rect.left() + before_time, center.y, time);
+    if response.on_hover_text(hint).clicked() {
         model.viewer.show_build();
     }
 }

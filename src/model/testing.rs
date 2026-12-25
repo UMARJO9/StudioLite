@@ -103,6 +103,15 @@ impl TestModel {
         }
     }
 
+    /// Waits for the scripted phone. Until the project is trusted, the devices of this
+    /// computer's own SDK are listed, and those must not be touched.
+    #[cfg(unix)]
+    fn wait_for_phone(&mut self) {
+        self.wait("phone", |m| {
+            m.devices.selected().is_some_and(|d| d.id == "PHONE")
+        });
+    }
+
     fn toasts(&self) -> String {
         self.model
             .toasts
@@ -643,7 +652,12 @@ done
     fn a_program_that_fails_is_reported() {
         let mut m = TestModel::new("failing");
         let a = m.project("a");
-        m.set_chat_command("/bin/false".into(), false);
+        // It is in another folder on macOS.
+        let places = ["/bin/false", "/usr/bin/false"];
+        let program = places
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists());
+        m.set_chat_command(program.unwrap().into(), false);
         m.switch_to(&a);
         m.trust_project();
         m.wait("program", |m| m.chats.is_configured());
@@ -725,7 +739,7 @@ esac
 
     m.switch_to(&a);
     m.trust_project();
-    m.wait("phone", |m| m.devices.selected().is_some());
+    m.wait_for_phone();
     m.open_network();
     m.start_network();
     m.wait("start", |m| m.network.state == State::On);
@@ -853,7 +867,9 @@ exit 0
         invitation.service
     ));
     m.wait("scanned", |m| !m.wireless.open);
-    m.wait("phone", |m| m.devices.selected().is_some());
+    m.wait("phone", |m| {
+        m.devices.selected().is_some_and(|d| d.name == "Pixel 8")
+    });
     let device = m.devices.selected().unwrap();
     assert_eq!(
         (device.name.as_str(), device.wireless()),
@@ -985,7 +1001,7 @@ esac
 
     m.switch_to(&a);
     m.trust_project();
-    m.wait("phone", |m| m.devices.selected().is_some());
+    m.wait_for_phone();
     m.open_mirror();
     assert_eq!(m.viewer.active, Tab::Mirror);
     assert!(m.open_tabs().contains(&Tab::Mirror));
@@ -1047,7 +1063,7 @@ esac
 
     m.switch_to(&a);
     m.trust_project();
-    m.wait("phone", |m| m.devices.selected().is_some());
+    m.wait_for_phone();
     m.open_mirror();
     m.wait("failure", |m| m.mirror.error.is_some());
     assert_eq!(m.mirror.state, State::Off);
@@ -1240,7 +1256,7 @@ fn the_log_of_the_own_application_is_read() {
 
     m.switch_to(&a);
     m.trust_project();
-    m.wait("phone", |m| m.devices.selected().is_some());
+    m.wait_for_phone();
     m.open_logcat();
     m.wait("own lines", |m| {
         rows(m)

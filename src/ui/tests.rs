@@ -930,12 +930,12 @@ fn the_graph_shows_branches_and_changes() {
 fn a_phone_can_be_added_from_the_list_of_devices() {
     let mut window = Window::open("ui-wifi", true, true, None);
     window.wait("devices", |m| !m.devices.loading);
-    let name = if window.model().devices.error.is_some() {
-        "Устройства недоступны"
-    } else {
-        "Нет устройств"
-    };
-    window.click(Role::Button, name);
+    // This computer may have an SDK with emulators, or none at all.
+    let devices = &mut window.model().devices;
+    devices.list.clear();
+    devices.error = None;
+    window.step();
+    window.click(Role::Button, "Нет устройств");
     window.click(Role::MenuItem, "Подключить телефон по Wi‑Fi…");
     assert!(window.has(Role::Image, "QR-код для подключения"));
     window.click(Role::Tab, "Код сопряжения");

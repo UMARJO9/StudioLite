@@ -376,8 +376,8 @@ fn changes_and_results_unfold() {
     let shown = |window: &Window, text| window.harness.query_all_by_value(text).next().is_some();
     assert!(shown(&window, "old line") && shown(&window, "new line"));
     assert!(!shown(&window, "output"));
-    window.click(Role::DisclosureTriangle, "Bash ls");
-    window.click(Role::DisclosureTriangle, "Edit a.kt");
+    window.click(Role::DisclosureTriangle, "Команда ls");
+    window.click(Role::DisclosureTriangle, "Правка a.kt");
     assert!(shown(&window, "output") && !shown(&window, "old line"));
 }
 
@@ -1375,4 +1375,94 @@ fn the_bar_at_the_top_is_arranged() {
     window.click(Role::Button, "Вернуть как было");
     assert_eq!(window.model().toolbar.order, ALL);
     assert!(window.model().toolbar.is_default());
+}
+
+#[test]
+fn steps_in_a_row_are_folded_into_one_line() {
+    let step = |id: u32, tool: &str, text: &str| {
+        format!(r#"{{"id":{id},"kind":"tool","tool":"{tool}","text":"{text}","result":"r"}}"#)
+    };
+    let items = [
+        MESSAGE.to_string(),
+        step(2, "Read", "a.kt"),
+        step(3, "Read", "b.kt"),
+        step(4, "Bash", "ls"),
+        r#"{"id":5,"kind":"assistant","text":"done"}"#.to_string(),
+        step(6, "Read", "c.kt"),
+    ];
+    let chats = chat("a", &items.join(","));
+    let mut window = Window::open("ui-steps", true, true, Some(&chats));
+    window.step();
+    window.click(Role::ListItem, "a");
+    assert!(!window.has(Role::DisclosureTriangle, "Чтение a.kt"));
+    // One alone stays as it is.
+    assert!(window.has(Role::DisclosureTriangle, "Чтение c.kt"));
+    window.click(Role::DisclosureTriangle, "3 шага");
+    for step in ["Чтение a.kt", "Чтение b.kt", "Команда ls"] {
+        assert!(window.has(Role::DisclosureTriangle, step), "{step}");
+    }
+    window.click(Role::DisclosureTriangle, "3 шага");
+    assert!(!window.has(Role::DisclosureTriangle, "Команда ls"));
+}
+
+#[test]
+fn a_new_chat_suggests_how_to_begin() {
+    let mut window = Window::open("ui-begin", true, true, Some(&chat("a", "")));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.click(Role::ListItem, "a");
+    window.click(Role::Button, "Написать тесты");
+    // The text is only put into the box, and the user goes on from its end.
+    window.harness.event(Event::Text("Cart".into()));
+    window.step();
+    let draft = window.model().chats.runtime("a").unwrap().draft.clone();
+    assert_eq!(draft, "Напиши тесты для Cart");
+    assert!(window.model().chats.get("a").unwrap().items.is_empty());
+}
+
+#[test]
+fn a_message_is_written_once_more() {
+    let mut window = Window::open("ui-again", true, true, Some(&chat("a", MESSAGE)));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.click(Role::ListItem, "a");
+    let message = window.harness.get_all_by_value("hello").next().unwrap();
+    message.hover();
+    window.step();
+    window.click(Role::Button, "Написать ещё раз");
+    let draft = window.model().chats.runtime("a").unwrap().draft.clone();
+    assert_eq!(draft, "hello");
+}
+
+#[test]
+fn chats_are_searched_by_what_was_said() {
+    let said = |id: &str, text: &str| {
+        let item = format!(r#"{{"id":1,"kind":"assistant","text":"{text}"}}"#);
+        chat(id, &item)
+    };
+    let few = [said("a", "Скидка в корзине"), said("b", "Профиль")];
+    let mut window = Window::open("ui-few", true, true, Some(&few.join(",")));
+    window.step();
+    assert!(!window.has(Role::TextInput, "Найти в чатах"));
+
+    let more = ["c", "d", "e"].map(|id| said(id, "скидка"));
+    let chats = [few.join(","), more.join(",")].join(",");
+    let mut window = Window::open("ui-find", true, true, Some(&chats));
+    window.step();
+    let field = |window: &mut Window, text: &str| {
+        let field = window
+            .harness
+            .get_by_role_and_label(Role::TextInput, "Найти в чатах");
+        field.focus();
+        window.step();
+        window
+            .harness
+            .key_press_modifiers(Modifiers::COMMAND, Key::A);
+        window.harness.event(Event::Text(text.into()));
+        window.step();
+    };
+    // Words in any order, whatever their case.
+    field(&mut window, "корзине СКИДКА");
+    assert!(window.has(Role::ListItem, "a"));
+    assert!(!window.has(Role::ListItem, "b") && !window.has(Role::ListItem, "c"));
+    field(&mut window, "нет такого");
+    assert!(!window.has(Role::ListItem, "a"));
 }

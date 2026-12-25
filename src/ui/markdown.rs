@@ -6,14 +6,15 @@ use eframe::egui::{
     vec2,
 };
 
-use super::icons;
 use super::theme::{self, *};
 use super::viewer::layout_line;
-use super::widgets::Button;
+use super::widgets::copy_button;
 use crate::text::highlight::Document;
 use crate::text::markdown::{Block, Inline, Side, Style, Table};
 
-const LINE_HEIGHT: f32 = 20.0;
+/// Answers are read, not skimmed: larger than the rest of the interface.
+pub const SIZE: f32 = 14.0;
+pub const LINE_HEIGHT: f32 = 22.0;
 
 fn layout(inline: &Inline, heading: bool, width: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
@@ -21,9 +22,9 @@ fn layout(inline: &Inline, heading: bool, width: f32) -> LayoutJob {
     for (style, text) in inline {
         let mut format = TextFormat {
             font_id: if heading {
-                theme::bold(15.0)
+                theme::bold(16.0)
             } else {
-                theme::sans(TEXT_SIZE)
+                theme::sans(SIZE)
             },
             color: TEXT_BRIGHT,
             line_height: Some(LINE_HEIGHT),
@@ -35,8 +36,11 @@ fn layout(inline: &Inline, heading: bool, width: f32) -> LayoutJob {
             Style::Italic => format.italics = true,
             Style::Link => format.color = BLUE,
             Style::Code => {
-                format.font_id = theme::mono(12.0);
-                format.background = BG_INPUT;
+                format.font_id = theme::mono(12.5);
+                format.color = CODE;
+                format.background = BG_PANEL;
+                format.expand_bg = 1.0;
+                format.valign = eframe::egui::Align::Center;
             }
         }
         job.append(text, 0.0, format);
@@ -50,13 +54,13 @@ fn text(ui: &mut Ui, inline: &Inline, heading: bool) {
 }
 
 pub fn show(ui: &mut Ui, blocks: &[Block]) {
-    ui.spacing_mut().item_spacing.y = 8.0;
+    ui.spacing_mut().item_spacing.y = 10.0;
     for (index, block) in blocks.iter().enumerate() {
         match block {
             Block::Paragraph(inline) => text(ui, inline, false),
             Block::Heading(inline) => {
                 if index > 0 {
-                    ui.add_space(4.0);
+                    ui.add_space(6.0);
                 }
                 text(ui, inline, true);
             }
@@ -66,7 +70,7 @@ pub fn show(ui: &mut Ui, blocks: &[Block]) {
                 items,
             } => {
                 ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.spacing_mut().item_spacing.y = 4.0;
                     for (number, item) in items.iter().enumerate() {
                         list_item(ui, ordered.then_some(start + number), item);
                     }
@@ -115,7 +119,7 @@ fn table(ui: &mut Ui, index: usize, table: &Table) {
         let mut job = layout(inline, false, width);
         if header {
             for section in &mut job.sections {
-                section.format.font_id = theme::bold(TEXT_SIZE);
+                section.format.font_id = theme::bold(SIZE);
             }
         }
         ui.painter().layout_job(job)
@@ -207,7 +211,7 @@ fn list_item(ui: &mut Ui, number: Option<usize>, item: &Inline) {
         }
         Some(number) => {
             let align = eframe::egui::Align2::RIGHT_CENTER;
-            let font = theme::sans(TEXT_SIZE);
+            let font = theme::sans(SIZE);
             ui.painter().text(
                 pos2(rect.left() + 17.0, y),
                 align,
@@ -227,24 +231,39 @@ fn code(ui: &mut Ui, index: usize, language: &str, document: &Document) {
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        ui.horizontal(|ui| {
-            ui.add_space(10.0);
-            ui.label(RichText::new(language).size(11.0).color(TEXT_DIM));
-            let layout = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
-            ui.with_layout(layout, |ui| {
-                ui.add_space(3.0);
-                let copy = Button::icon(icons::COPY, "Копировать код").small();
-                if copy.color(TEXT_DIM).hint(ui, "Копировать код").clicked() {
-                    ui.ctx().copy_text(document.text.clone());
-                }
-            });
+        let bar = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), 26.0));
+        let top = eframe::egui::CornerRadius {
+            nw: 6,
+            ne: 6,
+            sw: 0,
+            se: 0,
+        };
+        ui.painter().rect_filled(bar.shrink(0.5), top, BG_PANEL);
+        ui.allocate_ui(bar.size(), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.add_space(10.0);
+                let language = if language.is_empty() {
+                    "код"
+                } else {
+                    language
+                };
+                ui.label(RichText::new(language).size(11.0).color(TEXT_DIM));
+                let layout = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
+                ui.with_layout(layout, |ui| {
+                    ui.add_space(3.0);
+                    let id = ui.scope_id().with("copy");
+                    copy_button(ui, "Копировать код", id, || {
+                        document.text.clone()
+                    });
+                });
+            })
         });
         ScrollArea::horizontal().id_salt(index).show(ui, |ui| {
             Frame::new()
                 .inner_margin(Margin {
                     left: 10,
                     right: 10,
-                    top: 2,
+                    top: 8,
                     bottom: 10,
                 })
                 .show(ui, |ui| {

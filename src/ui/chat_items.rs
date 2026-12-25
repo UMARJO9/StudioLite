@@ -3,8 +3,9 @@
 use std::collections::HashSet;
 
 use eframe::egui::{
-    Color32, CursorIcon, Frame, Id, Image, Label, Margin, Popup, Rect, RichText, Role, Sense,
-    SetOpenCommand, Stroke, Ui, Vec2, WidgetInfo, pos2, text::LayoutJob, vec2,
+    Align, Color32, CornerRadius, CursorIcon, Frame, Id, Image, Label, Layout, Margin, Popup, Rect,
+    RichText, Role, Sense, SetOpenCommand, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
+    text::LayoutJob, vec2,
 };
 
 use super::chat::ChatView;
@@ -14,9 +15,12 @@ use super::widgets::*;
 use super::{diff, icons, markdown};
 use crate::model::chats::ChatItem;
 use crate::text::chat_protocol::{Item, ItemKind};
+use crate::text::chat_steps::{Step, Summary, step};
 
 /// So much of a change is shown before the rest is asked for.
 const DIFF_LINES: usize = 16;
+/// Height of the line of a step.
+const STEP: f32 = 28.0;
 
 /// What the messages need to know about their chat.
 pub struct Context<'a> {
@@ -25,6 +29,34 @@ pub struct Context<'a> {
     pub active: Option<&'a HashSet<String>>,
     /// A file to show in the viewer.
     pub open_file: &'a mut Option<String>,
+    /// A former message to be written once more.
+    pub again: &'a mut Option<String>,
+}
+
+fn step_icon(step: Step) -> char {
+    match step {
+        Step::Read => icons::FILE_TEXT,
+        Step::Search => icons::SEARCH,
+        Step::Edit => icons::FILE_PEN,
+        Step::Command => icons::SQUARE_TERMINAL,
+        Step::Web => icons::GLOBE,
+        Step::Question => icons::MESSAGE_SQUARE,
+        Step::Plan => icons::LIST_CHECKS,
+        Step::Other => icons::WRENCH,
+    }
+}
+
+/// The space above a message, by what comes before it: steps keep together, turns apart.
+pub fn gap(before: ItemKind, kind: ItemKind) -> f32 {
+    let step = |kind| matches!(kind, ItemKind::Tool | ItemKind::Thinking);
+    match (before, kind) {
+        (_, ItemKind::User) => 26.0,
+        (ItemKind::User, kind) if step(kind) => 16.0,
+        // Room for the button that comes up above an answer.
+        (_, ItemKind::Assistant) => 22.0,
+        (a, b) if step(a) && step(b) => 2.0,
+        _ => 12.0,
+    }
 }
 
 /// Whether the details of a tool call are of interest without being asked for.
@@ -82,13 +114,118 @@ impl ChatView {
         let rect = response.response.rect;
         self.heights.insert(item.id, (item.version, rect.height()));
         menu(ui, rect, item, context);
+        if matches!(item.item.kind, ItemKind::User | ItemKind::Assistant) {
+            // Answers are as wide as their text, but the buttons keep to one place.
+            self.actions(ui, rect.with_max_x(rect.left() + width), item, context);
+        }
+    }
+
+    /// Buttons that come up next to a message under the pointer. They take no space.
+    fn actions(&mut self, ui: &mut Ui, rect: Rect, item: &ChatItem, context: &mut Context) {
+        let user = item.item.kind == ItemKind::User;
+        // Up to the button of an answer, which is above it.
+        let reach = rect.with_min_y(rect.top() - if user { 0.0 } else { 22.0 });
+        if !ui.rect_contains_pointer(reach) {
+            return;
+        }
+        let size = vec2(
+            if user { 52.0 } else { 26.0 },
+            if user { 26.0 } else { 22.0 },
+        );
+        let place = match self.bubble.filter(|_| user) {
+            Some((id, left)) if id == item.id => {
+                Rect::from_min_size(pos2(left - size.x - 6.0, rect.top() + 4.0), size)
+            }
+            _ if user => return,
+            _ => Rect::from_min_size(pos2(rect.right() - size.x, rect.top() - 21.0), size),
+        };
+        let name = format!("message-actions-{}", item.id);
+        area(ui, &name, place, |ui| {
+            if !user {
+                let kind = StrokeKind::Inside;
+                ui.painter()
+                    .rect(place, 6.0, BG_PANEL, Stroke::new(1.0, BORDER), kind);
+            }
+            let center = Layout::left_to_right(Align::Center);
+            ui.with_layout(center.with_main_justify(false), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(2.0);
+                let id = Id::unique(("copied", item.id));
+                let name = if user {
+                    "Копировать"
+                } else {
+                    "Копировать ответ"
+                };
+                copy_button(ui, name, id, || item.item.text.clone());
+                if user {
+                    let again = Button::icon(icons::PENCIL, "Написать ещё раз").small();
+                    let hint =
+                        "Вставить этот текст в поле ввода, чтобы исправить и отправить снова";
+                    if again.color(TEXT_DIM).hint(ui, hint).clicked() {
+                        *context.again = Some(item.item.text.clone());
+                    }
+                }
+            });
+        });
+    }
+
+    /// The line that stands for several steps. Returns whether they are to be shown.
+    pub(super) fn steps(&mut self, ui: &mut Ui, first: u64, summary: &Summary) -> bool {
+        let open = self.groups.contains(&first);
+        let size = vec2(ui.available_width(), STEP);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+        response.widget_info(|| {
+            WidgetInfo::selected(Role::DisclosureTriangle, true, open, &summary.title)
+        });
+        let hovered = response.hovered();
+        ui.painter()
+            .rect_filled(rect, 6.0, if hovered { BG_HOVER } else { BG_PANEL });
+        let y = rect.center().y;
+        let color = if hovered { TEXT_BRIGHT } else { TEXT };
+        let icon = pos2(rect.left() + 14.0, y);
+        draw_icon(ui.painter(), icon, icons::LIST_TREE, 14.0, TEXT_DIM);
+        let mut right = rect.right() - 24.0;
+        let chevron = match open {
+            true => icons::CHEVRON_DOWN,
+            false => icons::CHEVRON_RIGHT,
+        };
+        draw_icon(
+            ui.painter(),
+            pos2(rect.right() - 12.0, y),
+            chevron,
+            13.0,
+            color,
+        );
+        if summary.failed > 0 {
+            let text = format!("с ошибкой: {}", summary.failed);
+            let failed = line(ui, &text, theme::sans(11.5), RED, 120.0);
+            right -= failed.size().x + 4.0;
+            draw_line(ui.painter(), right, y, failed);
+            right -= 8.0;
+        }
+        let left = rect.left() + 28.0;
+        let title = line(ui, &summary.title, theme::sans(12.5), color, right - left);
+        let left = draw_line(ui.painter(), left, y, title) + 8.0;
+        let parts = line(
+            ui,
+            &summary.parts,
+            theme::sans(12.0),
+            TEXT_DIM,
+            right - left,
+        );
+        draw_line(ui.painter(), left, y, parts);
+        let response = response.on_hover_cursor(CursorIcon::PointingHand);
+        if response.clicked() && !self.groups.remove(&first) {
+            self.groups.insert(first);
+        }
+        open
     }
 
     /// A line that unfolds what is below it. Returns whether that is to be shown.
     fn fold(&mut self, ui: &mut Ui, item: &ChatItem, title: &str, start: bool) -> bool {
         let open = start != self.toggled.contains(&item.id);
         let (rect, response) =
-            ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::click());
+            ui.allocate_exact_size(vec2(ui.available_width(), STEP), Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::DisclosureTriangle, true, open, title));
         let hovered = response.hovered();
         let color = if hovered { TEXT_BRIGHT } else { TEXT_DIM };
@@ -98,9 +235,20 @@ impl ChatView {
             icons::CHEVRON_RIGHT
         };
         let y = rect.center().y;
-        draw_icon(ui.painter(), pos2(rect.left() + 6.0, y), icon, 12.0, color);
-        let text = line(ui, title, theme::sans(12.0), color, rect.width() - 20.0);
-        draw_line(ui.painter(), rect.left() + 18.0, y, text);
+        if hovered {
+            ui.painter().rect_filled(rect, 6.0, BG_PANEL);
+        }
+        let brain = pos2(rect.left() + 14.0, y);
+        draw_icon(ui.painter(), brain, icons::BRAIN, 14.0, TEXT_DIM);
+        let text = line(ui, title, theme::sans(12.5), color, rect.width() - 60.0);
+        draw_line(ui.painter(), rect.left() + 28.0, y, text);
+        draw_icon(
+            ui.painter(),
+            pos2(rect.right() - 12.0, y),
+            icon,
+            13.0,
+            color,
+        );
         if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
             self.toggle(item.id);
         }
@@ -129,12 +277,8 @@ impl ChatView {
         } else {
             Sense::hover()
         };
-        let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), sense);
-        let name = match call.tool.as_deref().unwrap_or("") {
-            "AskUserQuestion" => "Вопрос",
-            "TodoWrite" => "Шаги",
-            name => name,
-        };
+        let (rect, mut response) = ui.allocate_exact_size(vec2(ui.available_width(), STEP), sense);
+        let (kind, name) = step(call.tool.as_deref().unwrap_or(""));
         let text = relative(&call.text, context.project);
         response.widget_info(|| {
             let label = format!("{name} {text}");
@@ -142,18 +286,13 @@ impl ChatView {
         });
         let hovered = foldable && response.hovered();
         if hovered {
-            let row = rect.expand2(vec2(4.0, 0.0));
-            ui.painter().rect_filled(row, 4.0, BG_PANEL);
+            ui.painter().rect_filled(rect, 6.0, BG_PANEL);
         }
         let y = rect.center().y;
-        let (icon, color) = match &call.result {
-            _ if call.failed => (icons::X, RED),
-            Some(_) => (icons::CHECK, GREEN),
-            None => (icons::WRENCH, TEXT_DIM),
-        };
-        let center = pos2(rect.left() + 6.0, y);
-        icon_or_spinner(ui, center, icon, 12.0, color, active);
-        let mut right = rect.right() - 4.0;
+        let color = if call.failed { RED } else { TEXT_DIM };
+        let center = pos2(rect.left() + 14.0, y);
+        icon_or_spinner(ui, center, step_icon(kind), 14.0, color, active);
+        let mut right = rect.right() - 6.0;
         if foldable {
             let icon = if open {
                 icons::CHEVRON_DOWN
@@ -161,17 +300,38 @@ impl ChatView {
                 icons::CHEVRON_RIGHT
             };
             let color = if hovered { TEXT_BRIGHT } else { TEXT_DIM };
-            draw_icon(ui.painter(), pos2(right - 6.0, y), icon, 12.0, color);
-            right -= 18.0;
+            draw_icon(ui.painter(), pos2(right - 6.0, y), icon, 13.0, color);
+            right -= 20.0;
+        }
+        if call.failed {
+            let failed = line(ui, "ошибка", theme::sans(11.5), RED, 80.0);
+            right -= failed.size().x;
+            draw_line(ui.painter(), right, y, failed);
+            right -= 10.0;
         }
         if let Some(changes) = &call.diff {
             right = diff::counts(ui, right, y, changes);
         }
-        let left = rect.left() + 18.0;
-        let title = line(ui, name, theme::mono(11.5), TEXT_BRIGHT, right - left);
-        let left = draw_line(ui.painter(), left, y, title) + 7.0;
-        let text = line(ui, text, theme::mono(11.5), TEXT_DIM, right - left);
-        draw_line(ui.painter(), left, y, text);
+        let left = rect.left() + 28.0;
+        let title = line(ui, name, theme::sans(12.5), TEXT, right - left);
+        let left = draw_line(ui.painter(), left, y, title) + 8.0;
+        let inside = text.len() != call.text.len();
+        let text = line(ui, text, theme::mono(12.0), TEXT_DIM, right - left - 26.0);
+        let end = draw_line(ui.painter(), left, y, text);
+        // The file it was about is a click away.
+        if ui.rect_contains_pointer(rect)
+            && inside
+            && matches!(kind, Step::Read | Step::Edit)
+            && std::path::Path::new(&call.text).is_file()
+        {
+            let place = Rect::from_min_size(pos2(end + 4.0, y - 11.0), vec2(22.0, 22.0));
+            let id = format!("open-file-{}", item.id);
+            let open = Button::icon(icons::EXTERNAL_LINK, "Открыть файл").small();
+            if area(ui, &id, place, |ui| open.hint(ui, "Открыть файл").clicked()) {
+                *context.open_file = Some(call.text.clone());
+                return;
+            }
+        }
         if foldable {
             response = response.on_hover_cursor(CursorIcon::PointingHand);
         }
@@ -205,15 +365,19 @@ impl ChatView {
 
     /// A bubble at the right edge, as wide as its content.
     fn user_message(&mut self, ui: &mut Ui, item: &ChatItem) {
-        const PADDING: Vec2 = vec2(12.0, 8.0);
+        const PADDING: Vec2 = vec2(14.0, 10.0);
         const GAP: f32 = 8.0;
         let (text, images) = (&item.item.text, &item.item.images);
         let full = ui.available_width();
-        let max_width = full * 0.85 - PADDING.x * 2.0;
-        let mut job =
-            LayoutJob::simple(text.clone(), theme::sans(TEXT_SIZE), TEXT_BRIGHT, max_width);
+        let max_width = full * 0.82 - PADDING.x * 2.0;
+        let mut job = LayoutJob::simple(
+            text.clone(),
+            theme::sans(markdown::SIZE),
+            TEXT_BRIGHT,
+            max_width,
+        );
         for section in &mut job.sections {
-            section.format.line_height = Some(20.0);
+            section.format.line_height = Some(markdown::LINE_HEIGHT);
         }
         let galley = (!text.is_empty()).then(|| ui.painter().layout_job(job));
         let textures: Vec<_> = images
@@ -259,7 +423,14 @@ impl ChatView {
         );
         let (_, row) = ui.allocate_space(vec2(full, content.y + PADDING.y * 2.0));
         let bubble = row.with_min_x(row.right() - content.x - PADDING.x * 2.0);
-        ui.painter().rect_filled(bubble, 10.0, BG_ACTIVE);
+        let corners = CornerRadius {
+            se: 4,
+            ..CornerRadius::same(14)
+        };
+        ui.painter().rect_filled(bubble, corners, BG_BUBBLE);
+        if ui.rect_contains_pointer(row) {
+            self.bubble = Some((item.id, bubble.left()));
+        }
         let origin = bubble.min + PADDING;
         for (texture, place) in textures.iter().zip(places) {
             let place = place.translate(origin.to_vec2());
@@ -292,8 +463,9 @@ trait Indent {
 impl Indent for Ui {
     fn indent_details(&mut self, add: impl FnOnce(&mut Ui)) {
         let margin = Margin {
-            left: 18,
+            left: 28,
             top: 4,
+            bottom: 6,
             ..Margin::ZERO
         };
         Frame::new().inner_margin(margin).show(self, |ui| {
@@ -306,18 +478,19 @@ impl Indent for Ui {
 /// Thoughts are not the answer, so they are dimmer than it.
 pub fn thoughts(ui: &mut Ui, text: &str) {
     let margin = Margin {
-        left: 18,
+        left: 28,
         top: 4,
+        bottom: 4,
         ..Margin::ZERO
     };
     let response = Frame::new().inner_margin(margin).show(ui, |ui| {
-        let text = RichText::new(text).size(12.0).italics().color(TEXT_DIM);
+        let text = RichText::new(text).size(12.5).italics().color(TEXT_DIM);
         ui.add(Label::new(text).wrap().selectable(true));
     });
     let rect = response.response.rect;
     let stroke = Stroke::new(2.0, BORDER);
     ui.painter()
-        .vline(rect.left() + 6.0, rect.y_range(), stroke);
+        .vline(rect.left() + 14.0, rect.y_range(), stroke);
 }
 
 fn plan(ui: &mut Ui, item: &ChatItem) {
@@ -342,8 +515,8 @@ fn plan(ui: &mut Ui, item: &ChatItem) {
 fn note(ui: &mut Ui, text: &str, bar: Color32, color: Color32) {
     let frame = Frame::new()
         .fill(BG_PANEL)
-        .corner_radius(4)
-        .inner_margin(Margin::symmetric(12, 7));
+        .corner_radius(6)
+        .inner_margin(Margin::symmetric(14, 9));
     let response = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         let text = RichText::new(text).size(12.0).color(color);

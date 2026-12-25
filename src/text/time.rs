@@ -24,6 +24,12 @@ pub fn relative(ts: i64, now: i64) -> String {
     }
 }
 
+/// How many midnights have passed between two moments, both in unix seconds.
+pub fn days_between(ts: i64, now: i64) -> i64 {
+    let day = |ts: i64| (ts + local_offset(ts).unwrap_or(0)).div_euclid(86400);
+    day(now) - day(ts)
+}
+
 pub fn duration(ms: u64) -> String {
     if ms < 1000 {
         return format!("{ms} мс");

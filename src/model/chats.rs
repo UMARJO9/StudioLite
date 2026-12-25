@@ -168,6 +168,8 @@ pub struct Outgoing {
 pub struct ChatRuntime {
     pub running: bool,
     pub stopping: bool,
+    /// When the answer began.
+    pub started: Option<Instant>,
     /// Text of the answer being received right now.
     pub streaming: String,
     /// What the program thinks before it answers.
@@ -382,7 +384,7 @@ impl Chats {
             return;
         };
         let streamed = std::mem::take(&mut rt.streaming);
-        (rt.running, rt.stopping) = (false, false);
+        (rt.running, rt.stopping, rt.started) = (false, false, None);
         rt.turn += 1;
         rt.thinking.clear();
         rt.active_tools.clear();
@@ -861,6 +863,7 @@ impl Model {
                 // The program may also start an answer by itself, when a command it left
                 // running has ended.
                 rt.running = true;
+                rt.started.get_or_insert_with(Instant::now);
                 rt.streaming.clear();
                 rt.thinking.clear();
             }
@@ -1133,6 +1136,7 @@ impl Model {
         };
         let rt = self.chats.runtime_mut(id);
         (rt.running, rt.stopping, rt.prepared) = (true, false, false);
+        rt.started = Some(Instant::now());
         rt.turn += 1;
         rt.streaming.clear();
         rt.thinking.clear();

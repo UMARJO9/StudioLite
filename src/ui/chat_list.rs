@@ -1,5 +1,7 @@
 //! The panel on the right: the project's chats and the settings they need.
 
+use std::collections::HashSet;
+
 use eframe::egui::{Rect, RichText, Role, ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2};
 
 use super::icons;
@@ -9,9 +11,40 @@ use super::widgets::*;
 use crate::model::Model;
 use crate::model::chats::{Chat, ChatModel};
 use crate::model::viewer::Tab;
+use crate::text::chat_protocol::ItemKind;
 use crate::text::time;
 
-const ROW: f32 = 42.0;
+const ROW: f32 = 46.0;
+/// With fewer chats than this there is nothing to search in.
+const SEARCHED_FROM: usize = 5;
+
+/// The part of the list a chat belongs to, by the days since it was used last.
+fn period(days: i64) -> &'static str {
+    match days {
+        ..=0 => "Сегодня",
+        1 => "Вчера",
+        2..7 => "На этой неделе",
+        7..30 => "В этом месяце",
+        _ => "Раньше",
+    }
+}
+
+/// Whether every word of the query is somewhere in the chat.
+fn matches(chat: &Chat, words: &[String]) -> bool {
+    let written = [ItemKind::User, ItemKind::Assistant];
+    let items = chat.items.iter().map(|item| &item.item);
+    let texts = items.filter(|item| written.contains(&item.kind));
+    let texts = std::iter::once(&chat.title).chain(texts.map(|item| &item.text));
+    let mut left: Vec<&String> = words.iter().collect();
+    for text in texts {
+        if left.is_empty() {
+            break;
+        }
+        let text = text.to_lowercase();
+        left.retain(|word| !text.contains(word.as_str()));
+    }
+    left.is_empty()
+}
 
 #[derive(Default)]
 pub struct ChatList {
@@ -21,6 +54,10 @@ pub struct ChatList {
     saving: bool,
     /// Chat whose remove button was pressed once; the second press removes it for good.
     confirming: Option<String>,
+    query: String,
+    /// The query and the number of chats that `found` is for.
+    searched: (String, usize),
+    found: HashSet<String>,
 }
 
 struct Form {
@@ -137,7 +174,22 @@ impl ChatList {
             if self.form.is_some() {
                 self.settings(ui, model);
             }
-            let sorted = model.chats.sorted();
+            let mut sorted = model.chats.sorted();
+            if sorted.len() >= SEARCHED_FROM {
+                self.search(ui, &sorted);
+            } else {
+                self.query.clear();
+            }
+            if !self.query.trim().is_empty() {
+                sorted.retain(|chat| self.found.contains(&chat.id));
+                if sorted.is_empty() {
+                    ui.add_space(16.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(RichText::new("Ничего не найдено").color(TEXT_DIM));
+                    });
+                    return;
+                }
+            }
             if sorted.is_empty() && model.chats.is_configured() {
                 empty_state(ui, "Чатов пока нет.", |ui| {
                     ui.add_space(8.0);
@@ -148,12 +200,62 @@ impl ChatList {
                 });
             }
             let now = time::now_ms() / 1000;
+            let mut shown = "";
             for chat in sorted {
+                let period = period(time::days_between(chat.updated_at / 1000, now));
+                if shown != period {
+                    shown = period;
+                    let size = vec2(ui.available_width(), 28.0);
+                    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                    let title = line(ui, period, theme::bold(11.0), TEXT_DIM, 200.0);
+                    draw_line(
+                        ui.painter(),
+                        rect.left() + 14.0,
+                        rect.center().y + 3.0,
+                        title,
+                    );
+                }
                 self.row(ui, model, chat, now, &mut todo);
             }
         });
         if let Some(todo) = todo {
             todo(model);
+        }
+    }
+
+    fn search(&mut self, ui: &mut Ui, chats: &[&Chat]) {
+        let margin = eframe::egui::Margin {
+            left: 8,
+            right: 8,
+            top: 8,
+            bottom: 2,
+        };
+        eframe::egui::Frame::new()
+            .inner_margin(margin)
+            .show(ui, |ui| {
+                let edit = TextEdit::singleline(&mut self.query)
+                    .hint_text("Найти в чатах")
+                    .margin(eframe::egui::Margin {
+                        left: 28,
+                        right: 8,
+                        top: 6,
+                        bottom: 6,
+                    })
+                    .desired_width(f32::INFINITY);
+                let response = ui.add(edit);
+                response
+                    .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Найти в чатах"));
+                let icon = pos2(response.rect.left() + 15.0, response.rect.center().y);
+                draw_icon(ui.painter(), icon, icons::SEARCH, 13.0, TEXT_DIM);
+            });
+        // The texts are long, so they are gone through only when something has changed.
+        let now = (self.query.clone(), chats.len());
+        if self.searched != now {
+            let words = self.query.split_whitespace().map(str::to_lowercase);
+            let words: Vec<String> = words.collect();
+            let found = chats.iter().filter(|chat| matches(chat, &words));
+            self.found = found.map(|chat| chat.id.clone()).collect();
+            self.searched = now;
         }
     }
 
@@ -167,13 +269,14 @@ impl ChatList {
         if confirming && !hovered {
             self.confirming = None;
         }
+        let rect = rect.shrink2(vec2(6.0, 1.0));
         if active || hovered {
             ui.painter()
-                .rect_filled(rect, 0.0, if active { BG_ACTIVE } else { BG_HOVER });
+                .rect_filled(rect, 7.0, if active { BG_ACTIVE } else { BG_HOVER });
         }
         let y = rect.center().y;
         let running = model.chats.is_running(&chat.id);
-        let icon = pos2(rect.left() + 17.0, y);
+        let icon = pos2(rect.left() + 16.0, y);
         if model.chats.is_waiting(&chat.id) {
             draw_icon(ui.painter(), icon, icons::CIRCLE_ALERT, 14.0, ORANGE);
         } else {
@@ -206,7 +309,10 @@ impl ChatList {
                 let button = Button::text("Удалить?").small().color(RED);
                 (button, "Нажмите ещё раз: историю не восстановить")
             } else {
-                (Button::icon(icons::X, "Удалить чат").small(), "Удалить чат")
+                (
+                    Button::icon(icons::TRASH_2, "Удалить чат").small(),
+                    "Удалить чат",
+                )
             };
             let name = format!("remove-{}", chat.id);
             remove = area(ui, &name, slot, |ui| button.hint(ui, hint).clicked());

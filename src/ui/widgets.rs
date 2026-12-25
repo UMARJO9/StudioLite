@@ -297,6 +297,29 @@ impl<'a> Button<'a> {
     }
 }
 
+/// A small button that copies `text` and shows for a moment that it has.
+pub fn copy_button(ui: &mut Ui, name: &str, id: Id, text: impl FnOnce() -> String) {
+    const SHOWN: f64 = 1.5;
+    let now = ui.input(|i| i.time);
+    let copied: Option<f64> = ui.data(|data| data.get_temp(id));
+    let done = copied.is_some_and(|at| now - at < SHOWN);
+    let (icon, color) = match done {
+        true => (icons::CHECK, GREEN),
+        false => (icons::COPY, TEXT_DIM),
+    };
+    let button = Button::icon(icon, name).small().color(color);
+    if button
+        .hint(ui, if done { "Скопировано" } else { name })
+        .clicked()
+    {
+        ui.ctx().copy_text(text());
+        ui.data_mut(|data| data.insert_temp(id, now));
+    }
+    if done {
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+}
+
 /// A row of a menu: an icon, a title with an optional explanation below, a tick.
 pub struct MenuRow<'a> {
     pub icon: Option<char>,

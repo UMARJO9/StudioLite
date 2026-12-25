@@ -19,6 +19,10 @@ pub const BG_PANEL: Color32 = rgb(0x2b2d30);
 pub const BG_HOVER: Color32 = rgb(0x35373b);
 pub const BG_ACTIVE: Color32 = rgb(0x2e436e);
 pub const BG_INPUT: Color32 = rgb(0x393b40);
+/// Names of files and functions inside a text.
+pub const CODE: Color32 = rgb(0xd5b778);
+/// What the user has written in a chat.
+pub const BG_BUBBLE: Color32 = rgb(0x2c3b57);
 pub const BG_CODE: Color32 = rgb(0x17181a);
 pub const BG_BANNER: Color32 = rgb(0x3d3223);
 pub const BG_ERROR_LINE: Color32 = rgb(0x342527);

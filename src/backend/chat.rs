@@ -200,14 +200,16 @@ const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/we
 
 fn validate_images(images: &[ChatImage]) -> AppResult<()> {
     if images.len() > MAX_IMAGES {
-        return Err(AppError::InvalidArgument(format!(
-            "не больше {MAX_IMAGES} изображений в одном сообщении"
+        return Err(AppError::InvalidArgument(trf!(
+            "не больше {MAX_IMAGES} изображений в одном сообщении",
+            "no more than {MAX_IMAGES} images in one message"
         )));
     }
     for image in images {
         if !IMAGE_TYPES.contains(&image.media_type.as_str()) {
-            return Err(AppError::InvalidArgument(format!(
+            return Err(AppError::InvalidArgument(trf!(
                 "формат изображения «{}» не поддерживается",
+                "the image format “{}” is not supported",
                 image.media_type
             )));
         }
@@ -216,11 +218,13 @@ fn validate_images(images: &[ChatImage]) -> AppResult<()> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='));
         if image.data.is_empty() || !is_base64 {
-            return Err(AppError::InvalidArgument("повреждённое изображение".into()));
+            return Err(AppError::InvalidArgument(
+                tr!("повреждённое изображение", "damaged image").into(),
+            ));
         }
         if image.data.len() > MAX_IMAGE_BASE64_LEN {
             return Err(AppError::InvalidArgument(
-                "изображение слишком большое".into(),
+                tr!("изображение слишком большое", "the image is too large").into(),
             ));
         }
     }
@@ -241,7 +245,9 @@ pub fn user_message(prompt: &str, images: &[ChatImage]) -> AppResult<Value> {
         }));
     }
     if content.is_empty() {
-        return Err(AppError::InvalidArgument("пустое сообщение".into()));
+        return Err(AppError::InvalidArgument(
+            tr!("пустое сообщение", "empty message").into(),
+        ));
     }
     Ok(serde_json::json!({
         "type": "user",
@@ -360,8 +366,9 @@ fn resolve_cli(configured: &str) -> AppResult<PathBuf> {
         .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
         && !configured.starts_with('-');
     if !bare_name {
-        return Err(AppError::InvalidArgument(format!(
-            "«{configured}»: нужно имя программы или полный путь к ней, без аргументов"
+        return Err(AppError::InvalidArgument(trf!(
+            "«{configured}»: нужно имя программы или полный путь к ней, без аргументов",
+            "“{configured}”: a program name or its full path is needed, without arguments"
         )));
     }
     search_dirs()
@@ -513,13 +520,19 @@ pub async fn chat_run(
     let model = options.model.as_deref().map(str::trim);
     if let Some(model) = model.filter(|model| !model.is_empty()) {
         if !is_valid_model(model) {
-            return Err(AppError::InvalidArgument(format!("модель «{model}»")));
+            return Err(AppError::InvalidArgument(trf!(
+                "модель «{model}»",
+                "model “{model}”"
+            )));
         }
         cmd.args(["--model", model]);
     }
     if let Some(session) = options.session_id.as_deref().filter(|s| !s.is_empty()) {
         if !is_valid_session_id(session) {
-            return Err(AppError::InvalidArgument(format!("сессия «{session}»")));
+            return Err(AppError::InvalidArgument(trf!(
+                "сессия «{session}»",
+                "session “{session}”"
+            )));
         }
         cmd.args(["--resume", session]);
     }

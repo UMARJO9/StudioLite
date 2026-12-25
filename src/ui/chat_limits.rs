@@ -63,14 +63,15 @@ pub fn pill(ui: &mut Ui, model: &mut Model, id: &str, narrow: bool) {
             }),
             Some(100),
         ) => {
-            format!(
+            trf!(
                 "Лимит до {}",
-                time::moment(*at, now).trim_start_matches("в ")
+                "Limit until {}",
+                time::moment(*at, now).trim_start_matches(tr!("в ", "at "))
             )
         }
-        (_, Some(100)) => "Лимит исчерпан".to_string(),
-        (_, Some(used)) => format!("Использовано {used} %"),
-        _ => "Лимиты".to_string(),
+        (_, Some(100)) => tr!("Лимит исчерпан", "Limit reached").to_string(),
+        (_, Some(used)) => trf!("Использовано {used} %", "{used} % used"),
+        _ => tr!("Лимиты", "Limits").to_string(),
     };
 
     let color = match used {
@@ -96,7 +97,10 @@ pub fn pill(ui: &mut Ui, model: &mut Model, id: &str, narrow: bool) {
     }
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Сколько использовано из лимитов");
+        .on_hover_text(tr!(
+            "Сколько использовано из лимитов",
+            "How much of the limits is used"
+        ));
     if used.is_some() {
         // The time goes on, and with it what is written here.
         ui.ctx().request_repaint_after(Duration::from_secs(30));
@@ -126,18 +130,19 @@ fn details(
     let height = vec2(ui.available_width(), 24.0);
     ui.allocate_ui_with_layout(height, Layout::left_to_right(Align::Center), |ui| {
         ui.label(
-            RichText::new("Лимиты")
+            RichText::new(tr!("Лимиты", "Limits"))
                 .font(theme::bold(14.0))
                 .color(TEXT_BRIGHT),
         );
         if let Some(plan) = limits.and_then(|(limits, _)| limits.plan.as_ref()) {
-            let plan = RichText::new(format!("план {plan}"));
+            let plan = RichText::new(trf!("план {plan}", "{plan} plan"));
             ui.label(plan.size(12.0).color(TEXT_DIM));
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = Button::icon(icons::REFRESH_CW, "Обновить лимиты").small();
+            let button =
+                Button::icon(icons::REFRESH_CW, tr!("Обновить лимиты", "Refresh limits")).small();
             let button = button.color(TEXT_DIM).busy(loading);
-            if button.hint(ui, "Обновить").clicked() && !loading {
+            if button.hint(ui, tr!("Обновить", "Refresh")).clicked() && !loading {
                 model.refresh_limits(id);
             }
             if let Some((_, at)) = limits {
@@ -152,30 +157,51 @@ fn details(
         ui.add_space(6.0);
     };
     match limits {
-        None if loading => note(ui, "Узнаю, сколько использовано…"),
+        None if loading => note(
+            ui,
+            tr!("Узнаю, сколько использовано…", "Checking how much is used…"),
+        ),
         None => note(
             ui,
-            "Пока неизвестно. Нажмите «Обновить» или отправьте сообщение.",
+            tr!(
+                "Пока неизвестно. Нажмите «Обновить» или отправьте сообщение.",
+                "Not known yet. Click “Refresh” or send a message."
+            ),
         ),
         Some((limits, _)) if limits.windows.is_empty() => {
             let plan = limits.plan.is_some();
             note(
                 ui,
                 match plan {
-                    true => "Программа не сообщила о лимитах плана.",
-                    false => "Лимитов подписки нет: вход не через подписку, оплата по расходу.",
+                    true => tr!(
+                        "Программа не сообщила о лимитах плана.",
+                        "The program did not report the limits of the plan."
+                    ),
+                    false => tr!(
+                        "Лимитов подписки нет: вход не через подписку, оплата по расходу.",
+                        "There are no subscription limits: you are not signed in with a \
+                         subscription and pay for usage."
+                    ),
                 },
             );
             if limits.cost > 0.0 {
-                note(ui, &format!("Этот чат стоил примерно ${:.2}.", limits.cost));
+                note(
+                    ui,
+                    &trf!(
+                        "Этот чат стоил примерно ${:.2}.",
+                        "This chat has cost about ${:.2}.",
+                        limits.cost
+                    ),
+                );
             }
         }
         Some((limits, _)) => {
             for window in &limits.windows {
                 let when = match window.resets_at {
-                    _ if window.is_over(now) => "Обновился".to_string(),
-                    Some(at) => format!(
+                    _ if window.is_over(now) => tr!("Обновился", "Has been reset").to_string(),
+                    Some(at) => trf!(
                         "Обновится через {}, {}",
+                        "Resets in {}, {}",
                         time::span(at - now),
                         time::moment(at, now)
                     ),
@@ -189,8 +215,16 @@ fn details(
         ui.separator();
         ui.add_space(8.0);
         let (used, total) = (tokens(memory.used), tokens(memory.total));
-        let text = format!("Занято {used} из {total} токенов");
-        gauge(ui, "Память этого чата", memory.percent(), &text);
+        let text = trf!(
+            "Занято {used} из {total} токенов",
+            "{used} of {total} tokens in use"
+        );
+        gauge(
+            ui,
+            tr!("Память этого чата", "Memory of this chat"),
+            memory.percent(),
+            &text,
+        );
     }
 }
 
@@ -199,8 +233,8 @@ fn gauge(ui: &mut Ui, title: &str, used: u32, text: &str) {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let value = match used {
-        100 => "исчерпан".to_string(),
-        used => format!("использовано {used} %"),
+        100 => tr!("исчерпан", "used up").to_string(),
+        used => trf!("использовано {used} %", "{used} % used"),
     };
     response.widget_info(|| {
         WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{title}: {value}"))

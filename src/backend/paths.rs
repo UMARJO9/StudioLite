@@ -103,10 +103,14 @@ fn resolve(place: Place, text: &str) -> Result<PathBuf, String> {
         _ => PathBuf::from(text),
     };
     if !path.is_absolute() {
-        return Err("нужен полный путь".into());
+        return Err(tr!("нужен полный путь", "a full path is needed").into());
     }
     if !path.exists() {
-        return Err(format!("пути не существует: {}", path.display()));
+        return Err(trf!(
+            "пути не существует: {}",
+            "the path does not exist: {}",
+            path.display()
+        ));
     }
     let program = |name: &str, folders: &[&str]| {
         let inside = folders
@@ -114,18 +118,32 @@ fn resolve(place: Place, text: &str) -> Result<PathBuf, String> {
             .map(|folder| path.join(folder).join(exe(name)));
         let file = std::iter::once(path.clone()).chain(inside);
         let file = file.into_iter().find(|file| file.is_file());
-        let file = file.ok_or(format!("в этой папке нет {}", exe(name)))?;
+        let file = file.ok_or(trf!(
+            "в этой папке нет {}",
+            "this folder has no {}",
+            exe(name)
+        ))?;
         if is_executable(&file) {
             Ok(file)
         } else {
-            Err("этот файл не запускается: это не программа".into())
+            Err(tr!(
+                "этот файл не запускается: это не программа",
+                "this file cannot be run: it is not a program"
+            )
+            .into())
         }
     };
     match place {
         Place::Sdk => {
             let up = path.parent().map(Path::to_path_buf);
             let found = std::iter::once(path).chain(up).find(|dir| is_sdk(dir));
-            found.ok_or("это не Android SDK: внутри нет platform-tools или platforms".into())
+            found.ok_or(
+                tr!(
+                    "это не Android SDK: внутри нет platform-tools или platforms",
+                    "this is not an Android SDK: it has no platform-tools or platforms inside"
+                )
+                .into(),
+            )
         }
         Place::Java => {
             let up = path.ancestors().skip(1).take(2).map(Path::to_path_buf);
@@ -138,13 +156,20 @@ fn resolve(place: Place, text: &str) -> Result<PathBuf, String> {
             ];
             let down = down.iter().map(|folder| path.join(folder));
             let mut all = std::iter::once(path.clone()).chain(down).chain(up);
-            all.find(|dir| gradle::is_java_home(dir))
-                .ok_or(format!("это не JDK: внутри нет bin/{}", exe("java")))
+            all.find(|dir| gradle::is_java_home(dir)).ok_or(trf!(
+                "это не JDK: внутри нет bin/{}",
+                "this is not a JDK: it has no bin/{} inside",
+                exe("java")
+            ))
         }
         Place::Adb => program("adb", &["", "platform-tools"]),
         Place::Emulator => program("emulator", &["", "emulator"]),
         Place::Git => program("git", &["", "cmd", "bin"]),
-        Place::Avds | Place::GradleHome if !path.is_dir() => Err("нужна папка, а это файл".into()),
+        Place::Avds | Place::GradleHome if !path.is_dir() => Err(tr!(
+            "нужна папка, а это файл",
+            "a folder is needed, and this is a file"
+        )
+        .into()),
         Place::Avds if path.join("avd").is_dir() => Ok(path.join("avd")),
         Place::Avds | Place::GradleHome => Ok(path),
         Place::Chat => Ok(path),
@@ -209,7 +234,7 @@ fn find_avds(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
             var("ANDROID_USER_HOME").map(|dir| dir.join("avd")),
             "ANDROID_USER_HOME",
         ),
-        (usual(), "стандартный путь"),
+        (usual(), tr!("стандартный путь", "the default path")),
     ];
     let mut places = places
         .into_iter()
@@ -219,7 +244,12 @@ fn find_avds(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
 
 fn find_gradle_home(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
     let var = env.var("GRADLE_USER_HOME").filter(|v| !v.is_empty());
-    let usual = || Some((std::env::home_dir()?.join(".gradle"), "стандартный путь"));
+    let usual = || {
+        Some((
+            std::env::home_dir()?.join(".gradle"),
+            tr!("стандартный путь", "the default path"),
+        ))
+    };
     var.map(|dir| (dir.into(), "GRADLE_USER_HOME"))
         .or_else(usual)
 }
@@ -241,10 +271,17 @@ fn check_one(place: Place, paths: &Paths, project: Option<&str>, env: &ShellEnv)
     if place == Place::Chat {
         let typed = clean(paths.get(&place).map_or("", String::as_str));
         return match chat::chat_check(typed) {
-            Ok(path) if typed.is_empty() => Status::Found(path, "в обычном месте"),
+            Ok(path) if typed.is_empty() => {
+                Status::Found(path, tr!("в обычном месте", "in the usual place"))
+            }
             Ok(_) => Status::Chosen(typed.into()),
-            Err(_) if typed.is_empty() => Status::Missing("не найдена, чат работать не будет"),
-            Err(AppError::ChatCliNotFound(_)) => Status::Wrong("такой программы нет".into()),
+            Err(_) if typed.is_empty() => Status::Missing(tr!(
+                "не найдена, чат работать не будет",
+                "not found, chat will not work"
+            )),
+            Err(AppError::ChatCliNotFound(_)) => {
+                Status::Wrong(tr!("такой программы нет", "there is no such program").into())
+            }
             Err(e) => Status::Wrong(e.to_string()),
         };
     }
@@ -268,25 +305,48 @@ fn check_one(place: Place, paths: &Paths, project: Option<&str>, env: &ShellEnv)
     let (found, missing) = match place {
         Place::Sdk => (
             sdk().and_then(|sdk| Some((sdk.root?, sdk.source))),
-            "не найден: запуск на устройствах работать не будет",
+            tr!(
+                "не найден: запуск на устройствах работать не будет",
+                "not found: running on devices will not work"
+            ),
         ),
         Place::Adb => (
-            sdk().map(|sdk| (sdk.adb, "из Android SDK")),
-            "не найден: установите platform-tools в SDK Manager",
+            sdk().map(|sdk| (sdk.adb, tr!("из Android SDK", "from the Android SDK"))),
+            tr!(
+                "не найден: установите platform-tools в SDK Manager",
+                "not found: install platform-tools in the SDK Manager"
+            ),
         ),
         Place::Emulator => (
-            sdk().and_then(|sdk| Some((sdk.emulator?, "из Android SDK"))),
-            "не найден: нужен только для эмуляторов",
+            sdk().and_then(|sdk| {
+                Some((sdk.emulator?, tr!("из Android SDK", "from the Android SDK")))
+            }),
+            tr!(
+                "не найден: нужен только для эмуляторов",
+                "not found: only needed for emulators"
+            ),
         ),
-        Place::Avds => (find_avds(env), "не найдена: эмуляторов пока нет"),
+        Place::Avds => (
+            find_avds(env),
+            tr!(
+                "не найдена: эмуляторов пока нет",
+                "not found: there are no emulators yet"
+            ),
+        ),
         Place::Java => (
             gradle::find_java(env),
-            "не найдена: сборка работать не будет",
+            tr!(
+                "не найдена: сборка работать не будет",
+                "not found: builds will not work"
+            ),
         ),
-        Place::GradleHome => (find_gradle_home(env), "не найдена"),
+        Place::GradleHome => (find_gradle_home(env), tr!("не найдена", "not found")),
         Place::Git => (
-            find_git().map(|path| (path, "в обычном месте")),
-            "не найден: граф, статусы и авторы строк работать не будут",
+            find_git().map(|path| (path, tr!("в обычном месте", "in the usual place"))),
+            tr!(
+                "не найден: граф, статусы и авторы строк работать не будут",
+                "not found: the graph, statuses and line authors will not work"
+            ),
         ),
         Place::Chat => (None, ""),
     };

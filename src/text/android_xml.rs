@@ -99,8 +99,12 @@ pub fn trust_certificate(config: &str) -> Option<String> {
 }
 
 fn overrides() -> String {
+    let about = tr!(
+        "инспектор сети показывает HTTPS в debug-сборке",
+        "the network inspector shows HTTPS in the debug build"
+    );
     format!(
-        "    <!-- StudioLite: инспектор сети показывает HTTPS в debug-сборке -->
+        "    <!-- StudioLite: {about} -->
     <debug-overrides>
         <trust-anchors>
             <certificates src=\"@raw/{RESOURCE}\" />

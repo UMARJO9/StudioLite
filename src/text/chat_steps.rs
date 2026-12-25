@@ -24,16 +24,16 @@ pub enum Step {
 /// The kind of a tool and its name for the user.
 pub fn step(tool: &str) -> (Step, &str) {
     match tool {
-        "Read" => (Step::Read, "Чтение"),
-        "Grep" | "Glob" | "LS" => (Step::Search, "Поиск"),
-        "Edit" | "MultiEdit" | "NotebookEdit" => (Step::Edit, "Правка"),
-        "Write" => (Step::Edit, "Запись"),
-        "Bash" | "PowerShell" => (Step::Command, "Команда"),
-        "WebFetch" => (Step::Web, "Страница"),
-        "WebSearch" => (Step::Web, "Поиск в сети"),
-        "AskUserQuestion" => (Step::Question, "Вопрос"),
-        "TodoWrite" => (Step::Plan, "Шаги"),
-        "Task" | "Agent" => (Step::Agent, "Агент"),
+        "Read" => (Step::Read, tr!("Чтение", "Read")),
+        "Grep" | "Glob" | "LS" => (Step::Search, tr!("Поиск", "Search")),
+        "Edit" | "MultiEdit" | "NotebookEdit" => (Step::Edit, tr!("Правка", "Edit")),
+        "Write" => (Step::Edit, tr!("Запись", "Write")),
+        "Bash" | "PowerShell" => (Step::Command, tr!("Команда", "Command")),
+        "WebFetch" => (Step::Web, tr!("Страница", "Page")),
+        "WebSearch" => (Step::Web, tr!("Поиск в сети", "Web search")),
+        "AskUserQuestion" => (Step::Question, tr!("Вопрос", "Question")),
+        "TodoWrite" => (Step::Plan, tr!("Шаги", "Steps")),
+        "Task" | "Agent" => (Step::Agent, tr!("Агент", "Agent")),
         name => (Step::Other, name),
     }
 }
@@ -89,6 +89,10 @@ pub struct Summary {
 
 pub fn plural(count: usize, one: &str, few: &str, many: &str) -> String {
     let word = match (count % 10, count % 100) {
+        _ if super::lang::english() => match count {
+            1 => one,
+            _ => many,
+        },
         (_, 11..=14) => many,
         (1, _) => one,
         (2..=4, _) => few,
@@ -115,7 +119,12 @@ pub fn summary<'a>(items: impl Iterator<Item = &'a Item>) -> Summary {
     }
     let parts: Vec<String> = names.iter().map(|(n, c)| format!("{n} {c}")).collect();
     Summary {
-        title: plural(calls, "шаг", "шага", "шагов"),
+        title: plural(
+            calls,
+            tr!("шаг", "step"),
+            tr!("шага", "steps"),
+            tr!("шагов", "steps"),
+        ),
         parts: parts.join(" · "),
         failed,
     }
@@ -183,5 +192,12 @@ mod tests {
             "112 шагов",
         ];
         assert_eq!(words, expected);
+    }
+
+    #[test]
+    fn counts_in_english() {
+        crate::text::lang::set(crate::text::lang::Lang::English);
+        let words = [1, 2, 21].map(|n| plural(n, "step", "steps", "steps"));
+        assert_eq!(words, ["1 step", "2 steps", "21 steps"]);
     }
 }

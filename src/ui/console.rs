@@ -12,7 +12,7 @@ use super::lines::{LineView, Lines, Selection};
 use super::theme::{self, *};
 use super::viewer::with_spaces;
 use super::widgets::*;
-use crate::backend::gradle::LAUNCHING;
+use crate::backend::gradle::launching;
 use crate::model::Model;
 use crate::model::console::{Console, MAX_LINES};
 use crate::model::tasks::{Outcome, TaskKind, Tasks};
@@ -90,7 +90,12 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
         None => task.to_string(),
     };
     let done = progress.done();
-    let counted = plural(done, "задача", "задачи", "задач");
+    let counted = plural(
+        done,
+        tr!("задача", "task"),
+        tr!("задачи", "tasks"),
+        tr!("задач", "tasks"),
+    );
     let id = ui.scope_id().with("share");
 
     // On the right: the percentage and the time. On the left: what it is and what it does.
@@ -119,29 +124,33 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
             }
         }
         detail = if running.stopping {
-            "Останавливается…".to_string()
-        } else if running.kind == TaskKind::Run && running.stage == LAUNCHING {
-            LAUNCHING.to_string()
+            tr!("Останавливается…", "Stopping…").to_string()
+        } else if running.kind == TaskKind::Run && running.stage == launching() {
+            launching().to_string()
         } else if done > 0 {
             name(&progress.task)
         } else if !progress.preparing.is_empty() {
             format!("{}…", progress.preparing)
         } else if running.stage.is_empty() {
-            "Начинает…".to_string()
+            tr!("Начинает…", "Starting…").to_string()
         } else {
             running.stage.clone()
         };
         let passed = clock(running.started.elapsed().as_secs());
         right = match progress.known {
-            Some(known) => format!("{passed} · прошлый раз {}", clock(known.duration_ms / 1000)),
+            Some(known) => trf!(
+                "{passed} · прошлый раз {}",
+                "{passed} · last time {}",
+                clock(known.duration_ms / 1000)
+            ),
             None if done > 0 => format!("{counted} · {passed}"),
             None => passed,
         };
     } else if let Some(last) = &tasks.last {
         let (icon, tint, word) = match last.outcome {
-            Outcome::Success => (icons::CIRCLE_CHECK, GREEN, "готово"),
-            Outcome::Cancelled => (icons::BAN, YELLOW, "остановлено"),
-            Outcome::Failed | Outcome::Error => (icons::CIRCLE_X, RED, "ошибка"),
+            Outcome::Success => (icons::CIRCLE_CHECK, GREEN, tr!("готово", "done")),
+            Outcome::Cancelled => (icons::BAN, YELLOW, tr!("остановлено", "stopped")),
+            Outcome::Failed | Outcome::Error => (icons::CIRCLE_X, RED, tr!("ошибка", "error")),
         };
         draw_icon(ui.painter(), mark, icon, 16.0, tint);
         title = format!("{} — {word}", last.kind.title());
@@ -161,12 +170,13 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
             String::new()
         };
         detail = match &progress.failed {
-            Some(task) if !success => format!("Не удалось: {}", name(task)),
+            Some(task) if !success => trf!("Не удалось: {}", "Failed: {}", name(task)),
             _ if done == 0 => String::new(),
             _ if progress.skipped > 0 => {
                 let fresh = done - progress.skipped;
-                format!(
+                trf!(
                     "{counted}: выполнено {fresh}, без изменений {}",
+                    "{counted}: {fresh} executed, {} up to date",
                     progress.skipped
                 )
             }
@@ -187,10 +197,22 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
     for (count, words, color) in [
         (
             progress.warnings,
-            ["предупреждение", "предупреждения", "предупреждений"],
+            [
+                tr!("предупреждение", "warning"),
+                tr!("предупреждения", "warnings"),
+                tr!("предупреждений", "warnings"),
+            ],
             YELLOW,
         ),
-        (progress.errors, ["ошибка", "ошибки", "ошибок"], RED),
+        (
+            progress.errors,
+            [
+                tr!("ошибка", "error"),
+                tr!("ошибки", "errors"),
+                tr!("ошибок", "errors"),
+            ],
+            RED,
+        ),
     ] {
         if count > 0 {
             let [one, few, many] = words;
@@ -236,26 +258,39 @@ impl ConsoleView {
         let mut to_end = false;
         area(ui, "console-bar", bar.shrink2(vec2(10.0, 0.0)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let clear = Button::icon(icons::TRASH_2, "Очистить консоль").small();
+                let clear =
+                    Button::icon(icons::TRASH_2, tr!("Очистить консоль", "Clear the console"))
+                        .small();
                 if clear
                     .enabled(count > 0)
-                    .hint(ui, "Очистить консоль")
+                    .hint(ui, tr!("Очистить консоль", "Clear the console"))
                     .clicked()
                 {
                     model.console.clear();
                     self.selection = Selection::default();
                 }
-                let end = Button::icon(icons::ARROW_DOWN_TO_LINE, "Следить за выводом").small();
+                let end = Button::icon(
+                    icons::ARROW_DOWN_TO_LINE,
+                    tr!("Следить за выводом", "Follow the output"),
+                )
+                .small();
                 let hint = if self.at_end {
-                    "Новый вывод прокручивается сам. Чтобы остановить, прокрутите вверх"
+                    tr!(
+                        "Новый вывод прокручивается сам. Чтобы остановить, прокрутите вверх",
+                        "New output scrolls by itself. To stop it, scroll up"
+                    )
                 } else {
-                    "К концу вывода"
+                    tr!("К концу вывода", "To the end of the output")
                 };
                 to_end = end.on(self.at_end && count > 0).hint(ui, hint).clicked();
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let mut text = format!("{} строк", with_spaces(count));
+                    let mut text = trf!("{} строк", "{} lines", with_spaces(count));
                     if count >= MAX_LINES {
-                        text = format!("{text} (показаны последние {})", with_spaces(MAX_LINES));
+                        text = trf!(
+                            "{text} (показаны последние {})",
+                            "{text} (the last {} are shown)",
+                            with_spaces(MAX_LINES)
+                        );
                     }
                     ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
                 });
@@ -264,13 +299,16 @@ impl ConsoleView {
         let body = full.with_min_y(bar.bottom());
         area(ui, "console-body", body, |ui| {
             if model.console.lines.is_empty() {
-                let text = "Здесь появится вывод сборки. Нажмите Build или Run.";
+                let text = tr!(
+                    "Здесь появится вывод сборки. Нажмите Build или Run.",
+                    "The build output will appear here. Click Build or Run."
+                );
                 self.at_end = true;
                 return empty_state(ui, text, |_| {});
             }
             let view = LineView {
                 id: Id::unique("console"),
-                name: "Вывод сборки",
+                name: tr!("Вывод сборки", "Build output"),
                 row_height: 18.0,
                 font_size: FONT,
                 numbers: false,

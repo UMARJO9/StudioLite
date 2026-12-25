@@ -26,7 +26,6 @@ use crate::text::limits::{Limits, Memory};
 use crate::text::markdown::{self, Block};
 use crate::text::time::now_ms;
 
-const NEW_CHAT_TITLE: &str = "Новый чат";
 const MAX_TITLE_CHARS: usize = 60;
 const MAX_STORED_CHATS: usize = 100;
 const MAX_STORED_ITEMS: usize = 400;
@@ -51,7 +50,10 @@ const MAX_STEP_CHARS: usize = 600;
 /// So much of the output of a background command is shown, in bytes.
 const MAX_OUTPUT: u64 = 4000;
 const LOST_SESSION: &str = "No conversation found";
-const STOPPED: &str = "Ответ остановлен.";
+
+fn stopped() -> &'static str {
+    tr!("Ответ остановлен.", "The response was stopped.")
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ChatItem {
@@ -552,8 +554,12 @@ impl Chats {
             let last = chat.items.last();
             last.is_some_and(|last| last.item.text.contains("/login"))
         }) {
-            let hint = "Откройте терминал, запустите в нём программу чата и войдите в аккаунт. \
-                        После этого отправьте сообщение ещё раз.";
+            let hint = tr!(
+                "Откройте терминал, запустите в нём программу чата и войдите в аккаунт. \
+                        После этого отправьте сообщение ещё раз.",
+                "Open a terminal, start the chat program in it and sign in to your account. \
+                 Then send the message again."
+            );
             self.add_item(project, id, Item::new(ItemKind::Info, hint));
         }
     }
@@ -607,9 +613,15 @@ impl Model {
     /// Why a message can't be sent, or None if it can.
     pub fn chat_blocked(&self) -> Option<&'static str> {
         if !self.project.trusted() {
-            Some("Сначала подтвердите, что доверяете проекту")
+            Some(tr!(
+                "Сначала подтвердите, что доверяете проекту",
+                "First confirm that you trust the project"
+            ))
         } else if !self.chats.is_configured() {
-            Some("Программа чата не найдена, см. «Чат» → «История чатов»")
+            Some(tr!(
+                "Программа чата не найдена, см. «Чат» → «История чатов»",
+                "The chat program was not found, see “Chat” → “Chat history”"
+            ))
         } else {
             None
         }
@@ -648,7 +660,7 @@ impl Model {
                 Ok(stored) => model.chats_loaded(project, stored.unwrap_or_default()),
                 Err(e) => {
                     model.chats.loading.remove(&project);
-                    model.toasts.error("Чаты", e);
+                    model.toasts.error(tr!("Чаты", "Chats"), e);
                 }
             },
         );
@@ -703,7 +715,10 @@ impl Model {
             match result {
                 Ok(path) => {
                     if notify {
-                        let text = format!("Программа чата найдена: {path}");
+                        let text = trf!(
+                            "Программа чата найдена: {path}",
+                            "Chat program found: {path}"
+                        );
                         model.toasts.success(text);
                     }
                     model.chats.command_path = Some(path);
@@ -746,7 +761,10 @@ impl Model {
     /// For the toolbar button: goes to an unused chat if there is one, otherwise starts a new one.
     pub fn new_chat(&mut self) {
         if !self.chats.is_configured() {
-            let text = "Программа чата не найдена, см. «Чат» → «История чатов»";
+            let text = tr!(
+                "Программа чата не найдена, см. «Чат» → «История чатов»",
+                "The chat program was not found, see “Chat” → “Chat history”"
+            );
             self.toasts.warning(text);
             return;
         }
@@ -768,7 +786,7 @@ impl Model {
         let now = now_ms();
         let chat = Chat {
             id: new_id(),
-            title: NEW_CHAT_TITLE.into(),
+            title: tr!("Новый чат", "New chat").into(),
             session_id: None,
             past_sessions: Vec::new(),
             usage: None,
@@ -846,11 +864,12 @@ impl Model {
             for image in images {
                 let attachments = &mut model.chats.runtime_mut(&id).attachments;
                 match image {
-                    Err(e) => model.toasts.error("Изображение", e),
+                    Err(e) => model.toasts.error(tr!("Изображение", "Image"), e),
                     Ok(image) if attachments.len() < MAX_ATTACHMENTS => attachments.push(image),
                     Ok(_) => {
-                        model.toasts.warning(format!(
-                            "Не больше {MAX_ATTACHMENTS} изображений в одном сообщении"
+                        model.toasts.warning(trf!(
+                            "Не больше {MAX_ATTACHMENTS} изображений в одном сообщении",
+                            "No more than {MAX_ATTACHMENTS} images in one message"
                         ));
                         break;
                     }
@@ -923,7 +942,11 @@ impl Model {
             (rt.process, rt.started_as) = (None, None);
         }
         if self.chats.drop_tasks(id) > 0 {
-            let text = "Вместе с программой чата остановлены её агенты и фоновые команды";
+            let text = tr!(
+                "Вместе с программой чата остановлены её агенты и фоновые команды",
+                "Its agents and background commands were stopped together with the chat \
+                 program"
+            );
             self.toasts.warning(text);
         }
         if let Some(handle) = self.chats.state.close(id) {
@@ -1073,7 +1096,8 @@ impl Model {
                 // Otherwise it has ended by itself just before.
                 if let Some(task) = tasks.find(|t| t.id == task) {
                     task.stopping = false;
-                    self.toasts.error("Остановка задачи", error);
+                    self.toasts
+                        .error(tr!("Остановка задачи", "Stopping the task"), error);
                 }
             }
             Update::Request(request) => self.chat_asks(project, id, request),
@@ -1082,10 +1106,14 @@ impl Model {
                 requests.retain(|pending| pending.request.id != request);
             }
             Update::Cleared => {
-                let text = "Контекст очищен: дальше чат не помнит того, что было выше.";
+                let text = tr!(
+                    "Контекст очищен: дальше чат не помнит того, что было выше.",
+                    "The context is cleared: from here on the chat does not remember what \
+                     was above."
+                );
                 chats.add_item(project, id, Item::new(ItemKind::Info, text));
             }
-            Update::Refused(error) => self.toasts.error("Чат", error),
+            Update::Refused(error) => self.toasts.error(tr!("Чат", "Chat"), error),
             Update::Done {
                 error: Some(error), ..
             } if error.contains(LOST_SESSION) => {
@@ -1317,7 +1345,7 @@ impl Model {
         if let Some(error) = error {
             chats.add_error(project, id, error);
         } else if aborted {
-            chats.add_item(project, id, Item::new(ItemKind::Info, STOPPED));
+            chats.add_item(project, id, Item::new(ItemKind::Info, stopped()));
         } else if !text.trim().is_empty() {
             chats.add_item(project, id, Item::new(ItemKind::Assistant, text));
         }
@@ -1412,8 +1440,12 @@ impl Model {
         if std::mem::take(&mut rt.lost_session)
             && let Some(message) = rt.unanswered.take()
         {
-            let text = "Программа больше не хранит этот разговор, поэтому начат новый: того, что \
-                        было выше, чат не помнит.";
+            let text = tr!(
+                "Программа больше не хранит этот разговор, поэтому начат новый: того, что \
+                        было выше, чат не помнит.",
+                "The program no longer keeps this conversation, so a new one has begun: the \
+                 chat does not remember what was above."
+            );
             self.chats
                 .add_item(project, id, Item::new(ItemKind::Info, text));
             self.start_session(project, id);
@@ -1425,12 +1457,15 @@ impl Model {
         match result {
             Ok(end) if end.cancelled => {
                 self.chats
-                    .add_item(project, id, Item::new(ItemKind::Info, STOPPED));
+                    .add_item(project, id, Item::new(ItemKind::Info, stopped()));
             }
             Ok(end) => {
                 let code = end.exit_code.map_or("?".into(), |code| code.to_string());
                 let text = if errors.is_empty() {
-                    format!("Программа чата завершилась с кодом {code} без ответа.")
+                    trf!(
+                        "Программа чата завершилась с кодом {code} без ответа.",
+                        "The chat program exited with code {code} without a response."
+                    )
                 } else {
                     errors
                 };
@@ -1438,7 +1473,7 @@ impl Model {
             }
             Err(e) => {
                 self.chats.add_error(project, id, e.to_string());
-                self.toasts.error("Чат", e);
+                self.toasts.error(tr!("Чат", "Chat"), e);
             }
         }
         self.chats.return_queue(id);
@@ -1475,7 +1510,11 @@ impl Model {
         if self.viewer.active != Tab::Chat(id.to_string())
             && let Some(chat) = self.chats.get(id)
         {
-            let text = format!("Чат «{}» ждёт вашего ответа", chat.title);
+            let text = trf!(
+                "Чат «{}» ждёт вашего ответа",
+                "Chat “{}” is waiting for your answer",
+                chat.title
+            );
             self.toasts.warning(text);
         }
     }
@@ -1547,7 +1586,11 @@ impl Model {
             return;
         };
         if chat.items.is_empty() {
-            let first_line = message.text.lines().next().unwrap_or("Изображение");
+            let first_line = message
+                .text
+                .lines()
+                .next()
+                .unwrap_or(tr!("Изображение", "Image"));
             chat.title = shorten(first_line, MAX_TITLE_CHARS);
         }
         self.chats.add_item(project, id, item);
@@ -1611,7 +1654,7 @@ impl Model {
         for (project, id) in running {
             self.chats.end_answer(&project, &id);
             self.chats
-                .add_item(&project, &id, Item::new(ItemKind::Info, STOPPED));
+                .add_item(&project, &id, Item::new(ItemKind::Info, stopped()));
             self.chats.save(&project);
         }
     }

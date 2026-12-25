@@ -61,7 +61,10 @@ pub fn branches(ui: &mut Ui, git: &Git, shown: Option<&str>) -> Option<String> {
         .max_height(height)
         .min_scrolled_height(height);
     area.show(ui, |ui| {
-        for (title, remote) in [("Локальные", false), ("Удалённые", true)] {
+        for (title, remote) in [
+            (tr!("Локальные", "Local"), false),
+            (tr!("Удалённые", "Remote"), true),
+        ] {
             let group = || git.branches.iter().filter(|b| b.remote == remote);
             menu_title(ui, &format!("{title}: {}", group().count()));
             for branch in group() {
@@ -94,7 +97,11 @@ pub fn branches(ui: &mut Ui, git: &Git, shown: Option<&str>) -> Option<String> {
                 let left = rect.left() + 30.0;
                 let name = line(ui, &branch.name, font, TEXT_BRIGHT, right - left - 8.0);
                 draw_line(ui.painter(), left, y, name);
-                let hint = format!("Показать историю ветки {}", branch.name);
+                let hint = trf!(
+                    "Показать историю ветки {}",
+                    "Show the history of branch {}",
+                    branch.name
+                );
                 if response.on_hover_text(hint).clicked() {
                     chosen = Some(branch.full.clone());
                 }
@@ -166,8 +173,15 @@ impl HistoryView {
         area(ui, "change-bar", bar.shrink2(vec2(8.0, 0.0)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if file.kind != GitStatusKind::Deleted {
-                    let button = Button::icon(icons::FILE, "Открыть файл целиком").small();
-                    let hint = "Открыть файл целиком, каким он стал сейчас";
+                    let button = Button::icon(
+                        icons::FILE,
+                        tr!("Открыть файл целиком", "Open the whole file"),
+                    )
+                    .small();
+                    let hint = tr!(
+                        "Открыть файл целиком, каким он стал сейчас",
+                        "Open the whole file as it is now"
+                    );
                     open = button.hint(ui, hint).clicked();
                 }
                 if let Some((added, removed)) = file.lines {
@@ -179,8 +193,12 @@ impl HistoryView {
                     }
                 }
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let button = Button::text("Коммиты").with_icon(icons::CHEVRON_LEFT);
-                    back = button.small().hint(ui, "Вернуться к коммитам").clicked();
+                    let button =
+                        Button::text(tr!("Коммиты", "Commits")).with_icon(icons::CHEVRON_LEFT);
+                    back = button
+                        .small()
+                        .hint(ui, tr!("Вернуться к коммитам", "Back to the commits"))
+                        .clicked();
                     let color = git_color(Some(file.kind)).unwrap_or(TEXT);
                     let path = RichText::new(&file.path).size(12.0).color(color);
                     ui.add(Label::new(path).truncate())
@@ -190,10 +208,15 @@ impl HistoryView {
         });
         let mut body = full.with_min_y(bar.bottom());
         let remark = match &change.patch {
-            Some(Ok(patch)) if patch.only_line_ends => {
-                Some("Текст тот же: изменились только концы строк (Windows или Unix).")
-            }
-            Some(Ok(patch)) if patch.cut => Some("Изменений очень много: показаны не полностью."),
+            Some(Ok(patch)) if patch.only_line_ends => Some(tr!(
+                "Текст тот же: изменились только концы строк (Windows или Unix).",
+                "The text is the same: only the line endings have changed (Windows or \
+                     Unix)."
+            )),
+            Some(Ok(patch)) if patch.cut => Some(tr!(
+                "Изменений очень много: показаны не полностью.",
+                "There are too many changes: not all of them are shown."
+            )),
             _ => None,
         };
         if let Some(remark) = remark {
@@ -205,24 +228,32 @@ impl HistoryView {
             draw_line(ui.painter(), notice.left() + 10.0, notice.center().y, text);
         }
         area(ui, "change-body", body, |ui| match &change.patch {
-            None => empty_state(ui, "Загрузка…", |_| {}),
+            None => empty_state(ui, tr!("Загрузка…", "Loading…"), |_| {}),
             Some(Err(error)) => empty_state(ui, "", |ui| {
                 ui.colored_label(RED, error);
             }),
             Some(Ok(patch)) if patch.binary => {
                 empty_state(
                     ui,
-                    "Это не текстовый файл — показать изменения нельзя.",
+                    tr!(
+                        "Это не текстовый файл — показать изменения нельзя.",
+                        "This is not a text file, so its changes cannot be shown."
+                    ),
                     |_| {},
                 );
             }
             Some(Ok(patch)) if patch.rows.is_empty() => {
                 let text = match &file.renamed_from {
-                    Some(from) => format!("Файл переименован, содержимое то же.\nРаньше: {from}"),
-                    None if file.kind == GitStatusKind::Modified => {
-                        "Содержимое то же: изменились только права файла.".into()
-                    }
-                    None => "Файл пустой.".into(),
+                    Some(from) => trf!(
+                        "Файл переименован, содержимое то же.\nРаньше: {from}",
+                        "The file was renamed, its content is the same.\nBefore: {from}"
+                    ),
+                    None if file.kind == GitStatusKind::Modified => tr!(
+                        "Содержимое то же: изменились только права файла.",
+                        "The content is the same: only the file permissions have changed."
+                    )
+                    .into(),
+                    None => tr!("Файл пустой.", "The file is empty.").into(),
                 };
                 empty_state(ui, &text, |_| {});
             }
@@ -239,7 +270,7 @@ impl HistoryView {
                 };
                 let view = LineView {
                     id: Id::unique(("change", hash, &file.path)),
-                    name: "Изменения файла",
+                    name: tr!("Изменения файла", "File changes"),
                     row_height: 19.0,
                     font_size: FONT,
                     numbers: false,
@@ -275,8 +306,8 @@ impl HistoryView {
             ui.set_width(420.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             let question = match remove {
-                true => "Удалить набор?",
-                false => "Применить набор?",
+                true => tr!("Удалить набор?", "Delete the stash?"),
+                false => tr!("Применить набор?", "Apply the stash?"),
             };
             ui.label(
                 RichText::new(question)
@@ -285,24 +316,39 @@ impl HistoryView {
             );
             ui.add(Label::new(RichText::new(&title).size(12.5)).wrap());
             let text = match remove {
-                true => "Отложенные изменения будут удалены навсегда. Вернуть их не получится.",
+                true => tr!(
+                    "Отложенные изменения будут удалены навсегда. Вернуть их не получится.",
+                    "The stashed changes will be deleted forever. They cannot be brought \
+                     back."
+                ),
                 false => {
-                    "Изменения набора попадут в рабочие файлы проекта. Сам набор останется в \
+                    tr!(
+                        "Изменения набора попадут в рабочие файлы проекта. Сам набор останется в \
                      списке. Если файлы с тех пор менялись, git может отказаться или оставить \
-                     конфликты."
+                     конфликты.",
+                        "The changes of the stash will go into the working files of the \
+                         project. The stash itself will stay in the list. If the files have \
+                         changed since then, git may refuse or leave conflicts."
+                    )
                 }
             };
             ui.add(Label::new(RichText::new(text).size(12.0).color(TEXT_DIM)).wrap());
             let mut answer = None;
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let yes = match remove {
-                    true => Button::text("Удалить набор").color(RED).outlined(),
-                    false => Button::text("Применить набор").primary(),
+                    true => Button::text(tr!("Удалить набор", "Delete stash"))
+                        .color(RED)
+                        .outlined(),
+                    false => Button::text(tr!("Применить набор", "Apply stash")).primary(),
                 };
                 if yes.show(ui).clicked() {
                     answer = Some(true);
                 }
-                if Button::text("Отмена").outlined().show(ui).clicked() {
+                if Button::text(tr!("Отмена", "Cancel"))
+                    .outlined()
+                    .show(ui)
+                    .clicked()
+                {
                     answer = Some(false);
                 }
             });
@@ -351,8 +397,10 @@ impl HistoryView {
                             ui.set_width(width);
                             ui.add(Label::new(subject.color(TEXT_BRIGHT)).wrap());
                         });
-                        let button = Button::icon(icons::X, "Закрыть коммит").small();
-                        close = button.hint(ui, "Закрыть").clicked();
+                        let button =
+                            Button::icon(icons::X, tr!("Закрыть коммит", "Close the commit"))
+                                .small();
+                        close = button.hint(ui, tr!("Закрыть", "Close")).clicked();
                     });
                     if !commit.body.is_empty() {
                         ui.add(Label::new(RichText::new(&commit.body).size(12.5)).wrap());
@@ -372,29 +420,49 @@ impl HistoryView {
                     ui.horizontal(|ui| {
                         let short = commit.hash.get(..10).unwrap_or(&commit.hash);
                         ui.label(RichText::new(short).font(theme::mono(12.0)).color(TEXT_DIM));
-                        let copy = Button::icon(icons::COPY, "Копировать номер коммита").small();
-                        if copy.hint(ui, "Копировать номер коммита").clicked()
+                        let copy = Button::icon(
+                            icons::COPY,
+                            tr!("Копировать номер коммита", "Copy the commit hash"),
+                        )
+                        .small();
+                        if copy
+                            .hint(ui, tr!("Копировать номер коммита", "Copy the commit hash"))
+                            .clicked()
                         {
                             ui.ctx().copy_text(commit.hash.clone());
                         }
                         if commit.parents.len() > 1 && !git.shows_stashes() {
-                            let text = RichText::new("слияние").size(11.5).color(TEXT_DIM);
-                            ui.label(text)
-                                .on_hover_text("Показано, что изменилось в основной ветке");
+                            let text = RichText::new(tr!("слияние", "merge"))
+                                .size(11.5)
+                                .color(TEXT_DIM);
+                            ui.label(text).on_hover_text(tr!(
+                                "Показано, что изменилось в основной ветке",
+                                "Shows what has changed in the main branch"
+                            ));
                         }
                     });
                     if git.shows_stashes() {
                         ui.horizontal(|ui| {
                             let busy = git.history.acting;
-                            let apply = Button::text("Применить").small().primary();
-                            let hint = "Вернуть эти изменения в рабочие файлы. Набор останется";
+                            let apply = Button::text(tr!("Применить", "Apply")).small().primary();
+                            let hint = tr!(
+                                "Вернуть эти изменения в рабочие файлы. Набор останется",
+                                "Bring these changes back to the working files. The stash \
+                                 will stay"
+                            );
                             if apply.busy(busy).enabled(!busy).hint(ui, hint).clicked() {
                                 ask = Some(false);
                             }
-                            let remove = Button::text("Удалить").small().outlined().color(RED);
+                            let remove = Button::text(tr!("Удалить", "Delete"))
+                                .small()
+                                .outlined()
+                                .color(RED);
                             if remove
                                 .enabled(!busy)
-                                .hint(ui, "Удалить набор навсегда")
+                                .hint(
+                                    ui,
+                                    tr!("Удалить набор навсегда", "Delete the stash forever"),
+                                )
                                 .clicked()
                             {
                                 ask = Some(true);
@@ -420,12 +488,12 @@ impl HistoryView {
             ui.add_space(6.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             match changes {
-                Changes::Loading => menu_title(ui, "Загрузка…"),
+                Changes::Loading => menu_title(ui, tr!("Загрузка…", "Loading…")),
                 Changes::Failed(error) => {
                     ui.add(Label::new(RichText::new(error).color(RED)).wrap());
                 }
                 Changes::Ready(files, _) if files.is_empty() => {
-                    menu_title(ui, "Файлы не менялись");
+                    menu_title(ui, tr!("Файлы не менялись", "No files were changed"));
                 }
                 Changes::Ready(files, rows) => {
                     menu_title(ui, &totals(files));
@@ -616,11 +684,15 @@ fn numbers(ui: &Ui, row: &PatchRow, columns: [f32; 2], rect: Rect) {
 
 fn about(file: &ChangedFile) -> String {
     let kind = match (&file.renamed_from, file.kind) {
-        (Some(from), _) => format!("Переименован из {from}"),
-        (_, GitStatusKind::Added) => "Добавлен".into(),
-        (_, GitStatusKind::Untracked) => "Новый файл, которого не было в git".into(),
-        (_, GitStatusKind::Deleted) => "Удалён".into(),
-        _ => "Изменён".into(),
+        (Some(from), _) => trf!("Переименован из {from}", "Renamed from {from}"),
+        (_, GitStatusKind::Added) => tr!("Добавлен", "Added").into(),
+        (_, GitStatusKind::Untracked) => tr!(
+            "Новый файл, которого не было в git",
+            "A new file that was not in git"
+        )
+        .into(),
+        (_, GitStatusKind::Deleted) => tr!("Удалён", "Deleted").into(),
+        _ => tr!("Изменён", "Modified").into(),
     };
     format!("{}\n{kind}", file.path)
 }
@@ -630,8 +702,9 @@ fn totals(files: &[ChangedFile]) -> String {
     let (added, removed) = lines.fold((0, 0), |sum, (added, removed)| {
         (sum.0 + added as usize, sum.1 + removed as usize)
     });
-    format!(
+    trf!(
         "Изменено файлов: {} · строк +{} −{}",
+        "Files changed: {} · lines +{} −{}",
         with_spaces(files.len()),
         with_spaces(added),
         with_spaces(removed)
@@ -639,23 +712,27 @@ fn totals(files: &[ChangedFile]) -> String {
 }
 
 /// How what `git stash` has put aside is called.
-pub const STASHES_TITLE: &str = "Отложенное (stash)";
+pub fn stashes_title() -> &'static str {
+    tr!("Отложенное (stash)", "Stashes")
+}
 
 fn bar(ui: &mut Ui, model: &mut Model) {
     let git = &model.git;
     let shown = git.history.branch.clone();
     let stashes = git.shows_stashes();
-    let name = shown.as_ref().map_or("Все ветки", |full| {
-        let branch = git.branches.iter().find(|branch| branch.full == *full);
-        branch.map_or(full, |branch| &branch.name)
-    });
-    let name = if stashes { STASHES_TITLE } else { name };
+    let name = shown
+        .as_ref()
+        .map_or(tr!("Все ветки", "All branches"), |full| {
+            let branch = git.branches.iter().find(|branch| branch.full == *full);
+            branch.map_or(full, |branch| &branch.name)
+        });
+    let name = if stashes { stashes_title() } else { name };
     let button = Button::text(name)
         .with_icon(icons::GIT_BRANCH)
         .tail(icons::CHEVRON_DOWN)
         .max_text(260.0)
         .outlined();
-    let response = button.hint(ui, "Какую ветку показывать");
+    let response = button.hint(ui, tr!("Какую ветку показывать", "Which branch to show"));
     let mut chosen = None;
     Popup::menu(&response).show(|ui| {
         ui.set_width(300.0);
@@ -663,7 +740,7 @@ fn bar(ui: &mut Ui, model: &mut Model) {
         let all = MenuRow {
             icon: Some(icons::GIT_BRANCH),
             checked: shown.is_none(),
-            ..MenuRow::new("Все ветки")
+            ..MenuRow::new(tr!("Все ветки", "All branches"))
         };
         if all.show(ui).clicked() {
             chosen = Some(None);
@@ -671,8 +748,11 @@ fn bar(ui: &mut Ui, model: &mut Model) {
         let aside = MenuRow {
             icon: Some(icons::PACKAGE),
             checked: stashes,
-            hint: "то, что убрано командой git stash",
-            ..MenuRow::new(STASHES_TITLE)
+            hint: tr!(
+                "то, что убрано командой git stash",
+                "what git stash has put aside"
+            ),
+            ..MenuRow::new(stashes_title())
         };
         if aside.show(ui).clicked() {
             chosen = Some(Some(STASHES.to_string()));
@@ -686,13 +766,17 @@ fn bar(ui: &mut Ui, model: &mut Model) {
         }
     });
     let log = git.history_log();
-    let refresh = Button::icon(icons::REFRESH_CW, "Обновить граф").small();
-    let refresh = refresh.busy(log.loading).hint(ui, "Обновить").clicked();
+    let refresh =
+        Button::icon(icons::REFRESH_CW, tr!("Обновить граф", "Refresh the graph")).small();
+    let refresh = refresh
+        .busy(log.loading)
+        .hint(ui, tr!("Обновить", "Refresh"))
+        .clicked();
     let more = if log.has_more { "+" } else { "" };
     let what = if stashes {
-        "наборов"
+        tr!("наборов", "stashes")
     } else {
-        "коммитов"
+        tr!("коммитов", "commits")
     };
     let count = format!("{what}: {}{more}", with_spaces(log.commits.len()));
     ui.label(RichText::new(count).size(11.5).color(TEXT_DIM));
@@ -711,11 +795,14 @@ fn commits(ui: &mut Ui, model: &Model) -> Option<Choice> {
     if log.commits.is_empty() {
         let text = match &log.error {
             Some(error) => error.as_str(),
-            None if log.loading => "Загрузка…",
+            None if log.loading => tr!("Загрузка…", "Loading…"),
             None if git.shows_stashes() => {
-                "Отложенных изменений нет. Они появляются после команды git stash."
+                tr!(
+                    "Отложенных изменений нет. Они появляются после команды git stash.",
+                    "There are no stashed changes. They appear after the git stash command."
+                )
             }
-            None => "Коммитов пока нет",
+            None => tr!("Коммитов пока нет", "No commits yet"),
         };
         empty_state(ui, text, |_| {});
         return None;

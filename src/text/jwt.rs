@@ -34,7 +34,10 @@ pub fn claims(header_value: &str, now: i64) -> Option<Vec<(String, String)>> {
     };
     let mut list = Vec::new();
     if let Some(algorithm) = head.get("alg") {
-        list.push(("алгоритм подписи".to_string(), shown(algorithm)));
+        list.push((
+            tr!("алгоритм подписи", "signature algorithm").to_string(),
+            shown(algorithm),
+        ));
     }
     for (name, value) in &payload {
         let moment = value
@@ -42,9 +45,9 @@ pub fn claims(header_value: &str, now: i64) -> Option<Vec<(String, String)>> {
             .filter(|_| ["exp", "iat", "nbf", "auth_time"].contains(&name.as_str()));
         let value = match moment {
             Some(at) if name == "exp" && at <= now => {
-                format!("{} — срок истёк", time::date_time(at))
+                trf!("{} — срок истёк", "{} — expired", time::date_time(at))
             }
-            Some(at) if name == "exp" => format!("{} — действует", time::date_time(at)),
+            Some(at) if name == "exp" => trf!("{} — действует", "{} — valid", time::date_time(at)),
             Some(at) => time::date_time(at),
             None => shown(value),
         };

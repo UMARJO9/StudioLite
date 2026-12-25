@@ -72,7 +72,11 @@ impl Adb {
             }
         }
         Err(AppError::Mirror(
-            "не удалось узнать размер экрана устройства".into(),
+            tr!(
+                "не удалось узнать размер экрана устройства",
+                "could not get the size of the device screen"
+            )
+            .into(),
         ))
     }
 }
@@ -164,7 +168,7 @@ fn decode(pieces: mpsc::Receiver<Piece>, shared: Arc<Shared>, events: Channel<Ev
                     Ok(Err(e)) => e.to_string(),
                     _ => {
                         decoder = Decoder::new();
-                        "сбой декодера".to_string()
+                        tr!("сбой декодера", "decoder failure").to_string()
                     }
                 };
                 *shared.failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
@@ -192,7 +196,10 @@ async fn record(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd.spawn().map_err(|e| format!("adb: {e}"))?;
-    let mut output = child.stdout.take().ok_or("adb: нет вывода")?;
+    let mut output = child
+        .stdout
+        .take()
+        .ok_or(tr!("adb: нет вывода", "adb: no output"))?;
     let started = Instant::now();
     let _ = pieces.send(Piece::Start);
     shared.waiting.store(0, Ordering::Relaxed);
@@ -212,8 +219,9 @@ async fn record(
                 .take();
             return match failure {
                 // Not one picture of this recording could be shown.
-                Some(reason) if shared.decoded.load(Ordering::Relaxed) == 0 => Err(format!(
-                    "видео этого устройства не удалось раскодировать ({reason})"
+                Some(reason) if shared.decoded.load(Ordering::Relaxed) == 0 => Err(trf!(
+                    "видео этого устройства не удалось раскодировать ({reason})",
+                    "could not decode the video from this device ({reason})"
                 )),
                 _ => Ok(()),
             };
@@ -247,7 +255,11 @@ async fn record(
     }
     let errors = errors.trim();
     Err(match errors.is_empty() {
-        true => "устройство не передаёт видео экрана".to_string(),
+        true => tr!(
+            "устройство не передаёт видео экрана",
+            "the device sends no video of its screen"
+        )
+        .to_string(),
         false => errors.lines().last().unwrap_or(errors).to_string(),
     })
 }

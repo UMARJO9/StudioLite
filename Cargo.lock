@@ -3354,6 +3354,7 @@ dependencies = [
  "rusty_h264-decoder",
  "serde",
  "serde_json",
+ "sys-locale",
  "thiserror 2.0.24",
  "tokio",
  "tokio-rustls",

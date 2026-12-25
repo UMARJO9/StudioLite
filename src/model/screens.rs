@@ -195,10 +195,18 @@ impl Model {
     /// Why measuring cannot start, or None if it can.
     pub fn screens_blocked(&self) -> Option<&'static str> {
         match self.devices.selected().map(|device| device.state) {
-            None => Some("Выберите устройство"),
-            Some(DeviceState::Stopped) => Some("Сначала запустите эмулятор"),
-            Some(DeviceState::Unauthorized) => Some("Подтвердите отладку по USB на устройстве"),
-            Some(DeviceState::Offline) => Some("Устройство не в сети"),
+            None => Some(tr!("Выберите устройство", "Choose a device")),
+            Some(DeviceState::Stopped) => Some(tr!(
+                "Сначала запустите эмулятор",
+                "Start the emulator first"
+            )),
+            Some(DeviceState::Unauthorized) => Some(tr!(
+                "Подтвердите отладку по USB на устройстве",
+                "Allow USB debugging on the device"
+            )),
+            Some(DeviceState::Offline) => {
+                Some(tr!("Устройство не в сети", "The device is offline"))
+            }
             Some(DeviceState::Online) => None,
         }
     }
@@ -245,7 +253,7 @@ impl Model {
                     if screens.run == run {
                         screens.state = State::Off;
                     }
-                    model.toasts.error("Экраны", e);
+                    model.toasts.error(tr!("Экраны", "Screens"), e);
                 }
             }
         });
@@ -387,10 +395,11 @@ impl Model {
         self.jobs.spawn(work, |model, result| {
             model.screens.installing = false;
             match result {
-                Ok(()) => model
-                    .toasts
-                    .success("Помощник добавлен. Запустите приложение через Run"),
-                Err(e) => model.toasts.error("Экраны", e),
+                Ok(()) => model.toasts.success(tr!(
+                    "Помощник добавлен. Запустите приложение через Run",
+                    "The helper is added. Start the app with Run"
+                )),
+                Err(e) => model.toasts.error(tr!("Экраны", "Screens"), e),
             }
             model.check_helper();
             model.refresh_tree();

@@ -77,16 +77,23 @@ impl RulesWindow {
             };
             Frame::new().inner_margin(margin).show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let title = RichText::new("Подмена ответов");
+                    let title = RichText::new(tr!("Подмена ответов", "Response mocking"));
                     ui.label(title.font(theme::bold(16.0)).color(TEXT_BRIGHT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let button = Button::icon(icons::X, "Закрыть правила").small();
-                        close = button.hint(ui, "Закрыть").clicked();
+                        let button =
+                            Button::icon(icons::X, tr!("Закрыть правила", "Close the rules"))
+                                .small();
+                        close = button.hint(ui, tr!("Закрыть", "Close")).clicked();
                     });
                 });
-                let text = "Приложение получит ваш ответ вместо ответа сервера, задержку или \
+                let text = tr!(
+                    "Приложение получит ваш ответ вместо ответа сервера, задержку или \
                             обрыв связи. Действует на запросы, содержимое которых видно: HTTP \
-                            и расшифрованный HTTPS.";
+                            и расшифрованный HTTPS.",
+                    "The app will get your response instead of the server's, a delay or a \
+                     dropped connection. Works for requests whose content is visible: HTTP \
+                     and decrypted HTTPS."
+                );
                 ui.add(Label::new(RichText::new(text).size(12.0).color(TEXT_DIM)).wrap());
             });
             let y = ui.min_rect().bottom();
@@ -107,8 +114,12 @@ impl RulesWindow {
                     Some(rule) => editor(ui, rule),
                     None => empty_state(
                         ui,
-                        "Правил пока нет. Добавьте новое или нажмите правой кнопкой на запрос \
+                        tr!(
+                            "Правил пока нет. Добавьте новое или нажмите правой кнопкой на запрос \
                          в списке — «Подменить ответ…».",
+                            "No rules yet. Add one, or right-click a request in the list \
+                             and choose “Mock the response…”."
+                        ),
                         |_| {},
                     ),
                 },
@@ -148,12 +159,12 @@ impl RulesWindow {
                 }
                 let y = rect.center().y;
                 let toggle = rect.with_max_x(rect.left() + 34.0);
-                let name = format!("Включить: {title}");
+                let name = trf!("Включить: {title}", "Turn on: {title}");
                 let on = area(ui, &format!("rule-on-{index}"), toggle.shrink(6.0), |ui| {
                     let button = Button::icon(icons::CHECK, &name).small().on(rule.enabled);
                     let hint = match rule.enabled {
-                        true => "Правило включено",
-                        false => "Правило выключено",
+                        true => tr!("Правило включено", "The rule is on"),
+                        false => tr!("Правило выключено", "The rule is off"),
                     };
                     button.hint(ui, hint).clicked()
                 });
@@ -161,10 +172,12 @@ impl RulesWindow {
                     rule.enabled = !rule.enabled;
                 }
                 let bin = rect.with_min_x(rect.right() - 32.0);
-                let name = format!("Удалить: {title}");
+                let name = trf!("Удалить: {title}", "Delete: {title}");
                 let delete = area(ui, &format!("rule-del-{index}"), bin.shrink(6.0), |ui| {
                     let button = Button::icon(icons::TRASH_2, &name).small();
-                    button.hint(ui, "Удалить правило").clicked()
+                    button
+                        .hint(ui, tr!("Удалить правило", "Delete the rule"))
+                        .clicked()
                 });
                 if delete {
                     remove = Some(index);
@@ -188,7 +201,7 @@ impl RulesWindow {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(10.0);
-            let add = Button::text("Добавить правило").with_icon(icons::PLUS);
+            let add = Button::text(tr!("Добавить правило", "Add a rule")).with_icon(icons::PLUS);
             if add.outlined().show(ui).clicked() {
                 rules.push(Rule::default());
                 self.selected = rules.len() - 1;
@@ -201,13 +214,13 @@ impl RulesWindow {
 fn about(rule: &Rule) -> String {
     let delay = match rule.delay_ms {
         0 => String::new(),
-        ms => format!(" · задержка {ms} мс"),
+        ms => trf!(" · задержка {ms} мс", " · {ms} ms delay"),
     };
     match rule.action {
-        Action::Respond => format!("ответ {}{delay}", rule.status),
-        Action::Fail => format!("обрыв связи{delay}"),
-        Action::Pass if rule.delay_ms == 0 => "ничего не меняет".into(),
-        Action::Pass => format!("задержка {} мс", rule.delay_ms),
+        Action::Respond => trf!("ответ {}{delay}", "response {}{delay}", rule.status),
+        Action::Fail => trf!("обрыв связи{delay}", "dropped connection{delay}"),
+        Action::Pass if rule.delay_ms == 0 => tr!("ничего не меняет", "changes nothing").into(),
+        Action::Pass => trf!("задержка {} мс", "{} ms delay", rule.delay_ms),
     }
 }
 
@@ -237,38 +250,53 @@ fn editor(ui: &mut Ui, rule: &mut Rule) {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 5.0;
             let name = ui.label(
-                RichText::new("Адрес содержит")
+                RichText::new(tr!("Адрес содержит", "The address contains"))
                     .size(12.0)
                     .color(TEXT_BRIGHT),
             );
             let edit = TextEdit::singleline(&mut rule.pattern)
-                .hint_text("api.shop.com/cart  или  */users/*/orders")
+                .hint_text(tr!(
+                    "api.shop.com/cart  или  */users/*/orders",
+                    "api.shop.com/cart  or  */users/*/orders"
+                ))
                 .margin(vec2(7.0, 5.0))
                 .desired_width(f32::INFINITY);
             ui.add(edit).labelled_by(name.id);
-            let text = "Любая часть адреса; * заменяет что угодно. Регистр не важен.";
+            let text = tr!(
+                "Любая часть адреса; * заменяет что угодно. Регистр не важен.",
+                "Any part of the address; * stands for anything. Case does not matter."
+            );
             ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
             ui.add_space(4.0);
 
-            label(ui, "Метод");
+            label(ui, tr!("Метод", "Method"));
             let methods = ["", "GET", "POST", "PUT", "PATCH", "DELETE"];
             let current = rule.method.trim().to_uppercase();
             let known = methods.iter().position(|method| *method == current);
             let options: Vec<(usize, &str)> = methods
                 .iter()
                 .enumerate()
-                .map(|(index, method)| (index, if index == 0 { "Любой" } else { method }))
+                .map(|(index, method)| {
+                    (
+                        index,
+                        if index == 0 {
+                            tr!("Любой", "Any")
+                        } else {
+                            method
+                        },
+                    )
+                })
                 .collect();
             if let Some(index) = choice(ui, &options, known.unwrap_or(usize::MAX)) {
                 rule.method = methods[index].into();
             }
             ui.add_space(4.0);
 
-            label(ui, "Что делать");
+            label(ui, tr!("Что делать", "What to do"));
             let actions = [
-                (Action::Respond, "Свой ответ"),
-                (Action::Pass, "Только задержка"),
-                (Action::Fail, "Оборвать связь"),
+                (Action::Respond, tr!("Свой ответ", "Own response")),
+                (Action::Pass, tr!("Только задержка", "Delay only")),
+                (Action::Fail, tr!("Оборвать связь", "Drop the connection")),
             ];
             if let Some(action) = choice(ui, &actions, rule.action) {
                 rule.action = action;
@@ -276,14 +304,22 @@ fn editor(ui: &mut Ui, rule: &mut Rule) {
             ui.add_space(4.0);
 
             ui.horizontal(|ui| {
-                let name = ui.label(RichText::new("Задержка, мс").size(12.0).color(TEXT_BRIGHT));
+                let name = ui.label(
+                    RichText::new(tr!("Задержка, мс", "Delay, ms"))
+                        .size(12.0)
+                        .color(TEXT_BRIGHT),
+                );
                 let delay = DragValue::new(&mut rule.delay_ms)
                     .range(0..=120_000)
                     .speed(20);
                 ui.add(delay).labelled_by(name.id);
                 if rule.action == Action::Respond {
                     ui.add_space(14.0);
-                    let name = ui.label(RichText::new("Код ответа").size(12.0).color(TEXT_BRIGHT));
+                    let name = ui.label(
+                        RichText::new(tr!("Код ответа", "Status code"))
+                            .size(12.0)
+                            .color(TEXT_BRIGHT),
+                    );
                     let status = DragValue::new(&mut rule.status).range(200..=599);
                     ui.add(status).labelled_by(name.id);
                     for code in [200, 401, 404, 500] {
@@ -300,7 +336,7 @@ fn editor(ui: &mut Ui, rule: &mut Rule) {
             }
             ui.add_space(4.0);
             let name = ui.label(
-                RichText::new("Тип содержимого")
+                RichText::new(tr!("Тип содержимого", "Content type"))
                     .size(12.0)
                     .color(TEXT_BRIGHT),
             );
@@ -309,7 +345,11 @@ fn editor(ui: &mut Ui, rule: &mut Rule) {
                 .desired_width(f32::INFINITY);
             ui.add(edit).labelled_by(name.id);
             ui.add_space(4.0);
-            let name = ui.label(RichText::new("Тело ответа").size(12.0).color(TEXT_BRIGHT));
+            let name = ui.label(
+                RichText::new(tr!("Тело ответа", "Response body"))
+                    .size(12.0)
+                    .color(TEXT_BRIGHT),
+            );
             let edit = TextEdit::multiline(&mut rule.body)
                 .font(theme::mono(12.0))
                 .hint_text("{ \"items\": [] }")
@@ -328,9 +368,12 @@ pub fn speed(ui: &mut Ui, model: &mut Model) {
         true => icons::WIFI_OFF,
         false => icons::GAUGE,
     };
-    let hint = "Скорость сети для устройства: проверить приложение на плохой связи";
+    let hint = tr!(
+        "Скорость сети для устройства: проверить приложение на плохой связи",
+        "Network speed for the device: test the app on a poor connection"
+    );
     let button = match shaping.is_off() {
-        true => Button::icon(icon, "Скорость сети").small(),
+        true => Button::icon(icon, tr!("Скорость сети", "Network speed")).small(),
         false => Button::text(shaping.name())
             .with_icon(icon)
             .small()
@@ -341,8 +384,8 @@ pub fn speed(ui: &mut Ui, model: &mut Model) {
     let mut chosen = None;
     Popup::menu(&response).show(|ui| {
         ui.set_width(250.0);
-        menu_title(ui, "Скорость сети");
-        for (title, about, preset) in Shaping::PRESETS {
+        menu_title(ui, tr!("Скорость сети", "Network speed"));
+        for (title, about, preset) in Shaping::presets() {
             let row = MenuRow {
                 checked: preset == shaping,
                 hint: about,

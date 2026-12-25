@@ -184,12 +184,12 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
 /// How a task ended, in a word or two.
 pub fn ending(outcome: Outcome, duration_ms: Option<u64>) -> String {
     let word = match outcome {
-        Outcome::Done => "Завершено",
-        Outcome::Failed => "Завершено с ошибкой",
-        Outcome::Stopped => return "Остановлено".into(),
+        Outcome::Done => tr!("Завершено", "Completed"),
+        Outcome::Failed => tr!("Завершено с ошибкой", "Failed"),
+        Outcome::Stopped => return tr!("Остановлено", "Stopped").into(),
     };
     match duration_ms {
-        Some(ms) => format!("{word} за {}", time::duration(ms)),
+        Some(ms) => trf!("{word} за {}", "{word} in {}", time::duration(ms)),
         None => word.into(),
     }
 }
@@ -201,9 +201,21 @@ pub fn count(kinds: impl Iterator<Item = Kind>) -> String {
         counts[kind as usize] += 1;
     }
     let words = [
-        ("агент", "агента", "агентов"),
-        ("команда", "команды", "команд"),
-        ("задача", "задачи", "задач"),
+        (
+            tr!("агент", "agent"),
+            tr!("агента", "agents"),
+            tr!("агентов", "agents"),
+        ),
+        (
+            tr!("команда", "command"),
+            tr!("команды", "commands"),
+            tr!("команд", "commands"),
+        ),
+        (
+            tr!("задача", "task"),
+            tr!("задачи", "tasks"),
+            tr!("задач", "tasks"),
+        ),
     ];
     let parts = counts.iter().zip(words).filter(|(count, _)| **count > 0);
     let parts: Vec<String> = parts

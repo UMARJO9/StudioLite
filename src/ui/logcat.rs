@@ -26,13 +26,31 @@ const FONT: f32 = 12.0;
 /// Width of the names of processes when everybody's messages are shown.
 pub const PROCESS: f32 = 170.0;
 
-const LEVELS: [(Level, &str, &str); 5] = [
-    (Level::Verbose, "Verbose", "все сообщения"),
-    (Level::Debug, "Debug", "отладочные и важнее"),
-    (Level::Info, "Info", "обычные и важнее"),
-    (Level::Warning, "Warning", "предупреждения и ошибки"),
-    (Level::Error, "Error", "только ошибки"),
-];
+fn levels() -> [(Level, &'static str, &'static str); 5] {
+    [
+        (
+            Level::Verbose,
+            "Verbose",
+            tr!("все сообщения", "all messages"),
+        ),
+        (
+            Level::Debug,
+            "Debug",
+            tr!("отладочные и важнее", "debug and above"),
+        ),
+        (
+            Level::Info,
+            "Info",
+            tr!("обычные и важнее", "info and above"),
+        ),
+        (
+            Level::Warning,
+            "Warning",
+            tr!("предупреждения и ошибки", "warnings and errors"),
+        ),
+        (Level::Error, "Error", tr!("только ошибки", "errors only")),
+    ]
+}
 
 fn color(level: Level) -> Color32 {
     match level {
@@ -218,14 +236,18 @@ impl LogcatView {
     fn bar(&mut self, ui: &mut Ui, model: &mut Model) {
         let blocked = model.logcat_blocked();
         if model.logcat.state == State::Off {
-            let start = Button::icon(icons::PLAY, "Читать лог").color(GREEN);
-            let hint = blocked.unwrap_or("Продолжить чтение");
+            let start = Button::icon(icons::PLAY, tr!("Читать лог", "Read the log")).color(GREEN);
+            let hint = blocked.unwrap_or(tr!("Продолжить чтение", "Continue reading"));
             if start.enabled(blocked.is_none()).hint(ui, hint).clicked() {
                 model.resume_logcat();
             }
         } else {
-            let stop = Button::icon(icons::SQUARE, "Остановить чтение").color(RED);
-            if stop.hint(ui, "Остановить чтение").clicked() {
+            let stop =
+                Button::icon(icons::SQUARE, tr!("Остановить чтение", "Stop reading")).color(RED);
+            if stop
+                .hint(ui, tr!("Остановить чтение", "Stop reading"))
+                .clicked()
+            {
                 model.stop_logcat();
             }
         }
@@ -233,21 +255,34 @@ impl LogcatView {
         self.level(ui, model);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let empty = model.logcat.is_empty();
-            let clear = Button::icon(icons::TRASH_2, "Очистить лог").small();
-            let hint = "Очистить список. На устройстве лог остаётся";
+            let clear = Button::icon(icons::TRASH_2, tr!("Очистить лог", "Clear the log")).small();
+            let hint = tr!(
+                "Очистить список. На устройстве лог остаётся",
+                "Clear the list. The log stays on the device"
+            );
             if clear.enabled(!empty).hint(ui, hint).clicked() {
                 model.logcat.clear();
             }
             let listed = !model.logcat.rows.is_empty();
-            let save = Button::icon(icons::SAVE, "Сохранить лог").small();
-            let hint = "Сохранить в файл то, что сейчас в списке";
+            let save = Button::icon(icons::SAVE, tr!("Сохранить лог", "Save the log")).small();
+            let hint = tr!(
+                "Сохранить в файл то, что сейчас в списке",
+                "Save what is in the list now to a file"
+            );
             if save.enabled(listed).hint(ui, hint).clicked() {
                 model.save_log();
             }
-            let end = Button::icon(icons::ARROW_DOWN_TO_LINE, "Следить за логом").small();
+            let end = Button::icon(
+                icons::ARROW_DOWN_TO_LINE,
+                tr!("Следить за логом", "Follow the log"),
+            )
+            .small();
             let hint = match self.at_end {
-                true => "Новые сообщения прокручиваются сами. Чтобы остановить, прокрутите вверх",
-                false => "К последним сообщениям",
+                true => tr!(
+                    "Новые сообщения прокручиваются сами. Чтобы остановить, прокрутите вверх",
+                    "New messages scroll by themselves. To stop them, scroll up"
+                ),
+                false => tr!("К последним сообщениям", "To the latest messages"),
             };
             let following = self.at_end && listed;
             if end.on(following).hint(ui, hint).clicked() {
@@ -259,8 +294,11 @@ impl LogcatView {
 
     fn search(&self, ui: &mut Ui, query: &mut String) {
         if !query.is_empty() {
-            let reset = Button::icon(icons::X, "Очистить поиск").small();
-            if reset.hint(ui, "Очистить поиск").clicked() {
+            let reset = Button::icon(icons::X, tr!("Очистить поиск", "Clear the search")).small();
+            if reset
+                .hint(ui, tr!("Очистить поиск", "Clear the search"))
+                .clicked()
+            {
                 query.clear();
             }
         }
@@ -271,26 +309,38 @@ impl LogcatView {
         let id = Id::unique("logcat-search");
         let search = TextEdit::singleline(query)
             .id(id)
-            .hint_text("Поиск: слово, -лишнее, tag:Имя")
+            .hint_text(tr!(
+                "Поиск: слово, -лишнее, tag:Имя",
+                "Search: word, -exclude, tag:Name"
+            ))
             .margin(vec2(7.0, 4.0))
             .desired_width(width - 20.0);
         let response = ui.add(search);
-        response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Поиск по логу"));
+        response.widget_info(|| {
+            WidgetInfo::labeled(
+                Role::TextInput,
+                true,
+                tr!("Поиск по логу", "Search the log"),
+            )
+        });
         if response.has_focus() && ui.input(|i| i.key_pressed(Key::Escape)) {
             query.clear();
         }
-        response.on_hover_text(
+        response.on_hover_text(tr!(
             "Слова ищутся в тексте и теге, нужны все сразу.\n\
              -слово — без него, \"два слова\" — рядом,\n\
              tag:Имя — только этот тег, -tag:Имя — кроме него.",
-        );
+            "Words are searched for in the text and the tag, all of them are \
+                 needed.\n-word — without it, \"two words\" — side by side,\ntag:Name — \
+                 only this tag, -tag:Name — all but it."
+        ));
     }
 
     fn scope(&mut self, ui: &mut Ui, model: &mut Model) {
         let package = model.logcat.package.as_ref().map(|(name, _)| name.clone());
         let title = match &model.logcat.scope {
-            Scope::Own if package.is_some() => "Моё приложение",
-            Scope::Own | Scope::All => "Все приложения",
+            Scope::Own if package.is_some() => tr!("Моё приложение", "My app"),
+            Scope::Own | Scope::All => tr!("Все приложения", "All apps"),
             Scope::Of(name) => name,
         }
         .to_string();
@@ -298,25 +348,32 @@ impl LogcatView {
             .with_icon(icons::PACKAGE)
             .tail(icons::CHEVRON_DOWN)
             .max_text(170.0);
-        let response = button.outlined().hint(ui, "Чьи сообщения показывать");
+        let response = button.outlined().hint(
+            ui,
+            tr!("Чьи сообщения показывать", "Whose messages to show"),
+        );
         Popup::menu(&response).show(|ui| {
             ui.set_width(300.0);
             let mut picked = None;
             let own = MenuRow {
-                hint: package
-                    .as_deref()
-                    .unwrap_or("имя пока неизвестно: соберите проект один раз"),
+                hint: package.as_deref().unwrap_or(tr!(
+                    "имя пока неизвестно: соберите проект один раз",
+                    "the name is not known yet: build the project once"
+                )),
                 checked: model.logcat.scope == Scope::Own && package.is_some(),
                 enabled: package.is_some(),
-                ..MenuRow::new("Моё приложение")
+                ..MenuRow::new(tr!("Моё приложение", "My app"))
             };
             if own.show(ui).clicked() {
                 picked = Some(Scope::Own);
             }
             let all = MenuRow {
-                hint: "и сама система; слева видно, чьё сообщение",
+                hint: tr!(
+                    "и сама система; слева видно, чьё сообщение",
+                    "and the system itself; the left side shows whose message it is"
+                ),
                 checked: model.logcat.shows_all(),
-                ..MenuRow::new("Все приложения")
+                ..MenuRow::new(tr!("Все приложения", "All apps"))
             };
             if all.show(ui).clicked() {
                 picked = Some(Scope::All);
@@ -324,7 +381,7 @@ impl LogcatView {
             let names = model.logcat.applications();
             if !names.is_empty() {
                 ui.separator();
-                menu_title(ui, "Запущены сейчас");
+                menu_title(ui, tr!("Запущены сейчас", "Running now"));
                 let height = (names.len() as f32 * 28.0).min(280.0);
                 // Otherwise the menu cuts the list short, for it does not know its height.
                 let scroll = ScrollArea::vertical()
@@ -353,17 +410,20 @@ impl LogcatView {
 
     fn level(&mut self, ui: &mut Ui, model: &mut Model) {
         let current = model.logcat.level;
-        let title = LEVELS
+        let title = levels()
             .iter()
             .find(|(level, ..)| *level == current)
             .map_or("Error", |(_, title, _)| title);
         let button = Button::text(title)
             .dot(Some(color(current)))
             .tail(icons::CHEVRON_DOWN);
-        let response = button.outlined().hint(ui, "Какие сообщения показывать");
+        let response = button.outlined().hint(
+            ui,
+            tr!("Какие сообщения показывать", "Which messages to show"),
+        );
         Popup::menu(&response).show(|ui| {
             ui.set_width(230.0);
-            for (level, title, hint) in LEVELS {
+            for (level, title, hint) in levels() {
                 let row = MenuRow {
                     hint,
                     checked: level == current,
@@ -392,27 +452,44 @@ impl LogcatView {
         let mut left_over = rect.right();
         area(ui, "logcat-crash-buttons", buttons, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let hide = Button::icon(icons::X, "Скрыть сообщение о падении").small();
-                if hide.hint(ui, "Скрыть до следующего падения").clicked()
+                let hide = Button::icon(
+                    icons::X,
+                    tr!("Скрыть сообщение о падении", "Hide the crash message"),
+                )
+                .small();
+                if hide
+                    .hint(
+                        ui,
+                        tr!("Скрыть до следующего падения", "Hide until the next crash"),
+                    )
+                    .clicked()
                 {
                     model.logcat.dismiss_crash();
                 }
-                let ask = Button::text("Спросить в чате").small().outlined();
+                let ask = Button::text(tr!("Спросить в чате", "Ask in the chat"))
+                    .small()
+                    .outlined();
                 let ask = ask.with_icon(icons::MESSAGE_SQUARE);
-                let hint = "Новый чат с этой ошибкой; отправите сами";
+                let hint = tr!(
+                    "Новый чат с этой ошибкой; отправите сами",
+                    "A new chat with this error; you send it yourself"
+                );
                 if ask.hint(ui, hint).clicked() {
                     model.ask_about_crash();
                 }
                 if let Some(place) = &place {
                     let text = format!("{}:{}", place.file, place.line);
                     let open = Button::text(&text).small().outlined().max_text(170.0);
-                    let hint = "Открыть это место в коде";
+                    let hint = tr!("Открыть это место в коде", "Open this place in the code");
                     if open.with_icon(icons::FILE_TEXT).hint(ui, hint).clicked() {
                         model.open_log_place(place);
                     }
                 }
-                let show = Button::text("Показать").small().outlined();
-                if show.hint(ui, "Показать в логе").clicked() {
+                let show = Button::text(tr!("Показать", "Show")).small().outlined();
+                if show
+                    .hint(ui, tr!("Показать в логе", "Show in the log"))
+                    .clicked()
+                {
                     self.to_row = model.logcat.row_of_crash();
                 }
                 left_over = ui.cursor().right();
@@ -424,19 +501,19 @@ impl LogcatView {
             return;
         }
         let name = match crash.process.as_str() {
-            "" => "Приложение",
+            "" => tr!("Приложение", "The app"),
             name => name,
         };
         let what = if crash.hangs {
-            "зависло"
+            tr!("зависло", "froze")
         } else {
-            "упало"
+            tr!("упало", "crashed")
         };
         let time = crash
             .time
             .split_once(' ')
             .map_or("", |(_, time)| time.split('.').next().unwrap_or(time));
-        let title = format!("{name} {what} в {time}");
+        let title = trf!("{name} {what} в {time}", "{name} {what} at {time}");
         let response = ui.interact(rect, Id::unique("logcat-crash-text"), Sense::hover());
         response.widget_info(|| WidgetInfo::labeled(Role::Alert, true, &title));
         let title = line(ui, &title, theme::bold(13.0), TEXT_BRIGHT, width);
@@ -467,7 +544,7 @@ impl LogcatView {
             };
             let menu = |ui: &mut Ui, row: usize| {
                 if let Some(place) = view.place(row) {
-                    let title = format!("Открыть {}:{}", place.file, place.line);
+                    let title = trf!("Открыть {}:{}", "Open {}:{}", place.file, place.line);
                     let open = MenuRow {
                         icon: Some(icons::FILE_TEXT),
                         ..MenuRow::new(&title)
@@ -479,12 +556,18 @@ impl LogcatView {
                 }
                 let ask = MenuRow {
                     icon: Some(icons::MESSAGE_SQUARE),
-                    ..MenuRow::new("Спросить об этом в чате")
+                    ..MenuRow::new(tr!("Спросить об этом в чате", "Ask about this in the chat"))
                 };
                 if ask.show(ui).clicked() {
                     if let Some(text) = log.message_of(row) {
                         *todo.borrow_mut() = action(move |model| {
-                            model.ask_about_log("Объясни это сообщение из лога приложения.", &text);
+                            model.ask_about_log(
+                                tr!(
+                                    "Объясни это сообщение из лога приложения.",
+                                    "Explain this message from the app's log."
+                                ),
+                                &text,
+                            );
                         });
                     }
                     ui.close();
@@ -493,8 +576,12 @@ impl LogcatView {
                     return;
                 };
                 for (title, icon, hide) in [
-                    (format!("Только тег {tag}"), icons::LIST_FILTER, false),
-                    (format!("Скрыть тег {tag}"), icons::BAN, true),
+                    (
+                        trf!("Только тег {tag}", "Only tag {tag}"),
+                        icons::LIST_FILTER,
+                        false,
+                    ),
+                    (trf!("Скрыть тег {tag}", "Hide tag {tag}"), icons::BAN, true),
                 ] {
                     let row = MenuRow {
                         icon: Some(icon),
@@ -519,7 +606,7 @@ impl LogcatView {
             };
             let lines = LineView {
                 id: Id::unique("logcat"),
-                name: "Лог",
+                name: tr!("Лог", "Log"),
                 row_height: 18.0,
                 font_size: FONT,
                 numbers: false,
@@ -560,19 +647,39 @@ impl LogcatView {
         ui.painter().rect_filled(rect, 0.0, BG_PANEL);
         let (color, text) = match log.state {
             State::Off if log.device.is_empty() => (TEXT_DIM, String::new()),
-            State::Off => (TEXT_DIM, format!("{} — чтение остановлено", log.device)),
+            State::Off => (
+                TEXT_DIM,
+                trf!(
+                    "{} — чтение остановлено",
+                    "{} — reading is stopped",
+                    log.device
+                ),
+            ),
             _ if log.connected => (GREEN, log.device.clone()),
-            State::Starting => (YELLOW, format!("{} — подключение…", log.device)),
-            State::On if log.trouble.is_empty() => {
-                (YELLOW, format!("{} — жду сообщений…", log.device))
-            }
+            State::Starting => (
+                YELLOW,
+                trf!("{} — подключение…", "{} — connecting…", log.device),
+            ),
+            State::On if log.trouble.is_empty() => (
+                YELLOW,
+                trf!(
+                    "{} — жду сообщений…",
+                    "{} — waiting for messages…",
+                    log.device
+                ),
+            ),
             State::On => (
                 YELLOW,
-                format!("{} — нет связи: {}", log.device, log.trouble),
+                trf!(
+                    "{} — нет связи: {}",
+                    "{} — no connection: {}",
+                    log.device,
+                    log.trouble
+                ),
             ),
         };
         let y = rect.center().y;
-        let count = format!("строк: {}", with_spaces(log.rows.len()));
+        let count = trf!("строк: {}", "lines: {}", with_spaces(log.rows.len()));
         let count = line(ui, &count, theme::sans(11.0), TEXT_DIM, 140.0);
         let right = rect.right() - 10.0 - count.size().x;
         draw_line(ui.painter(), right, y, count);
@@ -592,15 +699,24 @@ fn nothing(ui: &mut Ui, model: &mut Model) {
     if !log.is_empty() {
         let filtered = !log.query.trim().is_empty() || log.level > Level::Verbose;
         let text = match (&log.scope, filtered) {
-            (_, true) => "По этому фильтру ничего нет.",
-            (Scope::Own, _) => "Ваше приложение ещё ничего не написало. Запустите его через Run.",
-            _ => "Это приложение ещё ничего не написало.",
+            (_, true) => tr!(
+                "По этому фильтру ничего нет.",
+                "Nothing matches this filter."
+            ),
+            (Scope::Own, _) => tr!(
+                "Ваше приложение ещё ничего не написало. Запустите его через Run.",
+                "Your app has not written anything yet. Start it with Run."
+            ),
+            _ => tr!(
+                "Это приложение ещё ничего не написало.",
+                "This app has not written anything yet."
+            ),
         };
         let all = !log.shows_all();
         return empty_state(ui, text, |ui| {
             ui.add_space(10.0);
             if filtered
-                && Button::text("Сбросить фильтр")
+                && Button::text(tr!("Сбросить фильтр", "Reset the filter"))
                     .outlined()
                     .show(ui)
                     .clicked()
@@ -609,7 +725,7 @@ fn nothing(ui: &mut Ui, model: &mut Model) {
                 model.set_log_level(Level::Verbose);
             } else if !filtered
                 && all
-                && Button::text("Показать все приложения")
+                && Button::text(tr!("Показать все приложения", "Show all apps"))
                     .outlined()
                     .show(ui)
                     .clicked()
@@ -620,20 +736,32 @@ fn nothing(ui: &mut Ui, model: &mut Model) {
     }
     let blocked = model.logcat_blocked();
     let text = match (log.state, blocked) {
-        (State::Off, Some(reason)) => format!("{reason}, и здесь появится его лог."),
-        (State::Off, None) => "Чтение остановлено.".to_string(),
-        _ => "Жду сообщений от устройства…".to_string(),
+        (State::Off, Some(reason)) => trf!(
+            "{reason}, и здесь появится его лог.",
+            "{reason}, and its log will appear here."
+        ),
+        (State::Off, None) => tr!("Чтение остановлено.", "Reading is stopped.").to_string(),
+        _ => tr!(
+            "Жду сообщений от устройства…",
+            "Waiting for messages from the device…"
+        )
+        .to_string(),
     };
     let stopped = log.state == State::Off && blocked.is_none();
     empty_state(ui, &text, |ui| {
         ui.add_space(10.0);
         if stopped {
-            let start = Button::text("Читать лог").with_icon(icons::PLAY).primary();
+            let start = Button::text(tr!("Читать лог", "Read the log"))
+                .with_icon(icons::PLAY)
+                .primary();
             if start.show(ui).clicked() {
                 model.resume_logcat();
             }
         } else {
-            let text = "Уровень, приложение и слова для поиска выбираются сверху.";
+            let text = tr!(
+                "Уровень, приложение и слова для поиска выбираются сверху.",
+                "The level, the app and the words to search for are chosen at the top."
+            );
             ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
         }
     });

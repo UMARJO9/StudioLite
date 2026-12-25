@@ -562,7 +562,7 @@ impl Network {
         for exchange in &mut self.exchanges {
             if exchange.finished.is_none() {
                 exchange.finished = Some(now);
-                exchange.error = Some("запись остановлена".into());
+                exchange.error = Some(tr!("запись остановлена", "recording is stopped").into());
             }
         }
     }
@@ -598,9 +598,18 @@ fn view(headers: &Headers, bytes: &[u8]) -> View {
                 View::Image(image.thumbnail(1600, 1600).into_rgba8())
             }
             Ok(image) => View::Image(image.into_rgba8()),
-            Err(_) => View::Note("Не удалось показать это изображение".into()),
+            Err(_) => View::Note(
+                tr!(
+                    "Не удалось показать это изображение",
+                    "Could not show this image"
+                )
+                .into(),
+            ),
         },
-        Body::Packed(encoding) => View::Note(format!("Сжатие «{encoding}» не поддерживается")),
+        Body::Packed(encoding) => View::Note(trf!(
+            "Сжатие «{encoding}» не поддерживается",
+            "The “{encoding}” compression is not supported"
+        )),
     }
 }
 
@@ -618,7 +627,10 @@ impl Model {
         let har = har::export(exchanges);
         let count = har["log"]["entries"].as_array().map_or(0, Vec::len);
         if count == 0 {
-            let text = "Сохранять нечего: в списке нет запросов с видимым содержимым";
+            let text = tr!(
+                "Сохранять нечего: в списке нет запросов с видимым содержимым",
+                "Nothing to save: no request in the list has visible content"
+            );
             return self.toasts.warning(text.to_string());
         }
         let name = format!(
@@ -626,7 +638,7 @@ impl Model {
             time::iso(time::now_ms())[..10].replace('-', "")
         );
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Сохранить запись")
+            .set_title(tr!("Сохранить запись", "Save the recording"))
             .add_filter("HAR", &["har"])
             .set_file_name(name);
         let work = async move {
@@ -636,10 +648,16 @@ impl Model {
         };
         self.jobs.spawn(work, move |model, result| match result {
             Some((Ok(()), path)) => {
-                let text = format!("Запросов сохранено: {count} — {}", path.display());
+                let text = trf!(
+                    "Запросов сохранено: {count} — {}",
+                    "Requests saved: {count} — {}",
+                    path.display()
+                );
                 model.toasts.success(text);
             }
-            Some((Err(e), _)) => model.toasts.error("Сохранение записи", e),
+            Some((Err(e), _)) => model
+                .toasts
+                .error(tr!("Сохранение записи", "Saving the recording"), e),
             None => {}
         });
     }
@@ -648,7 +666,7 @@ impl Model {
     pub fn open_har_blocked(&self) -> Option<&'static str> {
         match self.network.state {
             State::Off => None,
-            _ => Some("Сначала остановите запись"),
+            _ => Some(tr!("Сначала остановите запись", "Stop the recording first")),
         }
     }
 
@@ -658,15 +676,15 @@ impl Model {
             return;
         }
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Открыть запись")
+            .set_title(tr!("Открыть запись", "Open a recording"))
             .add_filter("HAR", &["har", "json"]);
         let first_id = self.network.last_id + 1;
         let work = async move {
             let file = dialog.pick_file().await?;
             let bytes = file.read().await;
             let read = move || {
-                let har: serde_json::Value =
-                    serde_json::from_slice(&bytes).map_err(|e| format!("это не HAR-файл: {e}"))?;
+                let har: serde_json::Value = serde_json::from_slice(&bytes)
+                    .map_err(|e| trf!("это не HAR-файл: {e}", "this is not a HAR file: {e}"))?;
                 Ok(har::import(&har, first_id, MAX_EXCHANGES)?)
             };
             let exchanges: Result<Vec<Exchange>, String> = tokio::task::spawn_blocking(read)
@@ -676,12 +694,18 @@ impl Model {
         };
         self.jobs.spawn(work, |model, result| match result {
             Some((Ok(exchanges), name)) if model.network.state == State::Off => {
-                let text = format!("Открыто запросов: {} — {name}", exchanges.len());
+                let text = trf!(
+                    "Открыто запросов: {} — {name}",
+                    "Requests opened: {} — {name}",
+                    exchanges.len()
+                );
                 model.network.load(exchanges);
                 model.toasts.success(text);
             }
             Some((Ok(_), _)) => {}
-            Some((Err(e), _)) => model.toasts.error("Открытие записи", e),
+            Some((Err(e), _)) => model
+                .toasts
+                .error(tr!("Открытие записи", "Opening the recording"), e),
             None => {}
         });
     }
@@ -714,17 +738,21 @@ impl Model {
             );
         }
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Сохранить тело")
+            .set_title(tr!("Сохранить тело", "Save the body"))
             .set_file_name(name);
         let work = async move {
             let file = dialog.save_file().await?;
             Some((file.write(&bytes).await, file.path().to_path_buf()))
         };
         self.jobs.spawn(work, |model, result| match result {
-            Some((Ok(()), path)) => model
+            Some((Ok(()), path)) => {
+                model
+                    .toasts
+                    .success(trf!("Сохранено: {}", "Saved: {}", path.display()))
+            }
+            Some((Err(e), _)) => model
                 .toasts
-                .success(format!("Сохранено: {}", path.display())),
-            Some((Err(e), _)) => model.toasts.error("Сохранение тела", e),
+                .error(tr!("Сохранение тела", "Saving the body"), e),
             None => {}
         });
     }
@@ -742,7 +770,10 @@ impl Model {
     pub fn resend_blocked(&self) -> Option<&'static str> {
         match self.network.state {
             State::On => None,
-            _ => Some("Сначала начните запись: запрос идёт через инспектор"),
+            _ => Some(tr!(
+                "Сначала начните запись: запрос идёт через инспектор",
+                "Start recording first: the request goes through the inspector"
+            )),
         }
     }
 
@@ -780,11 +811,18 @@ impl Model {
             return;
         };
         if http::media_type(&exchange.request.headers).starts_with("application/grpc") {
-            let text = "Вызов gRPC повторить нельзя: он идёт по HTTP/2";
+            let text = tr!(
+                "Вызов gRPC повторить нельзя: он идёт по HTTP/2",
+                "A gRPC call cannot be resent: it uses HTTP/2"
+            );
             return self.toasts.warning(text.to_string());
         }
         if exchange.request.body.len() as u64 >= MAX_BODY {
-            let text = "Тело запроса больше 2 МБ и сохранено не целиком: повторить нельзя";
+            let text = tr!(
+                "Тело запроса больше 2 МБ и сохранено не целиком: повторить нельзя",
+                "The request body is larger than 2 MB and was not kept in full: it cannot \
+                 be resent"
+            );
             return self.toasts.warning(text.to_string());
         }
         let request = Outgoing {
@@ -819,7 +857,9 @@ impl Model {
         self.jobs.spawn(work, |model, result| {
             if let Err(reason) = result {
                 model.network.follow = false;
-                model.toasts.error("Повтор запроса", reason);
+                model
+                    .toasts
+                    .error(tr!("Повтор запроса", "Resending the request"), reason);
             }
         });
     }
@@ -884,10 +924,18 @@ impl Model {
     /// Why recording cannot start, or None if it can.
     pub fn network_blocked(&self) -> Option<&'static str> {
         match self.devices.selected().map(|device| device.state) {
-            None => Some("Выберите устройство"),
-            Some(DeviceState::Stopped) => Some("Сначала запустите эмулятор"),
-            Some(DeviceState::Unauthorized) => Some("Подтвердите отладку по USB на устройстве"),
-            Some(DeviceState::Offline) => Some("Устройство не в сети"),
+            None => Some(tr!("Выберите устройство", "Choose a device")),
+            Some(DeviceState::Stopped) => Some(tr!(
+                "Сначала запустите эмулятор",
+                "Start the emulator first"
+            )),
+            Some(DeviceState::Unauthorized) => Some(tr!(
+                "Подтвердите отладку по USB на устройстве",
+                "Allow USB debugging on the device"
+            )),
+            Some(DeviceState::Offline) => {
+                Some(tr!("Устройство не в сети", "The device is offline"))
+            }
             Some(DeviceState::Online) => None,
         }
     }
@@ -953,7 +1001,9 @@ impl Model {
                 }
                 Err(e) => {
                     model.network.state = State::Off;
-                    model.toasts.error("Инспектор сети", e);
+                    model
+                        .toasts
+                        .error(tr!("Инспектор сети", "Network inspector"), e);
                     // If the device was changed halfway, this puts it back.
                     model.refresh_devices(false);
                 }
@@ -980,10 +1030,12 @@ impl Model {
             Ok(()) => self.save_setting(REDIRECTED, None::<Redirected>),
             Err(e) => {
                 eprintln!("network: {e}");
-                self.toasts.warning(
+                self.toasts.warning(tr!(
                     "Не удалось вернуть настройки сети на устройстве. Подключите его снова — \
                      StudioLite вернёт их сам",
-                );
+                    "Could not restore the network settings on the device. Connect it \
+                         again and StudioLite will restore them"
+                ));
             }
         }
     }
@@ -1033,7 +1085,10 @@ impl Model {
                     let mut waiting = model.waiting_devices();
                     waiting.retain(|other| other.serial != serial);
                     model.save_setting(WAITING, &waiting);
-                    model.toasts.info("Настройки сети на устройстве возвращены");
+                    model.toasts.info(tr!(
+                        "Настройки сети на устройстве возвращены",
+                        "The network settings on the device are restored"
+                    ));
                 }
                 // The next look at the devices tries again.
                 Err(e) => eprintln!("network: {e}"),
@@ -1087,10 +1142,13 @@ impl Model {
         self.jobs.spawn(work, |model, result| {
             model.network.installing = false;
             match result {
-                Ok(()) => model
+                Ok(()) => model.toasts.success(tr!(
+                    "Готово. Запустите приложение через Run, чтобы увидеть HTTPS",
+                    "Done. Start the app with Run to see HTTPS"
+                )),
+                Err(e) => model
                     .toasts
-                    .success("Готово. Запустите приложение через Run, чтобы увидеть HTTPS"),
-                Err(e) => model.toasts.error("HTTPS в инспекторе", e),
+                    .error(tr!("HTTPS в инспекторе", "HTTPS in the inspector"), e),
             }
             model.check_trust();
             model.refresh_tree();

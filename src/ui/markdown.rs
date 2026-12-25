@@ -243,7 +243,7 @@ fn code(ui: &mut Ui, index: usize, language: &str, document: &Document) {
             ui.horizontal_centered(|ui| {
                 ui.add_space(10.0);
                 let language = if language.is_empty() {
-                    "код"
+                    tr!("код", "code")
                 } else {
                     language
                 };
@@ -252,9 +252,12 @@ fn code(ui: &mut Ui, index: usize, language: &str, document: &Document) {
                 ui.with_layout(layout, |ui| {
                     ui.add_space(3.0);
                     let id = ui.scope_id().with("copy");
-                    copy_button(ui, "Копировать код", id, || {
-                        document.text.clone()
-                    });
+                    copy_button(
+                        ui,
+                        tr!("Копировать код", "Copy the code"),
+                        id,
+                        || document.text.clone(),
+                    );
                 });
             })
         });

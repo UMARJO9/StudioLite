@@ -375,7 +375,10 @@ pub async fn boot_avd(
     mut progress: impl FnMut(BootEvent),
 ) -> AppResult<String> {
     if !is_valid_avd_name(avd) {
-        return Err(AppError::InvalidArgument(format!("имя AVD «{avd}»")));
+        return Err(AppError::InvalidArgument(trf!(
+            "имя AVD «{avd}»",
+            "AVD name “{avd}”"
+        )));
     }
     let started = Instant::now();
     let mut event = |stage: BootStage, serial: Option<&str>| {
@@ -399,8 +402,9 @@ pub async fn boot_avd(
     let mut failures = 0;
     let result = loop {
         if started.elapsed() > EMULATOR_BOOT_TIMEOUT {
-            break Err(AppError::Timeout(format!(
+            break Err(AppError::Timeout(trf!(
                 "эмулятор «{avd}» не загрузился за {} с",
+                "emulator “{avd}” did not start within {} s",
                 EMULATOR_BOOT_TIMEOUT.as_secs()
             )));
         }
@@ -430,9 +434,11 @@ pub async fn boot_avd(
                 if let Some(Ok(Some(status))) = child.as_mut().map(|c| c.try_wait())
                     && !status.success()
                 {
-                    break Err(AppError::Emulator(format!(
+                    break Err(AppError::Emulator(trf!(
                         "процесс эмулятора «{avd}» завершился ({status}). \
-                             Проверьте AVD в Device Manager"
+                             Проверьте AVD в Device Manager",
+                        "the process of emulator “{avd}” has ended ({status}). Check \
+                             the AVD in Device Manager"
                     )));
                 }
                 event(BootStage::WaitingForDevice, None);

@@ -9,6 +9,7 @@ pub mod events;
 pub mod fs;
 pub mod git;
 pub mod gradle;
+pub mod locale;
 pub mod logcat;
 pub mod mirror;
 pub mod modules;

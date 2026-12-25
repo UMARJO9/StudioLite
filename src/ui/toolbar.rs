@@ -114,8 +114,11 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
                     Item::Logcat => logcat(ui, model, &mut folds),
                     Item::Screens => screens(ui, model, &mut folds),
                     Item::Settings => {
-                        let settings = Button::icon(icons::SETTINGS, "Настройки путей");
-                        let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
+                        let settings = Button::icon(icons::SETTINGS, tr!("Настройки", "Settings"));
+                        let hint = tr!(
+                            "Настройки: пути к SDK, Java, git, язык (⌘, / Ctrl+,)",
+                            "Settings: paths to the SDK, Java, git, language (⌘, / Ctrl+,)"
+                        );
                         if settings.hint(ui, hint).clicked() {
                             model.open_settings();
                         }
@@ -219,8 +222,14 @@ fn rearrange(ui: &mut Ui, model: &mut Model, places: &[(Item, Rect)]) {
 
 /// The button and the list for choosing what the bar holds and in which order.
 fn customize(ui: &mut Ui, model: &mut Model) {
-    let button = Button::icon(icons::SLIDERS_HORIZONTAL, "Настроить панель");
-    let hint = "Настроить панель: порядок кнопок и какие из них показывать";
+    let button = Button::icon(
+        icons::SLIDERS_HORIZONTAL,
+        tr!("Настроить панель", "Customize the toolbar"),
+    );
+    let hint = tr!(
+        "Настроить панель: порядок кнопок и какие из них показывать",
+        "Customize the toolbar: the order of the buttons and which ones to show"
+    );
     let button = button.hint(ui, hint);
     // Under a name of its own: the button moves as parts come and go, the list stays open.
     let popup = Popup::menu(&button)
@@ -229,7 +238,9 @@ fn customize(ui: &mut Ui, model: &mut Model) {
     popup.show(|ui| {
         ui.set_width(270.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let text = "Галочка — показывать кнопку. Порядок меняется перетаскиванием: строк здесь или самих кнопок на панели.";
+        let text = tr!("Галочка — показывать кнопку. Порядок меняется перетаскиванием: строк здесь или самих кнопок на панели.",
+            "A check mark shows the button. Drag to change the order: the rows here or the \
+             buttons on the toolbar.");
         ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
         ui.add_space(6.0);
         let order = model.toolbar.order.clone();
@@ -301,9 +312,11 @@ fn customize(ui: &mut Ui, model: &mut Model) {
             ui.painter().hline(across, y, (2.0, BLUE));
         }
         ui.add_space(6.0);
-        let reset = Button::text("Вернуть как было").small().outlined();
+        let reset = Button::text(tr!("Вернуть как было",
+            "Restore defaults")).small().outlined();
         let reset = reset.enabled(!model.toolbar.is_default());
-        if reset.hint(ui, "Все кнопки в исходном порядке").clicked() {
+        if reset.hint(ui, tr!("Все кнопки в исходном порядке",
+            "All buttons in their original order")).clicked() {
             model.reset_toolbar();
         }
     });
@@ -316,22 +329,30 @@ fn divider(ui: &mut Ui) {
 }
 
 fn project(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
-    const TITLE: &str = "Открыть проект";
+    let title = tr!("Открыть проект", "Open project");
     let name = model.project.info.as_ref().map(|info| {
         let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
         let saves = name.size().x + ui.spacing().item_spacing.x;
         (name, folds.is(Fold::Name, saves))
     });
-    let open = Button::text(TITLE)
-        .compact(folds.text(ui, Fold::Open, TITLE))
+    let open = Button::text(title)
+        .compact(folds.text(ui, Fold::Open, title))
         .with_icon(icons::FOLDER_OPEN)
         .enabled(!model.project.opening);
     let hint = match (&model.project.info, &name) {
         // Otherwise nothing would tell which one is open.
         (Some(info), Some((_, true))) => {
-            format!("Открыть папку Android-проекта. Сейчас открыт {}", info.name)
+            trf!(
+                "Открыть папку Android-проекта. Сейчас открыт {}",
+                "Open the folder of an Android project. Now open: {}",
+                info.name
+            )
         }
-        _ => "Открыть папку Android-проекта".into(),
+        _ => tr!(
+            "Открыть папку Android-проекта",
+            "Open the folder of an Android project"
+        )
+        .into(),
     };
     if open.hint(ui, &hint).clicked() {
         model.pick_project();
@@ -348,9 +369,17 @@ fn git(ui: &mut Ui, model: &mut Model) {
     };
     let is_repo = info.is_git_repo;
     let hint = match &model.git.branch {
-        _ if !info.git_available => "git не найден: укажите путь к нему в настройках".into(),
-        _ if !is_repo => "Папка не является git-репозиторием".into(),
-        Some(branch) => format!("Git: ветка {branch}"),
+        _ if !info.git_available => tr!(
+            "git не найден: укажите путь к нему в настройках",
+            "git was not found: set its path in the settings"
+        )
+        .into(),
+        _ if !is_repo => tr!(
+            "Папка не является git-репозиторием",
+            "The folder is not a git repository"
+        )
+        .into(),
+        Some(branch) => trf!("Git: ветка {branch}", "Git: branch {branch}"),
         None => "Git".into(),
     };
     let button = Button::icon(icons::GIT_BRANCH, "Git")
@@ -365,8 +394,8 @@ fn git(ui: &mut Ui, model: &mut Model) {
     Popup::menu(&response).show(|ui| {
         ui.set_width(300.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        menu_title(ui, "Текущая ветка");
-        let name = model.git.branch.as_deref().unwrap_or("нет");
+        menu_title(ui, tr!("Текущая ветка", "Current branch"));
+        let name = model.git.branch.as_deref().unwrap_or(tr!("нет", "none"));
         let current = model.git.branches.iter().find(|branch| branch.current);
         let current = current.map(|branch| branch.full.clone());
         let row = MenuRow {
@@ -382,15 +411,19 @@ fn git(ui: &mut Ui, model: &mut Model) {
         ui.separator();
         let aside = MenuRow {
             icon: Some(icons::PACKAGE),
-            hint: "то, что убрано командой git stash",
-            ..MenuRow::new(history::STASHES_TITLE)
+            hint: tr!(
+                "то, что убрано командой git stash",
+                "what git stash has put aside"
+            ),
+            ..MenuRow::new(history::stashes_title())
         };
         if aside.show(ui).clicked() {
             chosen = Some(Some(crate::model::git::STASHES.to_string()));
         }
         ui.separator();
         ui.add_space(4.0);
-        let graph = Button::text("Посмотреть граф").with_icon(icons::GIT_BRANCH);
+        let graph =
+            Button::text(tr!("Посмотреть граф", "View the graph")).with_icon(icons::GIT_BRANCH);
         ui.vertical_centered(|ui| {
             if graph.primary().show(ui).clicked() {
                 chosen = Some(None);
@@ -427,13 +460,13 @@ fn selector_label(devices: &Devices) -> String {
     if let Some(device) = devices.selected() {
         device.name.clone()
     } else if devices.loading && devices.list.is_empty() {
-        "Поиск устройств…".into()
+        tr!("Поиск устройств…", "Looking for devices…").into()
     } else if devices.error.is_some() {
-        "Устройства недоступны".into()
+        tr!("Устройства недоступны", "Devices unavailable").into()
     } else if let Some(name) = devices.missing() {
-        format!("{name} — не подключено")
+        trf!("{name} — не подключено", "{name} — not connected")
     } else {
-        "Нет устройств".into()
+        tr!("Нет устройств", "No devices").into()
     }
 }
 
@@ -452,8 +485,11 @@ fn device_selector(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
         .max_text(MAX)
         .outlined();
     let hint = devices.error.clone().unwrap_or(match compact {
-        true => format!("Устройство для запуска: {label}"),
-        false => "Устройство для запуска".into(),
+        true => trf!(
+            "Устройство для запуска: {label}",
+            "Device to run on: {label}"
+        ),
+        false => tr!("Устройство для запуска", "Device to run on").into(),
     });
     let response = button.hint(ui, &hint);
     Popup::from_toggle_button_response(&response)
@@ -471,12 +507,16 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
     let devices = &model.devices;
     ui.horizontal(|ui| {
         ui.add_space(9.0);
-        ui.label(RichText::new("Устройства").font(theme::bold(12.0)));
+        ui.label(RichText::new(tr!("Устройства", "Devices")).font(theme::bold(12.0)));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let refresh = Button::icon(icons::REFRESH_CW, "Обновить список").small();
+            let refresh = Button::icon(
+                icons::REFRESH_CW,
+                tr!("Обновить список", "Refresh the list"),
+            )
+            .small();
             if refresh
                 .busy(devices.loading)
-                .hint(ui, "Обновить список")
+                .hint(ui, tr!("Обновить список", "Refresh the list"))
                 .clicked()
             {
                 todo = action(|model| model.refresh_devices(true));
@@ -486,8 +526,16 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
     let message = match &devices.error {
         Some(error) => Some((error.as_str(), RED)),
         None if !devices.list.is_empty() => None,
-        None if devices.loading => Some(("Поиск устройств…", TEXT_DIM)),
-        None => Some(("Нет ни устройств, ни эмуляторов", TEXT_DIM)),
+        None if devices.loading => {
+            Some((tr!("Поиск устройств…", "Looking for devices…"), TEXT_DIM))
+        }
+        None => Some((
+            tr!(
+                "Нет ни устройств, ни эмуляторов",
+                "There are no devices or emulators"
+            ),
+            TEXT_DIM,
+        )),
     };
     if let Some((text, color)) = message {
         ui.add_space(4.0);
@@ -498,7 +546,8 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
         if devices.error.is_some() {
             ui.horizontal(|ui| {
                 ui.add_space(9.0);
-                let button = Button::text("Указать пути…").with_icon(icons::SETTINGS);
+                let button =
+                    Button::text(tr!("Указать пути…", "Set the paths…")).with_icon(icons::SETTINGS);
                 if button.small().outlined().show(ui).clicked() {
                     todo = action(|model| model.open_settings());
                     ui.close();
@@ -508,8 +557,10 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
         ui.add_space(6.0);
     }
     ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-        for (title, stopped) in [("Запущенные", false), ("Эмуляторы (выключены)", true)]
-        {
+        for (title, stopped) in [
+            (tr!("Запущенные", "Running"), false),
+            (tr!("Эмуляторы (выключены)", "Emulators (off)"), true),
+        ] {
             let is_stopped = |device: &&Device| device.state == DeviceState::Stopped;
             let mut group = devices
                 .list
@@ -527,7 +578,10 @@ fn device_list(ui: &mut Ui, model: &mut Model) {
     ui.separator();
     let wireless = MenuRow {
         icon: Some(icons::WIFI),
-        ..MenuRow::new("Подключить телефон по Wi‑Fi…")
+        ..MenuRow::new(tr!(
+            "Подключить телефон по Wi‑Fi…",
+            "Connect a phone over Wi‑Fi…"
+        ))
     };
     if wireless.show(ui).clicked() {
         todo = action(|model| model.open_wireless());
@@ -559,17 +613,21 @@ fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action
     );
 
     let mut state = match device.state {
-        DeviceState::Online => "подключено".to_string(),
-        DeviceState::Offline => "не в сети".into(),
-        DeviceState::Unauthorized => "нет авторизации, подтвердите отладку на устройстве".into(),
-        DeviceState::Stopped => "выключен".into(),
+        DeviceState::Online => tr!("подключено", "connected").to_string(),
+        DeviceState::Offline => tr!("не в сети", "offline").into(),
+        DeviceState::Unauthorized => tr!(
+            "нет авторизации, подтвердите отладку на устройстве",
+            "not authorized, allow debugging on the device"
+        )
+        .into(),
+        DeviceState::Stopped => tr!("выключен", "off").into(),
     };
     if booting {
         let progress = devices
             .booting
             .as_ref()
             .and_then(|(_, event)| event.as_ref());
-        state = progress.map_or("запуск".into(), boot_stage_text);
+        state = progress.map_or(tr!("запуск", "starting").into(), boot_stage_text);
     }
     if let Some(name) = device.wireless() {
         state = format!("{state} · Wi‑Fi · {name}");
@@ -592,10 +650,11 @@ fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action
     } else if can_start {
         let slot = Rect::from_center_size(side, vec2(22.0, 22.0));
         start_clicked = area(ui, &format!("start-{}", device.id), slot, |ui| {
-            let start = Button::icon(icons::PLAY, "Запустить эмулятор").small();
+            let start =
+                Button::icon(icons::PLAY, tr!("Запустить эмулятор", "Start the emulator")).small();
             start
                 .enabled(devices.booting.is_none())
-                .hint(ui, "Запустить эмулятор")
+                .hint(ui, tr!("Запустить эмулятор", "Start the emulator"))
                 .clicked()
         });
     } else if is_selected {
@@ -635,8 +694,16 @@ fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
         .enabled(!running);
     let config = model.build_config();
     let hint = match running {
-        true => "Дождитесь завершения текущей задачи".to_string(),
-        false => format!("Что собирать и запускать: {}", config.task("assemble")),
+        true => tr!(
+            "Дождитесь завершения текущей задачи",
+            "Wait for the current task to finish"
+        )
+        .to_string(),
+        false => trf!(
+            "Что собирать и запускать: {}",
+            "What to build and run: {}",
+            config.task("assemble")
+        ),
     };
     let response = button.hint(ui, &hint);
     let mut select: Option<(String, String)> = None;
@@ -648,7 +715,7 @@ fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
             ui.spacing_mut().item_spacing.y = 0.0;
             let area = ScrollArea::vertical().max_height(420.0);
             area.show(ui, |ui| {
-                menu_title(ui, "Модуль приложения");
+                menu_title(ui, tr!("Модуль приложения", "App module"));
                 let modules: Vec<_> = model.app_modules().map(|m| m.name.clone()).collect();
                 // The settings script may not have been read yet, or names them by code.
                 let known = modules.contains(&chosen.module);
@@ -664,13 +731,13 @@ fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
                     }
                 }
                 ui.separator();
-                menu_title(ui, "Вариант (flavor)");
+                menu_title(ui, tr!("Вариант (flavor)", "Variant (flavor)"));
                 let flavors = model.target_flavors().to_vec();
                 if flavors.is_empty() {
                     let none = MenuRow {
                         checked: chosen.flavor.is_empty(),
-                        hint: "в проекте их нет",
-                        ..MenuRow::new("Без вариантов")
+                        hint: tr!("в проекте их нет", "the project has none"),
+                        ..MenuRow::new(tr!("Без вариантов", "No flavors"))
                     };
                     if none.show(ui).clicked() {
                         select = Some((chosen.module.clone(), String::new()));
@@ -693,24 +760,40 @@ fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
                 ui.add_space(9.0);
                 let draft = &mut model.tasks.flavor_draft;
                 let edit = TextEdit::singleline(draft)
-                    .hint_text("другой вариант")
+                    .hint_text(tr!("другой вариант", "another variant"))
                     .margin(vec2(7.0, 5.0))
                     .desired_width(215.0);
                 let edit = ui.add(edit);
-                edit.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Другой вариант"));
+                edit.widget_info(|| {
+                    WidgetInfo::labeled(
+                        Role::TextInput,
+                        true,
+                        tr!("Другой вариант", "Another variant"),
+                    )
+                });
                 let entered = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let valid = draft.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
                 let ready = !draft.trim().is_empty() && valid;
-                let ok = Button::icon(icons::CHECK, "Выбрать этот вариант").enabled(ready);
-                if (ok.hint(ui, "Выбрать этот вариант").clicked() || entered) && ready
+                let ok = Button::icon(
+                    icons::CHECK,
+                    tr!("Выбрать этот вариант", "Choose this variant"),
+                )
+                .enabled(ready);
+                if (ok
+                    .hint(ui, tr!("Выбрать этот вариант", "Choose this variant"))
+                    .clicked()
+                    || entered)
+                    && ready
                 {
                     select = Some((chosen.module.clone(), draft.trim().to_string()));
                 }
             });
             ui.add_space(4.0);
-            let text = format!(
+            let text = trf!(
                 "Run и Build собирают {}. Варианты из плагинов сборки здесь не видны: \
                  впишите название сами.",
+                "Run and Build use {}. Variants from build plugins are not visible \
+                     here: type the name yourself.",
                 config.task("assemble")
             );
             let margin = eframe::egui::Margin::symmetric(9, 0);
@@ -730,37 +813,55 @@ fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     }
 }
 
-const MAIN_ACTIONS: [(MainAction, char, &str); 2] = [
-    (MainAction::Build, icons::HAMMER, "Собрать debug APK"),
-    (
-        MainAction::Run,
-        icons::PLAY,
-        "Установить и запустить на устройстве",
-    ),
-];
+fn main_actions() -> [(MainAction, char, &'static str); 2] {
+    [
+        (
+            MainAction::Build,
+            icons::HAMMER,
+            tr!("Собрать debug APK", "Build a debug APK"),
+        ),
+        (
+            MainAction::Run,
+            icons::PLAY,
+            tr!(
+                "Установить и запустить на устройстве",
+                "Install and run on the device"
+            ),
+        ),
+    ]
+}
 
-const RARE_TASKS: [(TaskKind, char, &str); 2] = [
-    (
-        TaskKind::Clean,
-        icons::ERASER,
-        "Clean — удалить папки build (gradlew clean)",
-    ),
-    (
-        TaskKind::StopDaemon,
-        icons::POWER,
-        "Остановить Gradle daemon и освободить память (gradlew --stop)",
-    ),
-];
+fn rare_tasks() -> [(TaskKind, char, &'static str); 2] {
+    [
+        (
+            TaskKind::Clean,
+            icons::ERASER,
+            tr!(
+                "Clean — удалить папки build (gradlew clean)",
+                "Clean — delete the build folders (gradlew clean)"
+            ),
+        ),
+        (
+            TaskKind::StopDaemon,
+            icons::POWER,
+            tr!(
+                "Остановить Gradle daemon и освободить память (gradlew --stop)",
+                "Stop the Gradle daemon and free memory (gradlew --stop)"
+            ),
+        ),
+    ]
+}
 
 fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
-    let current = MAIN_ACTIONS.iter().find(|a| a.0 == model.tasks.main_action);
-    let (main_action, icon, hint) = *current.unwrap_or(&MAIN_ACTIONS[1]);
+    let actions = main_actions();
+    let current = actions.iter().find(|a| a.0 == model.tasks.main_action);
+    let (main_action, icon, hint) = *current.unwrap_or(&actions[1]);
     let kind = main_action.kind();
     let running = model.tasks.running.is_some();
     let mut start = None;
 
     let gap = ui.spacing().item_spacing.x;
-    let aside = folds.is(Fold::Tasks, RARE_TASKS.len() as f32 * (28.0 + gap));
+    let aside = folds.is(Fold::Tasks, rare_tasks().len() as f32 * (28.0 + gap));
     ui.spacing_mut().item_spacing.x = 1.0;
     let blocked = model.task_blocked(kind);
     let main = Button::text(kind.title())
@@ -771,14 +872,17 @@ fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     if main.hint(ui, blocked.as_deref().unwrap_or(hint)).clicked() {
         start = Some(kind);
     }
-    let caret = Button::icon(icons::CHEVRON_DOWN, "Выбрать действие")
-        .primary()
-        .enabled(!running);
-    let caret = caret.hint(ui, "Выбрать действие");
+    let caret = Button::icon(
+        icons::CHEVRON_DOWN,
+        tr!("Выбрать действие", "Choose an action"),
+    )
+    .primary()
+    .enabled(!running);
+    let caret = caret.hint(ui, tr!("Выбрать действие", "Choose an action"));
     ui.spacing_mut().item_spacing.x = gap;
     Popup::menu(&caret).show(|ui| {
         ui.set_width(270.0);
-        for (action, icon, hint) in MAIN_ACTIONS {
+        for (action, icon, hint) in actions {
             let blocked = model.task_blocked(action.kind());
             let row = MenuRow {
                 icon: Some(icon),
@@ -795,7 +899,7 @@ fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
             return;
         }
         ui.separator();
-        for (kind, icon, hint) in RARE_TASKS {
+        for (kind, icon, hint) in rare_tasks() {
             let blocked = model.task_blocked(kind);
             let row = MenuRow {
                 icon: Some(icon),
@@ -814,17 +918,18 @@ fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
         .running
         .as_ref()
         .is_some_and(|running| running.stopping);
-    let stop = Button::icon(icons::SQUARE, "Остановить задачу").enabled(running && !stopping);
+    let stop = Button::icon(icons::SQUARE, tr!("Остановить задачу", "Stop the task"))
+        .enabled(running && !stopping);
     let stop = if running { stop.color(RED) } else { stop };
     let hint = if stopping {
-        "Останавливается…"
+        tr!("Останавливается…", "Stopping…")
     } else {
-        "Остановить задачу"
+        tr!("Остановить задачу", "Stop the task")
     };
     if stop.hint(ui, hint).clicked() {
         model.stop_task();
     }
-    for (kind, icon, hint) in RARE_TASKS.into_iter().filter(|_| !aside) {
+    for (kind, icon, hint) in rare_tasks().into_iter().filter(|_| !aside) {
         let blocked = model.task_blocked(kind);
         let button = Button::icon(icon, kind.title()).enabled(blocked.is_none());
         if button
@@ -841,15 +946,16 @@ fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
 
 fn package(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let blocked = model.task_blocked(TaskKind::PackageDebug);
-    let button = Button::text("Сборка APK")
-        .compact(folds.text(ui, Fold::Package, "Сборка APK"))
+    let button = Button::text(tr!("Сборка APK", "Build APK"))
+        .compact(folds.text(ui, Fold::Package, tr!("Сборка APK", "Build APK")))
         .with_icon(icons::ARROW_DOWN_TO_LINE)
         .tail(icons::CHEVRON_DOWN)
         .outlined()
         .enabled(blocked.is_none());
-    let hint = blocked
-        .as_deref()
-        .unwrap_or("Собрать APK / AAB в отдельную папку");
+    let hint = blocked.as_deref().unwrap_or(tr!(
+        "Собрать APK / AAB в отдельную папку",
+        "Build an APK / AAB into a separate folder"
+    ));
     let response = button.hint(ui, hint);
     Popup::menu(&response).show(|ui| {
         ui.set_width(210.0);
@@ -861,7 +967,11 @@ fn package(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
             config.variant()
         };
         let debug = format!("APK → dist/{}", folder("debug"));
-        let release = format!("APK и AAB → dist/{}", folder("release"));
+        let release = trf!(
+            "APK и AAB → dist/{}",
+            "APK and AAB → dist/{}",
+            folder("release")
+        );
         for (kind, title, hint) in [
             (TaskKind::PackageDebug, "Debug", debug.as_str()),
             (TaskKind::PackageRelease, "Release", release.as_str()),
@@ -882,13 +992,13 @@ fn package(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
 fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
     let has_project = model.project.info.is_some();
     let hint = if has_project {
-        "Новый чат и история чатов"
+        tr!("Новый чат и история чатов", "New chat and chat history")
     } else {
-        "Сначала откройте проект"
+        tr!("Сначала откройте проект", "Open a project first")
     };
     let waiting = model.chats.any_waiting();
-    let button = Button::text("Чат")
-        .compact(folds.text(ui, Fold::Chat, "Чат"))
+    let button = Button::text(tr!("Чат", "Chat"))
+        .compact(folds.text(ui, Fold::Chat, tr!("Чат", "Chat")))
         .with_icon(icons::ASTERISK)
         .icon_size(18.0)
         .busy(model.chats.any_busy() && !waiting)
@@ -901,7 +1011,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
         ui.set_width(250.0);
         let create = MenuRow {
             icon: Some(icons::PLUS),
-            ..MenuRow::new("Новый чат")
+            ..MenuRow::new(tr!("Новый чат", "New chat"))
         };
         if create.show(ui).clicked() {
             // Without the program there is something to set up first.
@@ -911,7 +1021,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
         let list = MenuRow {
             icon: Some(icons::MESSAGE_SQUARE),
             checked: *history,
-            ..MenuRow::new("История чатов")
+            ..MenuRow::new(tr!("История чатов", "Chat history"))
         };
         if list.show(ui).clicked() {
             *history = !*history;
@@ -921,8 +1031,8 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
 
 fn network(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let recording = model.network.state == State::On;
-    let button = Button::text("Сеть")
-        .compact(folds.text(ui, Fold::Network, "Сеть"))
+    let button = Button::text(tr!("Сеть", "Network"))
+        .compact(folds.text(ui, Fold::Network, tr!("Сеть", "Network")))
         .with_icon(icons::ACTIVITY)
         .busy(matches!(
             model.network.state,
@@ -936,9 +1046,12 @@ fn network(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
         .outlined()
         .enabled(model.project.info.is_some());
     let hint = match (model.project.info.is_some(), recording) {
-        (false, _) => "Сначала откройте проект",
-        (true, true) => "Идёт запись запросов",
-        (true, false) => "Инспектор сети: запросы и ответы приложения, скорость сети",
+        (false, _) => tr!("Сначала откройте проект", "Open a project first"),
+        (true, true) => tr!("Идёт запись запросов", "Requests are being recorded"),
+        (true, false) => tr!(
+            "Инспектор сети: запросы и ответы приложения, скорость сети",
+            "Network inspector: the app's requests and responses, network speed"
+        ),
     };
     if button.hint(ui, hint).clicked() {
         model.open_network();
@@ -947,8 +1060,15 @@ fn network(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
 
 fn mirror(ui: &mut Ui, model: &mut Model) {
     let showing = model.mirror.state != crate::model::mirror::State::Off;
-    let button = Button::icon(icons::MONITOR_SMARTPHONE, "Экран устройства").on(showing);
-    let hint = "Показать экран устройства в окне: видео и управление мышью";
+    let button = Button::icon(
+        icons::MONITOR_SMARTPHONE,
+        tr!("Экран устройства", "Device screen"),
+    )
+    .on(showing);
+    let hint = tr!(
+        "Показать экран устройства в окне: видео и управление мышью",
+        "Show the device screen in the window: video and mouse control"
+    );
     if button.hint(ui, hint).clicked() {
         model.open_mirror();
     }
@@ -970,9 +1090,15 @@ fn logcat(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
         .outlined()
         .enabled(model.project.info.is_some());
     let hint = match (model.project.info.is_some(), crashed) {
-        (false, _) => "Сначала откройте проект",
-        (true, true) => "Приложение упало — открыть лог",
-        (true, false) => "Лог приложения с устройства: сообщения, ошибки, падения",
+        (false, _) => tr!("Сначала откройте проект", "Open a project first"),
+        (true, true) => tr!(
+            "Приложение упало — открыть лог",
+            "The app has crashed — open the log"
+        ),
+        (true, false) => tr!(
+            "Лог приложения с устройства: сообщения, ошибки, падения",
+            "The app's log from the device: messages, errors, crashes"
+        ),
     };
     if button.hint(ui, hint).clicked() {
         model.open_logcat();
@@ -982,15 +1108,18 @@ fn logcat(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
 fn screens(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let measuring = model.screens.state != crate::model::screens::State::Off;
     let connected = model.screens.app.is_some();
-    let button = Button::text("Экраны")
-        .compact(folds.text(ui, Fold::Screens, "Экраны"))
+    let button = Button::text(tr!("Экраны", "Screens"))
+        .compact(folds.text(ui, Fold::Screens, tr!("Экраны", "Screens")))
         .with_icon(icons::SMARTPHONE)
         .dot(measuring.then_some(if connected { GREEN } else { YELLOW }))
         .outlined()
         .enabled(model.project.info.is_some());
     let hint = match model.project.info.is_some() {
-        false => "Сначала откройте проект",
-        true => "Экраны приложения: снимок, запросы, кадры и рекомпозиции каждого",
+        false => tr!("Сначала откройте проект", "Open a project first"),
+        true => tr!(
+            "Экраны приложения: снимок, запросы, кадры и рекомпозиции каждого",
+            "App screens: a screenshot, requests, frames and recompositions of each"
+        ),
     };
     if button.hint(ui, hint).clicked() {
         model.open_screens();
@@ -1001,8 +1130,8 @@ fn status(ui: &mut Ui, model: &mut Model) {
     let (icon, color, text, time) = if let Some(task) = &model.tasks.running {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
         let stage = match () {
-            _ if task.stopping => "остановка…",
-            _ if task.stage.is_empty() => "запуск…",
+            _ if task.stopping => tr!("остановка…", "stopping…"),
+            _ if task.stage.is_empty() => tr!("запуск…", "starting…"),
             _ => &task.stage,
         };
         let text = format!("{}: {stage}", task.kind.title());
@@ -1010,14 +1139,18 @@ fn status(ui: &mut Ui, model: &mut Model) {
             None,
             TEXT_BRIGHT,
             text,
-            format!("{} с", task.started.elapsed().as_secs()),
+            trf!("{} с", "{} s", task.started.elapsed().as_secs()),
         )
     } else if let Some(task) = &model.tasks.last {
         let (icon, color, text) = match task.outcome {
-            Outcome::Success => (icons::CIRCLE_CHECK, GREEN, "успешно"),
-            Outcome::Failed => (icons::CIRCLE_X, RED, "ошибка"),
-            Outcome::Cancelled => (icons::BAN, YELLOW, "остановлено"),
-            Outcome::Error => (icons::CIRCLE_X, RED, "не удалось выполнить"),
+            Outcome::Success => (icons::CIRCLE_CHECK, GREEN, tr!("успешно", "succeeded")),
+            Outcome::Failed => (icons::CIRCLE_X, RED, tr!("ошибка", "failed")),
+            Outcome::Cancelled => (icons::BAN, YELLOW, tr!("остановлено", "stopped")),
+            Outcome::Error => (
+                icons::CIRCLE_X,
+                RED,
+                tr!("не удалось выполнить", "could not be run"),
+            ),
         };
         let text = format!("{}: {text}", task.kind.title());
         (Some(icon), color, text, time::duration(task.duration_ms))
@@ -1026,7 +1159,10 @@ fn status(ui: &mut Ui, model: &mut Model) {
     };
     const ICON: f32 = 22.0;
     let room = ui.available_width();
-    let hint = format!("{text}, {time}. Показать вывод сборки");
+    let hint = trf!(
+        "{text}, {time}. Показать вывод сборки",
+        "{text}, {time}. Show the build output"
+    );
     let mut time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
     if ICON + time.size().x > room {
         time = line(ui, "", theme::sans(12.0), TEXT_DIM, 0.0);

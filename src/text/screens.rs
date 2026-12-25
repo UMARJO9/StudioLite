@@ -216,7 +216,7 @@ impl Tracker {
                 .or(fragment)
                 .unwrap_or(activity)
                 .to_string(),
-            overlay: named.or_else(|| (windows > 1).then(|| "диалог".to_string())),
+            overlay: named.or_else(|| (windows > 1).then(|| tr!("диалог", "dialog").to_string())),
             activity: activity.to_string(),
         }
     }

@@ -85,10 +85,10 @@ fn labels(model: &Model) -> Vec<Label> {
             Tab::None => continue,
             Tab::Build => Label {
                 title: match (&model.tasks.running, model.tasks.progress.percent()) {
-                    (Some(_), Some(percent)) => format!("Сборка {percent} %"),
-                    _ => "Сборка".into(),
+                    (Some(_), Some(percent)) => trf!("Сборка {percent} %", "Build {percent} %"),
+                    _ => tr!("Сборка", "Build").into(),
                 },
-                hint: "Вывод сборки".into(),
+                hint: tr!("Вывод сборки", "Build output").into(),
                 icon: Some(icons::HAMMER),
                 color: None,
                 busy: model.tasks.running.is_some(),
@@ -96,8 +96,8 @@ fn labels(model: &Model) -> Vec<Label> {
                 tab,
             },
             Tab::Network => Label {
-                title: "Сеть".into(),
-                hint: "Инспектор сети".into(),
+                title: tr!("Сеть", "Network").into(),
+                hint: tr!("Инспектор сети", "Network inspector").into(),
                 icon: Some(icons::ACTIVITY),
                 color: None,
                 busy: false,
@@ -106,7 +106,7 @@ fn labels(model: &Model) -> Vec<Label> {
             },
             Tab::Logcat => Label {
                 title: "Logcat".into(),
-                hint: "Лог устройства".into(),
+                hint: tr!("Лог устройства", "Device log").into(),
                 icon: Some(icons::SQUARE_TERMINAL),
                 color: model.logcat.crash().map(|_| RED),
                 busy: model.logcat.state == crate::model::logcat::State::Starting,
@@ -114,8 +114,12 @@ fn labels(model: &Model) -> Vec<Label> {
                 tab,
             },
             Tab::Screens => Label {
-                title: "Экраны".into(),
-                hint: "Экраны приложения: запросы, кадры, рекомпозиции".into(),
+                title: tr!("Экраны", "Screens").into(),
+                hint: tr!(
+                    "Экраны приложения: запросы, кадры, рекомпозиции",
+                    "App screens: requests, frames, recompositions"
+                )
+                .into(),
                 icon: Some(icons::SMARTPHONE),
                 color: None,
                 busy: model.screens.state == crate::model::screens::State::Starting,
@@ -123,8 +127,12 @@ fn labels(model: &Model) -> Vec<Label> {
                 tab,
             },
             Tab::Mirror => Label {
-                title: "Устройство".into(),
-                hint: "Экран устройства: видео и управление мышью".into(),
+                title: tr!("Устройство", "Device").into(),
+                hint: tr!(
+                    "Экран устройства: видео и управление мышью",
+                    "Device screen: video and mouse control"
+                )
+                .into(),
                 icon: Some(icons::MONITOR_SMARTPHONE),
                 color: None,
                 busy: model.mirror.state == crate::model::mirror::State::Starting,
@@ -132,8 +140,8 @@ fn labels(model: &Model) -> Vec<Label> {
                 tab,
             },
             Tab::History => Label {
-                title: "Граф".into(),
-                hint: "Граф коммитов".into(),
+                title: tr!("Граф", "Graph").into(),
+                hint: tr!("Граф коммитов", "Commit graph").into(),
                 icon: Some(icons::GIT_BRANCH),
                 color: None,
                 busy: false,
@@ -145,7 +153,10 @@ fn labels(model: &Model) -> Vec<Label> {
                     continue;
                 };
                 let pin = if file.preview {
-                    "\nДвойной клик — закрепить вкладку"
+                    tr!(
+                        "\nДвойной клик — закрепить вкладку",
+                        "\nDouble-click to keep the tab"
+                    )
                 } else {
                     ""
                 };
@@ -210,12 +221,20 @@ impl Center {
         let body = full.with_min_y(strip.bottom());
         let active = model.viewer.active.clone();
         area(ui, "tab-body", body, |ui| match &active {
-            Tab::None => empty_state(ui, "Нет открытых вкладок.", |ui| {
-                ui.set_max_width(420.0);
-                let text = "Выберите файл в дереве, начните чат или запустите сборку — её вывод \
-                            откроется здесь.";
-                ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
-            }),
+            Tab::None => empty_state(
+                ui,
+                tr!("Нет открытых вкладок.", "No open tabs."),
+                |ui| {
+                    ui.set_max_width(420.0);
+                    let text = tr!(
+                        "Выберите файл в дереве, начните чат или запустите сборку — её вывод \
+                            откроется здесь.",
+                        "Choose a file in the tree, start a chat or run a build: its output \
+                     will open here."
+                    );
+                    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
+                },
+            ),
             Tab::Build => self.console.show(ui, model),
             Tab::Network => self.network.show(ui, model),
             Tab::History => self.history.show(ui, model),
@@ -456,20 +475,29 @@ impl Measured {
         if active || hovered {
             let button = Rect::from_center_size(pos2(rect.right() - 14.0, y), vec2(16.0, 16.0));
             let cross = ui.interact(button, id.with("close"), Sense::click());
-            let name = format!("Закрыть {}", label.title);
+            let name = trf!("Закрыть {}", "Close {}", label.title);
             cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
             if cross.hovered() {
                 ui.painter().rect_filled(button, 3.0, BG_INPUT);
             }
             draw_icon(ui.painter(), button.center(), icons::X, 12.0, TEXT_DIM);
             let hint = match label.tab {
-                Tab::Build => "Закрыть (откроется снова при следующей сборке)",
-                Tab::Network => "Закрыть и остановить запись",
-                Tab::Logcat => "Закрыть и остановить чтение",
-                Tab::Screens => "Закрыть и остановить замер",
-                Tab::Mirror => "Закрыть и остановить показ экрана",
-                Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",
-                _ => "Закрыть",
+                Tab::Build => tr!(
+                    "Закрыть (откроется снова при следующей сборке)",
+                    "Close (opens again with the next build)"
+                ),
+                Tab::Network => tr!("Закрыть и остановить запись", "Close and stop recording"),
+                Tab::Logcat => tr!("Закрыть и остановить чтение", "Close and stop reading"),
+                Tab::Screens => tr!("Закрыть и остановить замер", "Close and stop measuring"),
+                Tab::Mirror => tr!(
+                    "Закрыть и остановить показ экрана",
+                    "Close and stop showing the screen"
+                ),
+                Tab::Chat(_) => tr!(
+                    "Закрыть вкладку (чат останется в списке)",
+                    "Close the tab (the chat stays in the list)"
+                ),
+                _ => tr!("Закрыть", "Close"),
             };
             close_clicked = cross.on_hover_text(hint).clicked();
         }

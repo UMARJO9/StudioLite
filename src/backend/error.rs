@@ -3,57 +3,96 @@ use serde::{Serialize, Serializer};
 
 /// Every command returns this. Serialized as `{ kind, message }`.
 #[derive(Debug, thiserror::Error)]
+#[error("{}", self.text())]
 pub enum AppError {
-    #[error("Ошибка ввода-вывода: {0}")]
     Io(String),
-    #[error("Путь не существует или недоступен: {0}")]
     InvalidPath(String),
-    #[error("Некорректный аргумент: {0}")]
     InvalidArgument(String),
-    #[error("Не удалось запустить «{program}»: {message}")]
     Spawn { program: String, message: String },
-    #[error("Превышено время ожидания: {0}")]
     Timeout(String),
-    #[error("Папка не является git-репозиторием")]
     NotGitRepo,
-    #[error("git: {0}")]
     Git(String),
-    #[error(
-        "Android SDK не найден. Укажите его папку в настройках (шестерёнка вверху) \
-         либо установите SDK через Android Studio"
-    )]
     SdkNotFound,
-    #[error("Неверный путь в настройках: {0}")]
     Setting(String),
-    #[error("В Android SDK нет «{0}». Установите компонент через SDK Manager")]
     SdkToolMissing(String),
-    #[error("adb: {0}")]
     Adb(String),
-    #[error("Wi‑Fi: {0}")]
     Wireless(String),
-    #[error("Экран устройства: {0}")]
     Mirror(String),
-    #[error("Экраны: {0}")]
     Screens(String),
-    #[error("Инспектор сети: {0}")]
     Network(String),
-    #[error("Эмулятор: {0}")]
     Emulator(String),
-    #[error("В проекте нет gradlew — это не Gradle-проект или wrapper не закоммичен")]
     GradlewNotFound,
-    #[error("{0}")]
     Gradle(String),
-    #[error("Уже выполняется другая задача")]
     TaskAlreadyRunning,
-    #[error("Отменено")]
     Cancelled,
-    #[error(
-        "Программа чата «{0}» не найдена. Укажите её имя или полный путь в истории чатов (шестерёнка)"
-    )]
     ChatCliNotFound(String),
 }
 
 impl AppError {
+    fn text(&self) -> String {
+        match self {
+            Self::Io(e) => trf!("Ошибка ввода-вывода: {e}", "Input/output error: {e}"),
+            Self::InvalidPath(path) => trf!(
+                "Путь не существует или недоступен: {path}",
+                "The path does not exist or cannot be accessed: {path}"
+            ),
+            Self::InvalidArgument(what) => {
+                trf!("Некорректный аргумент: {what}", "Invalid argument: {what}")
+            }
+            Self::Spawn { program, message } => trf!(
+                "Не удалось запустить «{program}»: {message}",
+                "Could not start “{program}”: {message}"
+            ),
+            Self::Timeout(what) => trf!("Превышено время ожидания: {what}", "Timed out: {what}"),
+            Self::NotGitRepo => tr!(
+                "Папка не является git-репозиторием",
+                "The folder is not a git repository"
+            )
+            .into(),
+            Self::Git(e) => format!("git: {e}"),
+            Self::SdkNotFound => tr!(
+                "Android SDK не найден. Укажите его папку в настройках (шестерёнка вверху) \
+                 либо установите SDK через Android Studio",
+                "Android SDK not found. Set its folder in the settings (the gear icon at the \
+                 top) or install the SDK with Android Studio"
+            )
+            .into(),
+            Self::Setting(e) => trf!(
+                "Неверный путь в настройках: {e}",
+                "Wrong path in the settings: {e}"
+            ),
+            Self::SdkToolMissing(tool) => trf!(
+                "В Android SDK нет «{tool}». Установите компонент через SDK Manager",
+                "The Android SDK has no “{tool}”. Install it with the SDK Manager"
+            ),
+            Self::Adb(e) => format!("adb: {e}"),
+            Self::Wireless(e) => format!("Wi‑Fi: {e}"),
+            Self::Mirror(e) => trf!("Экран устройства: {e}", "Device screen: {e}"),
+            Self::Screens(e) => trf!("Экраны: {e}", "Screens: {e}"),
+            Self::Network(e) => trf!("Инспектор сети: {e}", "Network inspector: {e}"),
+            Self::Emulator(e) => trf!("Эмулятор: {e}", "Emulator: {e}"),
+            Self::GradlewNotFound => tr!(
+                "В проекте нет gradlew — это не Gradle-проект или wrapper не закоммичен",
+                "The project has no gradlew: it is not a Gradle project, or the wrapper \
+                 is not committed"
+            )
+            .into(),
+            Self::Gradle(e) => e.clone(),
+            Self::TaskAlreadyRunning => tr!(
+                "Уже выполняется другая задача",
+                "Another task is already running"
+            )
+            .into(),
+            Self::Cancelled => tr!("Отменено", "Cancelled").into(),
+            Self::ChatCliNotFound(program) => trf!(
+                "Программа чата «{program}» не найдена. Укажите её имя или полный путь \
+                 в истории чатов (шестерёнка)",
+                "The chat program “{program}” was not found. Set its name or full path \
+                 in the chat history (the gear icon)"
+            ),
+        }
+    }
+
     pub fn kind(&self) -> &'static str {
         match self {
             AppError::Io(_) => "io",

@@ -90,9 +90,12 @@ pub fn from_pixels(name: String, image: DynamicImage) -> Result<PreparedImage, S
 
 /// From the content of a file. Sent as is when its type and size allow.
 pub fn from_file(name: String, bytes: &[u8]) -> Result<PreparedImage, String> {
-    const NOT_AN_IMAGE: &str = "файл не является изображением, которое можно показать";
+    let not_an_image = tr!(
+        "файл не является изображением, которое можно показать",
+        "the file is not an image that can be shown"
+    );
     if bytes.len() > MAX_FILE_BYTES {
-        return Err("файл слишком большой".into());
+        return Err(tr!("файл слишком большой", "the file is too large").into());
     }
     let reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format();
     let reader = reader.map_err(|e| e.to_string())?;
@@ -103,10 +106,10 @@ pub fn from_file(name: String, bytes: &[u8]) -> Result<PreparedImage, String> {
         Some(ImageFormat::WebP) => Some("image/webp"),
         _ => None,
     };
-    let mut decoder = reader.into_decoder().map_err(|_| NOT_AN_IMAGE)?;
+    let mut decoder = reader.into_decoder().map_err(|_| not_an_image)?;
     // Photos are often stored sideways with a note on how to turn them.
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| NOT_AN_IMAGE)?;
+    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| not_an_image)?;
     image.apply_orientation(orientation);
     match media_type {
         Some(media_type)

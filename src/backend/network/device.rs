@@ -36,9 +36,16 @@ fn own_address(port: u16) -> String {
     format!("127.0.0.1:{port}")
 }
 
-const NOT_ALLOWED: &str = "устройство не разрешает менять прокси через adb. На Xiaomi, Redmi и POCO \
+fn not_allowed() -> &'static str {
+    tr!(
+        "устройство не разрешает менять прокси через adb. На Xiaomi, Redmi и POCO \
     включите в настройках для разработчиков «Отладка по USB (настройки безопасности)»; на \
-    некоторых других — «Отключить контроль разрешений»";
+    некоторых других — «Отключить контроль разрешений»",
+        "the device does not allow changing the proxy over adb. On Xiaomi, Redmi and POCO, \
+         turn on “USB debugging (Security settings)” in Developer options; on some others, \
+         “Disable permission monitoring”"
+    )
+}
 
 impl Adb {
     pub fn new(program: &Path, serial: &str) -> Self {
@@ -59,7 +66,7 @@ impl Adb {
         }
         let message = if errors.is_empty() { text } else { errors };
         if message.contains("SecurityException") || message.contains("WRITE_SECURE_SETTINGS") {
-            return Err(AppError::Network(NOT_ALLOWED.into()));
+            return Err(AppError::Network(not_allowed().into()));
         }
         Err(AppError::Adb(message))
     }
@@ -85,7 +92,7 @@ impl Adb {
         self.run(&["shell", &set]).await?;
         // Some devices refuse without saying so.
         if self.proxy().await?.as_deref() != Some(own.as_str()) {
-            return Err(AppError::Network(NOT_ALLOWED.into()));
+            return Err(AppError::Network(not_allowed().into()));
         }
         Ok(())
     }

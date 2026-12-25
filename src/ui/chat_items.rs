@@ -73,8 +73,8 @@ fn starts_open(item: &Item) -> bool {
 
 pub fn seconds(ms: u64) -> String {
     match ms / 1000 {
-        s if s < 60 => format!("{} с", s.max(1)),
-        s => format!("{} мин {} с", s / 60, s % 60),
+        s if s < 60 => trf!("{} с", "{} s", s.max(1)),
+        s => trf!("{} мин {} с", "{} min {} s", s / 60, s % 60),
     }
 }
 
@@ -101,8 +101,8 @@ impl ChatView {
                 }
                 ItemKind::Thinking => {
                     let title = match item.item.duration_ms {
-                        Some(ms) => format!("Размышлял {}", seconds(ms)),
-                        None => "Размышлял".into(),
+                        Some(ms) => trf!("Размышлял {}", "Thought for {}", seconds(ms)),
+                        None => tr!("Размышлял", "Thought").into(),
                     };
                     if self.fold(ui, item, &title, false) {
                         thoughts(ui, text);
@@ -155,15 +155,18 @@ impl ChatView {
                 ui.add_space(2.0);
                 let id = Id::unique(("copied", item.id));
                 let name = if user {
-                    "Копировать"
+                    tr!("Копировать", "Copy")
                 } else {
-                    "Копировать ответ"
+                    tr!("Копировать ответ", "Copy the response")
                 };
                 copy_button(ui, name, id, || item.item.text.clone());
                 if user {
-                    let again = Button::icon(icons::PENCIL, "Написать ещё раз").small();
-                    let hint =
-                        "Вставить этот текст в поле ввода, чтобы исправить и отправить снова";
+                    let again =
+                        Button::icon(icons::PENCIL, tr!("Написать ещё раз", "Write again")).small();
+                    let hint = tr!(
+                        "Вставить этот текст в поле ввода, чтобы исправить и отправить снова",
+                        "Put this text in the input box to edit it and send it again"
+                    );
                     if again.color(TEXT_DIM).hint(ui, hint).clicked() {
                         *context.again = Some(item.item.text.clone());
                     }
@@ -200,7 +203,7 @@ impl ChatView {
             color,
         );
         if summary.failed > 0 {
-            let text = format!("с ошибкой: {}", summary.failed);
+            let text = trf!("с ошибкой: {}", "failed: {}", summary.failed);
             let failed = line(ui, &text, theme::sans(11.5), RED, 120.0);
             right -= failed.size().x + 4.0;
             draw_line(ui.painter(), right, y, failed);
@@ -330,7 +333,7 @@ impl ChatView {
             right -= 10.0;
         }
         if call.failed {
-            let failed = line(ui, "ошибка", theme::sans(11.5), RED, 80.0);
+            let failed = line(ui, tr!("ошибка", "error"), theme::sans(11.5), RED, 80.0);
             right -= failed.size().x;
             draw_line(ui.painter(), right, y, failed);
             right -= 10.0;
@@ -352,8 +355,10 @@ impl ChatView {
         {
             let place = Rect::from_min_size(pos2(end + 4.0, y - 11.0), vec2(22.0, 22.0));
             let id = format!("open-file-{}", item.id);
-            let open = Button::icon(icons::EXTERNAL_LINK, "Открыть файл").small();
-            if area(ui, &id, place, |ui| open.hint(ui, "Открыть файл").clicked()) {
+            let open = Button::icon(icons::EXTERNAL_LINK, tr!("Открыть файл", "Open file")).small();
+            if area(ui, &id, place, |ui| {
+                open.hint(ui, tr!("Открыть файл", "Open file")).clicked()
+            }) {
                 *context.open_file = Some(call.text.clone());
                 return;
             }
@@ -379,7 +384,7 @@ impl ChatView {
                 let whole = self.expanded.contains(&item.id);
                 let lines = if whole { usize::MAX - 2 } else { DIFF_LINES };
                 if diff::show(ui, changes, lines) {
-                    let more = Button::text("Показать всё").small();
+                    let more = Button::text(tr!("Показать всё", "Show all")).small();
                     if more.show(ui).clicked() {
                         self.expanded.insert(item.id);
                         self.heights.remove(&item.id);
@@ -477,7 +482,13 @@ impl ChatView {
                         .paint_at(ui, place);
                 }
                 None => {
-                    let galley = line(ui, "изображение", theme::sans(12.0), TEXT_DIM, 90.0);
+                    let galley = line(
+                        ui,
+                        tr!("изображение", "image"),
+                        theme::sans(12.0),
+                        TEXT_DIM,
+                        90.0,
+                    );
                     draw_line(ui.painter(), place.left(), place.center().y, galley);
                 }
             }
@@ -539,9 +550,9 @@ fn plan(ui: &mut Ui, item: &ChatItem) {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 8.0;
         let (title, color) = match (&item.item.result, item.item.failed) {
-            (Some(_), false) => ("План принят", GREEN),
-            (Some(_), true) => ("План отклонён", RED),
-            (None, _) => ("План", TEXT_DIM),
+            (Some(_), false) => (tr!("План принят", "Plan accepted"), GREEN),
+            (Some(_), true) => (tr!("План отклонён", "Plan declined"), RED),
+            (None, _) => (tr!("План", "Plan"), TEXT_DIM),
         };
         ui.label(RichText::new(title).size(11.0).color(color));
         markdown::show(ui, item.blocks());
@@ -588,11 +599,15 @@ fn menu(ui: &Ui, rect: Rect, item: &ChatItem, context: &mut Context) {
                 };
                 row.show(ui).clicked()
             };
-            if file && row(ui, icons::FILE, "Открыть файл") {
+            if file && row(ui, icons::FILE, tr!("Открыть файл", "Open file")) {
                 *context.open_file = Some(call.text.clone());
                 ui.close();
             }
-            if row(ui, icons::COPY, "Копировать сообщение") {
+            if row(
+                ui,
+                icons::COPY,
+                tr!("Копировать сообщение", "Copy the message"),
+            ) {
                 let result = call.result.as_deref().filter(|result| !result.is_empty());
                 let text = call.detail.as_ref().unwrap_or(&call.text);
                 let text = match result {

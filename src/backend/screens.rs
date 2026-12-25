@@ -49,7 +49,10 @@ fn read(path: &Path) -> Option<String> {
 fn plan(app: &Path) -> Result<Vec<(PathBuf, String)>, String> {
     let manifest = app.join("src/debug/AndroidManifest.xml");
     let text = xml::with_probe(read(&manifest).as_deref());
-    let text = text.ok_or("не удалось дополнить src/debug/AndroidManifest.xml")?;
+    let text = text.ok_or(tr!(
+        "не удалось дополнить src/debug/AndroidManifest.xml",
+        "could not extend src/debug/AndroidManifest.xml"
+    ))?;
     let mut files = vec![(app.join(PROBE_FILE), PROBE.to_string()), (manifest, text)];
     files.retain(|(path, text)| read(path).as_ref() != Some(text));
     Ok(files)
@@ -191,7 +194,10 @@ pub async fn start(
         serial,
     });
     let listener = TcpListener::bind(("127.0.0.1", PORT)).await.map_err(|e| {
-        let text = format!("порт {PORT} занят ({e}). Возможно, открыто второе окно StudioLite");
+        let text = trf!(
+            "порт {PORT} занят ({e}). Возможно, открыто второе окно StudioLite",
+            "port {PORT} is in use ({e}). Another StudioLite window may be open"
+        );
         AppError::Screens(text)
     })?;
     adb.redirect().await?;

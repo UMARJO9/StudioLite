@@ -36,21 +36,30 @@ pub fn passed(task: &Task) -> String {
 pub fn notes(call: &Item) -> Vec<String> {
     let steps = call.steps.iter();
     let steps = steps.filter(|step| step.kind == ItemKind::Tool).count();
-    let steps = (steps > 0).then(|| plural(steps, "шаг", "шага", "шагов"));
+    let steps = (steps > 0).then(|| {
+        plural(
+            steps,
+            tr!("шаг", "step"),
+            tr!("шага", "steps"),
+            tr!("шагов", "steps"),
+        )
+    });
     let used = call.usage.map(|usage| usage.total());
-    let used = used.map(|count| format!("{} токенов", tokens(count)));
+    let used = used.map(|count| trf!("{} токенов", "{} tokens", tokens(count)));
     steps.into_iter().chain(used).collect()
 }
 
 /// What the tokens of an agent, or of a chat, consist of.
 pub fn explain(usage: &Usage) -> String {
     let count = |count: u64| with_spaces(count as usize);
-    format!(
+    trf!(
         "Потрачено токенов: {}\n\n\
          Чтение из кеша: {} (стоит намного дешевле остальных)\n\
          Запись в кеш: {}\n\
          Новый ввод: {}\n\
          Ответы: {}",
+        "Tokens used: {}\n\nRead from the cache: {} (much cheaper than the \
+             rest)\nWritten to the cache: {}\nNew input: {}\nResponses: {}",
         count(usage.total()),
         count(usage.read),
         count(usage.written),
@@ -64,7 +73,11 @@ pub fn explain_chat(usage: &ChatUsage) -> String {
     let all = explain(&usage.all);
     match usage.agents {
         0 => all,
-        agents => format!("{all}\n\nИз них агенты: {}", with_spaces(agents as usize)),
+        agents => trf!(
+            "{all}\n\nИз них агенты: {}",
+            "{all}\n\nOf these, agents: {}",
+            with_spaces(agents as usize)
+        ),
     }
 }
 
@@ -85,8 +98,9 @@ pub fn show(ui: &mut Ui, model: &mut Model, id: &str) {
     if aside().next().is_none() {
         return;
     }
-    let text = format!(
+    let text = trf!(
         "Работают: {}",
+        "Running: {}",
         chat_tasks::count(aside().map(|task| task.kind))
     );
     let width = ui.available_width();
@@ -109,12 +123,15 @@ pub fn show(ui: &mut Ui, model: &mut Model, id: &str) {
 
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Что делают агенты и фоновые команды");
+        .on_hover_text(tr!(
+            "Что делают агенты и фоновые команды",
+            "What the agents and background commands are doing"
+        ));
     let mut stop = None;
     pill_popup(&response).show(|ui| {
         ui.set_width(400.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        menu_title(ui, "Работают сейчас");
+        menu_title(ui, tr!("Работают сейчас", "Running now"));
         let height = (aside().count() as f32 * ROW).min(ROW * 6.0);
         let scroll = ScrollArea::vertical()
             .max_height(height)
@@ -138,7 +155,7 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
     let project = model.project.path().unwrap_or("");
     let call = model.chats.call(id, &task.call);
     let doing = match call {
-        _ if task.stopping => Some("Останавливается…".to_string()),
+        _ if task.stopping => Some(tr!("Останавливается…", "Stopping…").to_string()),
         Some(call) if task.kind == Kind::Agent => last_step(call, project),
         Some(call) => Some(call.text.clone()),
         None => None,
@@ -150,7 +167,7 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
         about.extend(call.agent.clone());
         about.extend(
             call.usage
-                .map(|usage| format!("{} токенов", tokens(usage.total()))),
+                .map(|usage| trf!("{} токенов", "{} tokens", tokens(usage.total()))),
         );
     }
     let title = if task.title.is_empty() {
@@ -162,13 +179,13 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
     let center = pos2(rect.left() + 18.0, rect.center().y);
     draw_icon(ui.painter(), center, icon(task.kind), 15.0, TEXT_DIM);
     let slot = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), vec2(24.0, 24.0));
-    let button = Button::icon(icons::SQUARE, "Остановить")
+    let button = Button::icon(icons::SQUARE, tr!("Остановить", "Stop"))
         .small()
         .color(RED)
         .enabled(!task.stopping);
     let name = format!("stop-{}", task.id);
     let stop = area(ui, &name, slot, |ui| {
-        button.hint(ui, "Остановить").clicked()
+        button.hint(ui, tr!("Остановить", "Stop")).clicked()
     });
 
     let time = line(ui, &passed(task), theme::sans(11.5), TEXT_DIM, 90.0);

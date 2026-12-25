@@ -35,6 +35,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use crate::backend::events::Channel;
 use crate::backend::process;
 use crate::storage::JsonFile;
+use crate::text::lang::Lang;
 
 type Apply = Box<dyn FnOnce(&mut Model) + Send>;
 
@@ -115,6 +116,8 @@ pub struct Model {
     pub toolbar: toolbar::Toolbar,
     pub search: search::Search,
     pub settings_window: settings::Settings,
+    /// The user's choice; None for the language of the computer.
+    pub language: Option<Lang>,
     pub wireless: wireless::Wireless,
     pub toasts: toasts::Toasts,
     last_focus_refresh: Option<Instant>,
@@ -152,6 +155,7 @@ impl Model {
             toolbar: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
+            language: None,
             wireless: Default::default(),
             toasts: Default::default(),
             last_focus_refresh: None,
@@ -160,6 +164,7 @@ impl Model {
 
     /// Restores the last session.
     pub fn start(&mut self) {
+        self.restore_language();
         self.restore_paths();
         self.restore_toolbar();
         self.restore_network();

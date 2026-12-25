@@ -12,25 +12,45 @@ const ROW: f32 = 22.0;
 const INDENT: f32 = 14.0;
 
 pub fn buttons(ui: &mut Ui, model: &mut Model) {
-    let refresh = Button::icon(icons::REFRESH_CW, "Обновить файлы").small();
+    let refresh = Button::icon(
+        icons::REFRESH_CW,
+        tr!("Обновить файлы", "Refresh the files"),
+    )
+    .small();
     if refresh
         .busy(model.tree.loading())
-        .hint(ui, "Обновить")
+        .hint(ui, tr!("Обновить", "Refresh"))
         .clicked()
     {
         model.refresh_project_data();
     }
-    let collapse = Button::icon(icons::CHEVRONS_DOWN_UP, "Свернуть все папки").small();
-    if collapse.hint(ui, "Свернуть все папки").clicked() {
+    let collapse = Button::icon(
+        icons::CHEVRONS_DOWN_UP,
+        tr!("Свернуть все папки", "Collapse all folders"),
+    )
+    .small();
+    if collapse
+        .hint(ui, tr!("Свернуть все папки", "Collapse all folders"))
+        .clicked()
+    {
         model.collapse_all_folders();
     }
-    let search = Button::icon(icons::SEARCH, "Поиск по проекту").small();
-    if search.hint(ui, "Поиск по проекту (дважды Shift)").clicked() {
+    let search = Button::icon(icons::SEARCH, tr!("Поиск по проекту", "Search the project")).small();
+    if search
+        .hint(
+            ui,
+            tr!(
+                "Поиск по проекту (дважды Shift)",
+                "Search the project (Shift twice)"
+            ),
+        )
+        .clicked()
+    {
         model.open_search();
     }
     if !model.tree.modules.is_empty() {
-        let button = Button::icon(icons::PACKAGE, "Модули проекта").small();
-        let response = button.hint(ui, "Модули проекта");
+        let button = Button::icon(icons::PACKAGE, tr!("Модули проекта", "Project modules")).small();
+        let response = button.hint(ui, tr!("Модули проекта", "Project modules"));
         Popup::menu(&response).show(|ui| modules(ui, model));
     }
 }
@@ -38,13 +58,13 @@ pub fn buttons(ui: &mut Ui, model: &mut Model) {
 /// The word for a kind of module, a colour for its icon.
 fn describe(kind: ModuleKind) -> (&'static str, Color32) {
     match kind {
-        ModuleKind::App => ("приложение", GREEN),
-        ModuleKind::Feature => ("по запросу", ORANGE),
-        ModuleKind::Library => ("Android-модуль", BLUE),
+        ModuleKind::App => (tr!("приложение", "app"), GREEN),
+        ModuleKind::Feature => (tr!("по запросу", "on demand"), ORANGE),
+        ModuleKind::Library => (tr!("Android-модуль", "Android module"), BLUE),
         ModuleKind::Multiplatform => ("multiplatform", LANES[3]),
         ModuleKind::Jvm => ("Kotlin / Java", YELLOW),
-        ModuleKind::Test => ("тесты", LANES[5]),
-        ModuleKind::Other => ("модуль", TEXT),
+        ModuleKind::Test => (tr!("тесты", "tests"), LANES[5]),
+        ModuleKind::Other => (tr!("модуль", "module"), TEXT),
     }
 }
 
@@ -53,7 +73,10 @@ fn modules(ui: &mut Ui, model: &mut Model) {
     const WIDTH: f32 = 300.0;
     ui.set_width(WIDTH);
     ui.spacing_mut().item_spacing.y = 0.0;
-    menu_title(ui, &format!("Модули: {}", model.tree.modules.len()));
+    menu_title(
+        ui,
+        &trf!("Модули: {}", "Modules: {}", model.tree.modules.len()),
+    );
     let mut chosen = None;
     let area = ScrollArea::vertical().max_height(420.0);
     // Otherwise the menu cuts the list short, for it does not know its height in advance.
@@ -90,9 +113,9 @@ fn modules(ui: &mut Ui, model: &mut Model) {
 pub fn show(ui: &mut Ui, model: &mut Model) {
     if model.tree.rows.is_empty() {
         let text = if model.tree.loading() {
-            "Загрузка…"
+            tr!("Загрузка…", "Loading…")
         } else {
-            "Папка пуста"
+            tr!("Папка пуста", "The folder is empty")
         };
         return empty_state(ui, text, |_| {});
     }
@@ -191,24 +214,32 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
             };
             row.show(ui).clicked()
         };
-        if item(ui, icons::EXTERNAL_LINK, "Открыть в системе") {
+        if item(
+            ui,
+            icons::EXTERNAL_LINK,
+            tr!("Открыть в системе", "Open in the system"),
+        ) {
             let path = path();
             *todo = action(move |model| model.open_in_system(path));
             ui.close();
         }
-        if item(ui, icons::FOLDER_SEARCH, "Показать в проводнике") {
+        if item(
+            ui,
+            icons::FOLDER_SEARCH,
+            tr!("Показать в проводнике", "Show in the file manager"),
+        ) {
             let path = path();
             *todo = action(move |model| model.reveal_in_file_manager(path));
             ui.close();
         }
-        if item(ui, icons::COPY, "Копировать путь") {
+        if item(ui, icons::COPY, tr!("Копировать путь", "Copy the path")) {
             ui.ctx().copy_text(path());
-            *todo = action(|model| model.toasts.info("Путь скопирован"));
+            *todo = action(|model| model.toasts.info(tr!("Путь скопирован", "Path copied")));
             ui.close();
         }
     });
     let hint = match module {
-        Some(module) => format!("{}\nМодуль {}", entry.path, module.name),
+        Some(module) => trf!("{}\nМодуль {}", "{}\nModule {}", entry.path, module.name),
         None => entry.path.clone(),
     };
     response.on_hover_text(hint);

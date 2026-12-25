@@ -157,7 +157,7 @@ impl Model {
                     model.git.branch = branch;
                     model.git.status = status;
                 }
-                Err(e) => model.toasts.error("Git-статус", e),
+                Err(e) => model.toasts.error(tr!("Git-статус", "Git status"), e),
             }
         });
     }
@@ -223,7 +223,7 @@ impl Model {
                 }
                 // The branch may be gone, which the tab says itself.
                 Err(e) if branch.is_some() => log.error = Some(e.to_string()),
-                Err(e) => model.toasts.error("Git-граф", e),
+                Err(e) => model.toasts.error(tr!("Git-граф", "Git graph"), e),
             }
         });
     }
@@ -335,14 +335,24 @@ impl Model {
             match (result, remove) {
                 (Ok(()), true) => {
                     model.select_commit(None);
-                    model.toasts.success("Набор удалён".to_string());
+                    model
+                        .toasts
+                        .success(tr!("Набор удалён", "Stash deleted").to_string());
                 }
                 (Ok(()), false) => {
-                    let text = "Изменения применены к рабочим файлам. Набор остался в списке";
+                    let text = tr!(
+                        "Изменения применены к рабочим файлам. Набор остался в списке",
+                        "The changes were applied to the working files. The stash is still \
+                         in the list"
+                    );
                     model.toasts.success(text.to_string());
                 }
-                (Err(e), true) => model.toasts.error("Удаление набора", e),
-                (Err(e), false) => model.toasts.error("Применение набора", e),
+                (Err(e), true) => model
+                    .toasts
+                    .error(tr!("Удаление набора", "Deleting the stash"), e),
+                (Err(e), false) => model
+                    .toasts
+                    .error(tr!("Применение набора", "Applying the stash"), e),
             }
             // The files and the list are other than they were.
             model.refresh_project_data();
@@ -398,7 +408,10 @@ impl Model {
         let full = Path::new(root).join(path.replace('/', MAIN_SEPARATOR_STR));
         let inside = self.project.path().is_some_and(|dir| full.starts_with(dir));
         if !inside || !full.is_file() {
-            let text = "Этого файла сейчас нет в проекте";
+            let text = tr!(
+                "Этого файла сейчас нет в проекте",
+                "This file is not in the project now"
+            );
             self.toasts.warning(text.to_string());
             return;
         }

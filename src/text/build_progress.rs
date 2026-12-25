@@ -73,11 +73,11 @@ impl Progress {
             }
             self.task = task.to_string();
         } else if line.starts_with("> Configure project") {
-            self.preparing = "Читает настройки проекта";
+            self.preparing = tr!("Читает настройки проекта", "Reading the project settings");
         } else if line.starts_with("Starting a Gradle Daemon") {
-            self.preparing = "Запускает Gradle";
+            self.preparing = tr!("Запускает Gradle", "Starting Gradle");
         } else if line.starts_with("Downloading https://services.gradle.org") {
-            self.preparing = "Скачивает Gradle";
+            self.preparing = tr!("Скачивает Gradle", "Downloading Gradle");
         } else if line.starts_with("e: ") {
             self.errors += 1;
         } else if line.starts_with("w: ") {
@@ -91,29 +91,29 @@ pub fn describe(task: &str) -> Option<&'static str> {
     let name = task.rsplit(':').next().unwrap_or(task);
     let starts = |words: &[&str]| words.iter().any(|word| name.starts_with(word));
     let known = if starts(&["ksp", "kapt"]) {
-        "Генерация кода"
+        tr!("Генерация кода", "Generating code")
     } else if starts(&["compile"]) && name.contains("Kotlin") {
-        "Компиляция Kotlin"
+        tr!("Компиляция Kotlin", "Compiling Kotlin")
     } else if starts(&["compile", "hiltJavaCompile"]) && name.contains("Java") {
-        "Компиляция Java"
+        tr!("Компиляция Java", "Compiling Java")
     } else if starts(&["install"]) {
-        "Установка на устройство"
+        tr!("Установка на устройство", "Installing on the device")
     } else if starts(&["minify"]) {
-        "Сжатие кода (R8)"
+        tr!("Сжатие кода (R8)", "Shrinking code (R8)")
     } else if name.contains("Dex") || starts(&["dex"]) {
-        "Сборка DEX"
+        tr!("Сборка DEX", "Building DEX")
     } else if name.contains("NativeLibs") || name.contains("JniLib") || name.contains("CMake") {
-        "Нативные библиотеки"
+        tr!("Нативные библиотеки", "Native libraries")
     } else if name.contains("Resource") || name.contains("Assets") {
-        "Ресурсы"
+        tr!("Ресурсы", "Resources")
     } else if name.contains("Manifest") {
-        "Манифест"
+        tr!("Манифест", "Manifest")
     } else if starts(&["lint"]) {
-        "Проверка кода (lint)"
+        tr!("Проверка кода (lint)", "Checking code (lint)")
     } else if name.contains("igning") {
-        "Подпись"
+        tr!("Подпись", "Signing")
     } else if starts(&["package", "bundle", "sign", "assemble"]) {
-        "Упаковка"
+        tr!("Упаковка", "Packaging")
     } else {
         return None;
     };

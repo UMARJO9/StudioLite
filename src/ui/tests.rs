@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{Event, Key, Modifiers, OutputCommand, Role, UiBuilder, pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, OutputCommand, Role, Shape, UiBuilder, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -14,6 +14,7 @@ use crate::model::git::Changes;
 use crate::model::testing::TestModel;
 use crate::model::viewer::{Authors, Tab};
 use crate::text::git_patch::Kind;
+use crate::text::lang::Lang;
 
 struct Window {
     harness: Harness<'static, App>,
@@ -721,7 +722,7 @@ fn paths_are_chosen_in_the_settings() {
     let mut window = Window::open("ui-paths", true, true, None);
     let folder = window.files.dir.join("gradle home");
     std::fs::create_dir_all(&folder).unwrap();
-    window.click(Role::Button, "Настройки путей");
+    window.click(Role::Button, "Настройки");
     let checked = |m: &Model| {
         let window = &m.settings_window;
         window.open && !window.checking && !window.statuses.is_empty()
@@ -761,7 +762,7 @@ fn paths_are_chosen_in_the_settings() {
     assert_eq!(saved, Some(Paths::from([(Place::GradleHome, path)])));
 
     // An empty field means looking for it again.
-    window.click(Role::Button, "Настройки путей");
+    window.click(Role::Button, "Настройки");
     window.wait("paths", checked);
     window.click(Role::Button, "Очистить: Папка Gradle");
     window.wait("check", checked);
@@ -1375,7 +1376,7 @@ fn the_bar_at_the_top_is_arranged() {
     assert!(chat.rect().left() < project.rect().left());
     // And below the last one.
     let from = centre(&window, "Чат");
-    let to = centre(&window, "Настройки путей") + vec2(0.0, 10.0);
+    let to = centre(&window, "Настройки") + vec2(0.0, 10.0);
     window.drag(from, to);
     assert_eq!(window.model().toolbar.order.last(), Some(&Item::Chat));
     // A press without a move is not a move.
@@ -1757,27 +1758,43 @@ fn a_crash_stays_in_place_while_the_log_goes_on() {
 
 #[test]
 fn the_bar_at_the_top_fits_the_window() {
-    let mut window = Window::open("ui-toolbar-fit", true, true, None);
+    bar_fits("ui-toolbar-fit", Lang::Russian);
+}
+
+#[test]
+fn the_bar_at_the_top_fits_the_window_in_english() {
+    bar_fits("ui-toolbar-fit-en", Lang::English);
+}
+
+fn bar_fits(name: &str, language: Lang) {
+    let mut window = Window::open(name, true, true, None);
+    window.model().set_language(Some(language));
     let width = |window: &Window, label: &str| {
         let button = window.harness.get_by_role_and_label(Role::Button, label);
         button.rect().width()
     };
     window.harness.set_size(vec2(2000.0, 800.0));
     window.step();
-    let full = ["Экраны", "Чат"].map(|label| width(&window, label));
+    let full = [tr!("Экраны", "Screens"), tr!("Чат", "Chat")].map(|label| width(&window, label));
     let mut compact = 0;
     for size in [1280.0, 1200.0, 1100.0, 1000.0, 900.0, 800.0, 2000.0] {
         window.harness.set_size(vec2(size, 800.0));
         window.step();
         let last = window
             .harness
-            .get_by_role_and_label(Role::Button, "Настроить панель")
+            .get_by_role_and_label(
+                Role::Button,
+                tr!("Настроить панель", "Customize the toolbar"),
+            )
             .rect();
         assert!(last.right() <= size, "{size}: {last}");
-        compact += usize::from(width(&window, "Экраны") < full[0]);
+        compact += usize::from(width(&window, tr!("Экраны", "Screens")) < full[0]);
     }
     // All the text is back where there is room again.
-    assert_eq!(["Экраны", "Чат"].map(|label| width(&window, label)), full);
+    assert_eq!(
+        [tr!("Экраны", "Screens"), tr!("Чат", "Chat")].map(|label| width(&window, label)),
+        full
+    );
     assert!(compact > 0);
 
     // The narrowest window with the most in the bar: long names, every dot, a finished task.
@@ -1802,8 +1819,11 @@ fn the_bar_at_the_top_fits_the_window() {
         window.harness.set_size(vec2(size, 800.0));
         window.step();
         for (role, label) in [
-            (Role::Button, "Настроить панель"),
-            (Role::Status, "Build: успешно"),
+            (
+                Role::Button,
+                tr!("Настроить панель", "Customize the toolbar"),
+            ),
+            (Role::Status, tr!("Build: успешно", "Build: succeeded")),
         ] {
             let rect = window.harness.get_by_role_and_label(role, label).rect();
             assert!(rect.right() <= size, "{size} {label}: {rect}");
@@ -1811,7 +1831,7 @@ fn the_bar_at_the_top_fits_the_window() {
     }
     // What has gone from the bar is in the menu.
     assert!(!window.has(Role::Button, "Clean"));
-    window.click(Role::Button, "Выбрать действие");
+    window.click(Role::Button, tr!("Выбрать действие", "Choose an action"));
     assert!(window.has(Role::MenuItem, "Clean"));
     assert!(window.has(Role::MenuItem, "Stop Gradle"));
 }
@@ -1907,4 +1927,90 @@ fn agents_and_background_commands_are_seen() {
     assert!(!window.model().chats.is_busy("a"));
     let stopped = window.model().chats.call("a", "t4").unwrap();
     assert_eq!(stopped.result.as_deref(), Some("Остановлено"));
+}
+
+/// What is drawn in Russian letters.
+fn russian_texts(window: &Window) -> Vec<String> {
+    fn collect(shape: &Shape, found: &mut Vec<String>) {
+        match shape {
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, found)),
+            Shape::Text(text) => found.push(text.galley.text().to_string()),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    for shape in &window.harness.output().shapes {
+        collect(&shape.shape, &mut found);
+    }
+    assert!(!found.is_empty());
+    found.retain(|text| text.chars().any(|c| ('\u{400}'..='\u{4ff}').contains(&c)));
+    found
+}
+
+#[test]
+fn the_language_is_changed_in_the_settings() {
+    let mut window = Window::open("ui-language", true, true, Some(&chat("a", MESSAGE)));
+    window.click(Role::Button, "Настройки");
+    let checked = |m: &Model| {
+        let window = &m.settings_window;
+        window.open && !window.checking && !window.statuses.is_empty()
+    };
+    window.wait("paths", checked);
+    window.click(Role::Button, "English");
+    window.wait("paths", checked);
+    assert_eq!(window.model().setting("language"), Some(Lang::English));
+    // In tests the language belongs to a thread, and these come from another one.
+    window.model().settings_window.statuses.clear();
+    window.step();
+    // The language is named in itself.
+    assert_eq!(russian_texts(&window), ["Русский"]);
+    window.click(Role::Button, "Close");
+    assert!(window.has(Role::Heading, "Project"));
+
+    // Every tab and window there is.
+    type Open = fn(&mut Model);
+    let steps: [(&str, Open); 11] = [
+        ("start", |_| {}),
+        ("build", |m| m.viewer.show_build()),
+        ("network", Model::open_network),
+        ("logcat", Model::open_logcat),
+        ("screens", Model::open_screens),
+        ("mirror", |m| m.viewer.active = Tab::Mirror),
+        ("history", Model::open_history),
+        ("chat", |m| m.open_chat("a")),
+        ("search", Model::open_search),
+        ("wireless", Model::open_wireless),
+        ("narrow", |_| {}),
+    ];
+    for (name, open) in steps {
+        open(window.model());
+        if name == "narrow" {
+            window.harness.set_size(theme::MIN_WINDOW_SIZE);
+        }
+        window.step();
+        assert_eq!(russian_texts(&window), [""; 0], "{name}");
+    }
+    window.model().close_wireless();
+    window.model().close_search();
+    window.harness.set_size(theme::WINDOW_SIZE);
+    window.step();
+
+    // Menus.
+    for menu in [
+        "Device to run on",
+        "Customize the toolbar",
+        "Permissions",
+        "Choose an action",
+    ] {
+        if window.has(Role::Button, menu) {
+            window.click(Role::Button, menu);
+            assert_eq!(russian_texts(&window), [""; 0], "{menu}");
+            window.harness.key_press(Key::Escape);
+            window.step();
+        }
+    }
+
+    window.model().set_language(Some(Lang::Russian));
+    window.step();
+    assert!(window.has(Role::Heading, "Проект"));
 }

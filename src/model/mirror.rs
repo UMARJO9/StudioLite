@@ -141,8 +141,12 @@ impl Model {
         };
         if input.loses_letters() && !self.mirror.warned {
             self.mirror.warned = true;
-            let text = "На устройство через adb можно печатать только латиницу, цифры и знаки. \
-                        Остальные буквы пропускаются.";
+            let text = tr!(
+                "На устройство через adb можно печатать только латиницу, цифры и знаки. \
+                        Остальные буквы пропускаются.",
+                "Only Latin letters, digits and signs can be typed on a device over adb. \
+                 Other letters are skipped."
+            );
             self.toasts.warning(text.to_string());
         }
         session.send(input);

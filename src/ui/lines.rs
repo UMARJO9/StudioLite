@@ -448,7 +448,7 @@ impl LineView<'_> {
             ui.set_width(if self.actions.is_some() { 280.0 } else { 170.0 });
             let copy = MenuRow {
                 enabled: selection.ordered().is_some(),
-                ..MenuRow::new("Копировать")
+                ..MenuRow::new(tr!("Копировать", "Copy"))
             };
             if copy.show(ui).clicked() {
                 if let Some(text) = selection.text(lines) {
@@ -456,7 +456,10 @@ impl LineView<'_> {
                 }
                 ui.close();
             }
-            if MenuRow::new("Выделить всё").show(ui).clicked() {
+            if MenuRow::new(tr!("Выделить всё", "Select all"))
+                .show(ui)
+                .clicked()
+            {
                 *selection = Selection::all(lines);
                 ui.close();
             }

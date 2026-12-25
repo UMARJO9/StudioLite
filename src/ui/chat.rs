@@ -32,33 +32,51 @@ const NEAR_END: f32 = 60.0;
 
 /// What a new chat can begin with: an icon, a title, what it does and the text for the box.
 /// A text that ends with a space is to be finished by the user.
-const STARTS: [(char, &str, &str, &str); 4] = [
-    (
-        icons::BOOK_OPEN,
-        "Объяснить проект",
-        "Модули, главные экраны, с чего начать",
-        "Объясни, как устроен этот проект: какие в нём модули и главные экраны и с чего начать \
+fn starts() -> [(char, &'static str, &'static str, &'static str); 4] {
+    [
+        (
+            icons::BOOK_OPEN,
+            tr!("Объяснить проект", "Explain the project"),
+            tr!(
+                "Модули, главные экраны, с чего начать",
+                "Modules, main screens, where to start"
+            ),
+            tr!(
+                "Объясни, как устроен этот проект: какие в нём модули и главные экраны и с чего начать \
          читать код.",
-    ),
-    (
-        icons::BUG,
-        "Найти ошибку",
-        "Опишите, что идёт не так",
-        "Найди причину ошибки и предложи исправление: ",
-    ),
-    (
-        icons::GIT_BRANCH,
-        "Проверить изменения",
-        "Что в них может сломаться",
-        "Посмотри незакоммиченные изменения и скажи, что в них может сломаться.",
-    ),
-    (
-        icons::FLASK_CONICAL,
-        "Написать тесты",
-        "Для класса, экрана или функции",
-        "Напиши тесты для ",
-    ),
-];
+                "Explain how this project is built: which modules and main screens it has and \
+             where to start reading the code."
+            ),
+        ),
+        (
+            icons::BUG,
+            tr!("Найти ошибку", "Find a bug"),
+            tr!("Опишите, что идёт не так", "Describe what goes wrong"),
+            tr!(
+                "Найди причину ошибки и предложи исправление: ",
+                "Find the cause of the bug and suggest a fix: "
+            ),
+        ),
+        (
+            icons::GIT_BRANCH,
+            tr!("Проверить изменения", "Review the changes"),
+            tr!("Что в них может сломаться", "What they might break"),
+            tr!(
+                "Посмотри незакоммиченные изменения и скажи, что в них может сломаться.",
+                "Look at the uncommitted changes and tell me what they might break."
+            ),
+        ),
+        (
+            icons::FLASK_CONICAL,
+            tr!("Написать тесты", "Write tests"),
+            tr!(
+                "Для класса, экрана или функции",
+                "For a class, a screen or a function"
+            ),
+            tr!("Напиши тесты для ", "Write tests for "),
+        ),
+    ]
+}
 
 const EFFORTS: [(ChatEffort, &str); 5] = [
     (ChatEffort::Low, "Low"),
@@ -68,38 +86,55 @@ const EFFORTS: [(ChatEffort, &str); 5] = [
     (ChatEffort::Max, "Max"),
 ];
 
-const ACCESS: [(ChatAccess, char, &str, &str); 5] = [
-    (
-        ChatAccess::Ask,
-        icons::SHIELD_ALERT,
-        "Спрашивать",
-        "Просит разрешения перед каждой правкой и командой",
-    ),
-    (
-        ChatAccess::ReadOnly,
-        icons::EYE,
-        "Только чтение",
-        "Читает и ищет по проекту. Правки и команды отклоняются",
-    ),
-    (
-        ChatAccess::Plan,
-        icons::LIST_CHECKS,
-        "План",
-        "Изучает проект и предлагает план, ничего не меняя",
-    ),
-    (
-        ChatAccess::EditFiles,
-        icons::FILE_PEN,
-        "Правка файлов",
-        "Меняет файлы проекта без вопросов, о командах спрашивает",
-    ),
-    (
-        ChatAccess::Auto,
-        icons::ZAP,
-        "Авто",
-        "Сам решает, что безопасно: правит файлы и запускает команды",
-    ),
-];
+fn access_levels() -> [(ChatAccess, char, &'static str, &'static str); 5] {
+    [
+        (
+            ChatAccess::Ask,
+            icons::SHIELD_ALERT,
+            tr!("Спрашивать", "Ask"),
+            tr!(
+                "Просит разрешения перед каждой правкой и командой",
+                "Asks for permission before every edit and command"
+            ),
+        ),
+        (
+            ChatAccess::ReadOnly,
+            icons::EYE,
+            tr!("Только чтение", "Read only"),
+            tr!(
+                "Читает и ищет по проекту. Правки и команды отклоняются",
+                "Reads and searches the project. Edits and commands are declined"
+            ),
+        ),
+        (
+            ChatAccess::Plan,
+            icons::LIST_CHECKS,
+            tr!("План", "Plan"),
+            tr!(
+                "Изучает проект и предлагает план, ничего не меняя",
+                "Studies the project and suggests a plan without changing anything"
+            ),
+        ),
+        (
+            ChatAccess::EditFiles,
+            icons::FILE_PEN,
+            tr!("Правка файлов", "Edit files"),
+            tr!(
+                "Меняет файлы проекта без вопросов, о командах спрашивает",
+                "Changes project files without asking, asks about commands"
+            ),
+        ),
+        (
+            ChatAccess::Auto,
+            icons::ZAP,
+            tr!("Авто", "Auto"),
+            tr!(
+                "Сам решает, что безопасно: правит файлы и запускает команды",
+                "Decides what is safe on its own: edits files and runs commands"
+            ),
+        ),
+    ]
+}
 
 #[derive(Default)]
 pub struct ChatView {
@@ -239,13 +274,13 @@ impl ChatView {
                                 thoughts(ui, last_part(&rt.thinking));
                             }
                             let state = if rt.stopping {
-                                "Останавливается…"
+                                tr!("Останавливается…", "Stopping…")
                             } else if !rt.requests.is_empty() {
-                                "Ждёт вашего ответа"
+                                tr!("Ждёт вашего ответа", "Waiting for your answer")
                             } else if !rt.thinking.is_empty() && rt.streaming.is_empty() {
-                                "Размышляет…"
+                                tr!("Размышляет…", "Thinking…")
                             } else {
-                                "Работает…"
+                                tr!("Работает…", "Working…")
                             };
                             if !rt.streaming.is_empty() || !rt.thinking.is_empty() {
                                 ui.add_space(12.0);
@@ -314,9 +349,18 @@ impl ChatView {
                     .flat_map(|p| p.to_srgba_unmultiplied())
                     .collect();
                 let pixels = image::RgbaImage::from_raw(width, height, bytes);
-                let pixels = pixels.ok_or("не удалось прочитать изображение".to_string());
+                let pixels = pixels.ok_or(
+                    tr!(
+                        "не удалось прочитать изображение",
+                        "could not read the image"
+                    )
+                    .to_string(),
+                );
                 let prepare = |pixels| {
-                    images::from_pixels("изображение".into(), DynamicImage::ImageRgba8(pixels))
+                    images::from_pixels(
+                        tr!("изображение", "image").into(),
+                        DynamicImage::ImageRgba8(pixels),
+                    )
                 };
                 vec![pixels.and_then(prepare)]
             });
@@ -374,7 +418,11 @@ impl ChatView {
         let font = crate::ui::theme::sans(11.0);
         let mut right = inner.right() - 6.0;
         if let Some(usage) = &usage {
-            let text = format!("Весь чат: {} токенов", tokens(usage.all.total()));
+            let text = trf!(
+                "Весь чат: {} токенов",
+                "Whole chat: {} tokens",
+                tokens(usage.all.total())
+            );
             let galley = line(&child, &text, font.clone(), TEXT_DIM, inner.width());
             right -= galley.size().x;
             let rect = Rect::from_min_size(pos2(right, y - 9.0), vec2(galley.size().x, 18.0));
@@ -384,7 +432,10 @@ impl ChatView {
             response.on_hover_text(chat_tasks::explain_chat(usage));
         }
         if wide {
-            let text = "Enter — отправить   ·   Shift+Enter — новая строка   ·   @ — файл   ·   / — команда";
+            let text = tr!(
+                "Enter — отправить   ·   Shift+Enter — новая строка   ·   @ — файл   ·   / — команда",
+                "Enter — send   ·   Shift+Enter — new line   ·   @ — file   ·   / — command"
+            );
             let left = inner.left() + 6.0;
             let room = if usage.is_some() {
                 right - 16.0 - left
@@ -428,13 +479,13 @@ impl ChatView {
                 let corner =
                     Rect::from_center_size(rect.right_top() + vec2(-9.0, 9.0), vec2(18.0, 18.0));
                 let cross = ui.interact(corner, Id::unique(("detach", id, index)), Sense::click());
-                let name = format!("Убрать {}", attachment.name);
+                let name = trf!("Убрать {}", "Remove {}", attachment.name);
                 cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
                 let fill = if cross.hovered() { RED } else { BG };
                 ui.painter()
                     .circle(corner.center(), 9.0, fill, Stroke::new(1.0, BORDER_STRONG));
                 draw_icon(ui.painter(), corner.center(), icons::X, 11.0, TEXT_BRIGHT);
-                if cross.on_hover_text("Убрать").clicked() {
+                if cross.on_hover_text(tr!("Убрать", "Remove")).clicked() {
                     remove = Some(index);
                 }
             }
@@ -453,7 +504,10 @@ impl ChatView {
         input_id: Id,
         blocked: Option<&str>,
     ) -> bool {
-        let hint = blocked.unwrap_or("Напишите, что сделать в проекте…");
+        let hint = blocked.unwrap_or(tr!(
+            "Напишите, что сделать в проекте…",
+            "Write what to do in the project…"
+        ));
         if self.suggest.update(ui, model, id, input_id) {
             ui.ctx().request_repaint();
         }
@@ -512,10 +566,16 @@ impl ChatView {
     ) {
         let bar = ui.available_width();
         let narrow = bar < 400.0;
-        let attach = Button::icon(icons::PAPERCLIP, "Прикрепить изображение")
-            .small()
-            .enabled(!blocked);
-        let hint = "Прикрепить изображение (можно также вставить из буфера или перетащить)";
+        let attach = Button::icon(
+            icons::PAPERCLIP,
+            tr!("Прикрепить изображение", "Attach an image"),
+        )
+        .small()
+        .enabled(!blocked);
+        let hint = tr!(
+            "Прикрепить изображение (можно также вставить из буфера или перетащить)",
+            "Attach an image (you can also paste or drag one)"
+        );
         if attach.hint(ui, hint).clicked() {
             pick_images(model, id);
         }
@@ -530,11 +590,12 @@ impl ChatView {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if running {
                 let stopping = model.chats.runtime(id).is_some_and(|rt| rt.stopping);
-                let stop = Button::text(if narrow { "" } else { "Стоп" }).with_icon(icons::SQUARE);
+                let stop = Button::text(if narrow { "" } else { tr!("Стоп", "Stop") })
+                    .with_icon(icons::SQUARE);
                 let stop = stop.outlined().color(RED);
                 if stop
                     .enabled(!stopping)
-                    .hint(ui, "Остановить ответ")
+                    .hint(ui, tr!("Остановить ответ", "Stop the response"))
                     .clicked()
                 {
                     model.stop_chat(id);
@@ -546,14 +607,17 @@ impl ChatView {
                 return;
             }
             let hint = if running {
-                "Отправить после того, как закончится ответ (Enter)"
+                tr!(
+                    "Отправить после того, как закончится ответ (Enter)",
+                    "Send when the response is finished (Enter)"
+                )
             } else {
-                "Отправить (Enter)"
+                tr!("Отправить (Enter)", "Send (Enter)")
             };
             let send = if narrow || running {
-                Button::icon(icons::ARROW_UP, "Отправить").primary()
+                Button::icon(icons::ARROW_UP, tr!("Отправить", "Send")).primary()
             } else {
-                Button::text("Отправить")
+                Button::text(tr!("Отправить", "Send"))
                     .with_icon(icons::ARROW_UP)
                     .primary()
             };
@@ -577,15 +641,22 @@ fn queue(ui: &mut Ui, model: &mut Model, id: &str) {
         ui.horizontal(|ui| {
             let width = ui.available_width() - 40.0;
             let text = match message.text.as_str() {
-                "" => "изображение",
+                "" => tr!("изображение", "image"),
                 text => text,
             };
-            let text = format!("Далее: {text}");
+            let text = trf!("Далее: {text}", "Next: {text}");
             let galley = line(ui, &text, crate::ui::theme::sans(12.0), TEXT_DIM, width);
             let (rect, _) = ui.allocate_exact_size(vec2(width, 22.0), Sense::hover());
             draw_line(ui.painter(), rect.left() + 10.0, rect.center().y, galley);
-            let back = Button::icon(icons::X, "Вернуть в поле ввода").small();
-            if back.hint(ui, "Вернуть в поле ввода").clicked() {
+            let back = Button::icon(
+                icons::X,
+                tr!("Вернуть в поле ввода", "Return to the input box"),
+            )
+            .small();
+            if back
+                .hint(ui, tr!("Вернуть в поле ввода", "Return to the input box"))
+                .clicked()
+            {
                 remove = Some(index);
             }
         });
@@ -624,9 +695,9 @@ pub(super) fn pill_popup(response: &Response) -> Popup<'_> {
 const MODELS: f32 = 290.0;
 
 fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_text: f32) {
-    const DEFAULT: &str = "По умолчанию";
+    let default = tr!("По умолчанию", "Default");
     let current = match &chat.model {
-        None => DEFAULT.to_string(),
+        None => default.to_string(),
         Some(wanted) => {
             let known = model.chats.model_options().find(|m| m.id == *wanted);
             known.map_or(wanted.clone(), |m| m.label.clone())
@@ -646,14 +717,14 @@ fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_tex
         .small()
         .tail(icons::CHEVRON_DOWN)
         .max_text(max_text);
-    let response = button.hint(ui, "Модель и уровень усилий");
+    let response = button.hint(ui, tr!("Модель и уровень усилий", "Model and effort level"));
     // The chosen model is brought into view when the menu opens, and left alone after that.
     let shown_for = response.id.with("frames");
     let frames: u8 = ui.data(|data| data.get_temp(shown_for)).unwrap_or(0);
     let opening = frames < 3;
     let popup = pill_popup(&response).show(|ui| {
         ui.set_width(320.0);
-        menu_title(ui, "Выбор модели");
+        menu_title(ui, tr!("Выбор модели", "Choose a model"));
         let mut picked: Option<Option<String>> = None;
         // The effort below stays in view however many models there are.
         let height = (ui.ctx().content_rect().height() - 220.0).clamp(120.0, MODELS);
@@ -662,9 +733,12 @@ fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_tex
         scroll.min_scrolled_height(height).show(ui, |ui| {
             let checked = chat.model.is_none();
             let row = MenuRow {
-                hint: "Модель, выбранная в самой программе",
+                hint: tr!(
+                    "Модель, выбранная в самой программе",
+                    "The model chosen in the program itself"
+                ),
                 checked,
-                ..MenuRow::new(DEFAULT)
+                ..MenuRow::new(default)
             };
             let row = row.show(ui);
             if row.clicked() {
@@ -691,14 +765,17 @@ fn model_pill(ui: &mut Ui, model: &mut Model, id: &str, chat: &Settings, max_tex
                 }
             }
             if model.chats.model_options().next().is_none() {
-                let text = "Другие модели появятся здесь после первого сообщения.";
+                let text = tr!(
+                    "Другие модели появятся здесь после первого сообщения.",
+                    "Other models will appear here after the first message."
+                );
                 ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
             }
         });
         ui.separator();
         ui.horizontal(|ui| {
             ui.add_space(9.0);
-            ui.label(RichText::new("Усилие").color(TEXT_BRIGHT));
+            ui.label(RichText::new(tr!("Усилие", "Effort")).color(TEXT_BRIGHT));
             ui.label(RichText::new(EFFORTS[effort].1).color(TEXT_DIM));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
@@ -745,20 +822,27 @@ fn access_pill(
     running: bool,
     narrow: bool,
 ) {
-    let current = ACCESS
+    let levels = access_levels();
+    let current = levels
         .iter()
         .find(|option| option.0 == chat.access)
-        .unwrap_or(&ACCESS[0]);
+        .unwrap_or(&levels[0]);
     let button = match narrow {
         true => Button::icon(current.1, current.2),
         false => Button::text(current.2).with_icon(current.1),
     };
     let button = button.tail(icons::CHEVRON_DOWN).small();
-    let response = button.hint(ui, "Что чату разрешено делать в проекте");
+    let response = button.hint(
+        ui,
+        tr!(
+            "Что чату разрешено делать в проекте",
+            "What the chat may do in the project"
+        ),
+    );
     pill_popup(&response).show(|ui| {
         ui.set_width(320.0);
-        menu_title(ui, "Разрешения");
-        for (access, icon, title, hint) in ACCESS {
+        menu_title(ui, tr!("Разрешения", "Permissions"));
+        for (access, icon, title, hint) in levels {
             let checked = access == chat.access;
             let row = MenuRow {
                 icon: Some(icon),
@@ -778,17 +862,22 @@ fn access_pill(
 }
 
 fn read_image(path: &std::path::Path) -> Result<images::PreparedImage, String> {
-    let name = path.file_name().map_or("изображение".into(), |n| {
-        n.to_string_lossy().into_owned()
-    });
+    let name = path
+        .file_name()
+        .map_or(tr!("изображение", "image").into(), |n| {
+            n.to_string_lossy().into_owned()
+        });
     let bytes = std::fs::read(path).map_err(|e| format!("{name}: {e}"))?;
     images::from_file(name.clone(), &bytes).map_err(|e| format!("{name}: {e}"))
 }
 
 fn pick_images(model: &mut Model, id: &str) {
     let dialog = rfd::AsyncFileDialog::new()
-        .set_title("Прикрепить изображения")
-        .add_filter("Изображения", &["png", "jpg", "jpeg", "gif", "webp", "bmp"]);
+        .set_title(tr!("Прикрепить изображения", "Attach images"))
+        .add_filter(
+            tr!("Изображения", "Images"),
+            &["png", "jpg", "jpeg", "gif", "webp", "bmp"],
+        );
     let id = id.to_string();
     // The dialog itself has to be created on the interface thread.
     model.jobs.spawn(dialog.pick_files(), move |model, files| {
@@ -834,7 +923,7 @@ fn welcome(ui: &mut Ui, model: &Model) -> Option<&'static str> {
     let full = ui.available_rect_before_wrap();
     let width = (full.width() - 40.0).min(580.0);
     let columns = if width < 430.0 { 1 } else { 2 };
-    let rows = STARTS.len().div_ceil(columns);
+    let rows = starts().len().div_ceil(columns);
     let cards = rows as f32 * (CARD + GAP);
     let height = 92.0 + cards;
     let origin = pos2(
@@ -852,7 +941,10 @@ fn welcome(ui: &mut Ui, model: &Model) -> Option<&'static str> {
             let left = origin.x + (width - text.size().x) / 2.0;
             draw_line(ui.painter(), left, y, text);
         };
-        let title = format!("Что сделать в проекте {name}?");
+        let title = trf!(
+            "Что сделать в проекте {name}?",
+            "What should be done in {name}?"
+        );
         center(
             ui,
             origin.y + 14.0,
@@ -860,7 +952,10 @@ fn welcome(ui: &mut Ui, model: &Model) -> Option<&'static str> {
             crate::ui::theme::bold(20.0),
             TEXT_BRIGHT,
         );
-        let text = "Напишите своими словами или начните с готового";
+        let text = tr!(
+            "Напишите своими словами или начните с готового",
+            "Write it in your own words or start with a ready-made prompt"
+        );
         center(
             ui,
             origin.y + 44.0,
@@ -870,7 +965,7 @@ fn welcome(ui: &mut Ui, model: &Model) -> Option<&'static str> {
         );
         let blocked = model.chat_blocked().is_some();
         let card = vec2((width - GAP * (columns - 1) as f32) / columns as f32, CARD);
-        for (index, (icon, title, hint, text)) in STARTS.into_iter().enumerate() {
+        for (index, (icon, title, hint, text)) in starts().into_iter().enumerate() {
             let step = vec2((index % columns) as f32, (index / columns) as f32);
             let at = origin + vec2(0.0, 76.0) + step * (card + vec2(GAP, GAP));
             let rect = Rect::from_min_size(at, card);
@@ -918,7 +1013,7 @@ fn to_end_button(ui: &mut Ui, view: Rect) -> bool {
     let center = pos2(view.center().x, view.bottom() - 24.0);
     let rect = Rect::from_center_size(center, vec2(32.0, 32.0));
     let response = ui.interact(rect, ui.scope_id().with("to-end"), Sense::click());
-    let name = "К последнему сообщению";
+    let name = tr!("К последнему сообщению", "To the last message");
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
     let fill = if response.hovered() {
         BG_HOVER
@@ -952,8 +1047,8 @@ fn working(ui: &mut Ui, text: &str, passed: u64, waiting: bool) {
         if passed >= 3 {
             ui.add_space(6.0);
             let passed = match passed {
-                s if s < 60 => format!("{s} с"),
-                s => format!("{} мин {} с", s / 60, s % 60),
+                s if s < 60 => trf!("{s} с", "{s} s"),
+                s => trf!("{} мин {} с", "{} min {} s", s / 60, s % 60),
             };
             ui.label(RichText::new(passed).size(12.0).color(TEXT_DIM));
         }

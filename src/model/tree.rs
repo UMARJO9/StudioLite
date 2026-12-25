@@ -113,8 +113,10 @@ impl Model {
             return;
         };
         if !Path::new(path).starts_with(&root) {
-            self.toasts
-                .info(format!("Модуль лежит вне папки проекта: {path}"));
+            self.toasts.info(trf!(
+                "Модуль лежит вне папки проекта: {path}",
+                "The module is outside the project folder: {path}"
+            ));
             return;
         }
         let folders = Path::new(path).ancestors();
@@ -163,7 +165,7 @@ impl Model {
                 self.tree.children.remove(&folder);
                 self.tree.expanded.remove(&folder);
                 if folder == root {
-                    self.toasts.error("Дерево файлов", e);
+                    self.toasts.error(tr!("Дерево файлов", "File tree"), e);
                 }
             }
         }
@@ -178,9 +180,10 @@ impl Model {
                 let name = entry.name.clone();
                 self.load_folder(path, move |model, ok| {
                     if !ok {
-                        model
-                            .toasts
-                            .warning(format!("Не удалось прочитать папку {name}"));
+                        model.toasts.warning(trf!(
+                            "Не удалось прочитать папку {name}",
+                            "Could not read the folder {name}"
+                        ));
                     }
                 });
             }
@@ -204,7 +207,9 @@ impl Model {
             self.jobs
                 .spawn(fs::open_in_system(root, path), |model, result| {
                     if let Err(e) = result {
-                        model.toasts.error("Открыть в системе", e);
+                        model
+                            .toasts
+                            .error(tr!("Открыть в системе", "Open in the system"), e);
                     }
                 });
         }
@@ -215,7 +220,9 @@ impl Model {
             self.jobs
                 .spawn(fs::reveal_in_file_manager(root, path), |model, result| {
                     if let Err(e) = result {
-                        model.toasts.error("Показать в проводнике", e);
+                        model
+                            .toasts
+                            .error(tr!("Показать в проводнике", "Show in the file manager"), e);
                     }
                 });
         }

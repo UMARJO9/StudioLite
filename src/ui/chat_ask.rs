@@ -86,17 +86,17 @@ fn permission(
     let input = &request.input;
     let text = |key: &str| input[key].as_str().unwrap_or("");
     let heading = match request.tool.as_str() {
-        "Bash" | "PowerShell" => "Выполнить команду?".to_string(),
-        "Edit" => "Изменить файл?".to_string(),
-        "Write" => "Записать файл?".to_string(),
-        "WebFetch" => "Открыть страницу в интернете?".to_string(),
-        "WebSearch" => "Искать в интернете?".to_string(),
-        tool => format!("Разрешить {tool}?"),
+        "Bash" | "PowerShell" => tr!("Выполнить команду?", "Run the command?").to_string(),
+        "Edit" => tr!("Изменить файл?", "Edit the file?").to_string(),
+        "Write" => tr!("Записать файл?", "Write the file?").to_string(),
+        "WebFetch" => tr!("Открыть страницу в интернете?", "Open the web page?").to_string(),
+        "WebSearch" => tr!("Искать в интернете?", "Search the web?").to_string(),
+        tool => trf!("Разрешить {tool}?", "Allow {tool}?"),
     };
     ui.horizontal(|ui| {
         title(ui, &heading);
         if count > 1 {
-            let more = format!("и ещё {}", count - 1);
+            let more = trf!("и ещё {}", "and {} more", count - 1);
             ui.label(RichText::new(more).size(11.0).color(TEXT_DIM));
         }
     });
@@ -126,7 +126,9 @@ fn permission(
     let rules = request.remembered_rules();
     let mut decision = None;
     ui.horizontal_wrapped(|ui| {
-        let allow = Button::text("Разрешить").with_icon(icons::CHECK).primary();
+        let allow = Button::text(tr!("Разрешить", "Allow"))
+            .with_icon(icons::CHECK)
+            .primary();
         if allow.show(ui).clicked() {
             decision = Some(Decision::Allow);
         }
@@ -134,42 +136,83 @@ fn permission(
             return;
         }
         let (label, hint) = if !rules.is_empty() {
-            let hint = format!("Больше не спрашивать в этом проекте: {}", rules.join(", "));
-            ("Разрешать всегда", hint)
+            let hint = trf!(
+                "Больше не спрашивать в этом проекте: {}",
+                "Don't ask again in this project: {}",
+                rules.join(", ")
+            );
+            (tr!("Разрешать всегда", "Always allow"), hint)
         } else if remembered.iter().any(|s| s["mode"] == "acceptEdits") {
-            let hint = "До конца разговора менять файлы без вопросов";
-            ("Разрешить все правки", hint.to_string())
+            let hint = tr!(
+                "До конца разговора менять файлы без вопросов",
+                "Edit files without asking until the end of the conversation"
+            );
+            (
+                tr!("Разрешить все правки", "Allow all edits"),
+                hint.to_string(),
+            )
         } else {
-            ("Разрешать всегда", "Больше об этом не спрашивать".into())
+            (
+                tr!("Разрешать всегда", "Always allow"),
+                tr!("Больше об этом не спрашивать", "Don't ask about this again").into(),
+            )
         };
         if Button::text(label).outlined().hint(ui, &hint).clicked() {
             decision = Some(Decision::AllowAlways);
         }
     });
     ui.horizontal(|ui| {
-        let hint = "Что сделать вместо этого? (необязательно)";
-        decision = decision.take().or(decline(ui, pending, "Отклонить", hint));
+        let hint = tr!(
+            "Что сделать вместо этого? (необязательно)",
+            "What to do instead? (optional)"
+        );
+        decision = decision
+            .take()
+            .or(decline(ui, pending, tr!("Отклонить", "Decline"), hint));
     });
     decision
 }
 
 fn plan(ui: &mut Ui, pending: &mut Pending) -> Option<Decision> {
-    title(ui, "План готов. Приступить?");
+    title(
+        ui,
+        tr!("План готов. Приступить?", "The plan is ready. Proceed?"),
+    );
     let mut decision = None;
     ui.horizontal_wrapped(|ui| {
-        let ask = Button::text("Принять").with_icon(icons::CHECK).primary();
-        if ask.hint(ui, "Спрашивать о каждой правке").clicked() {
+        let ask = Button::text(tr!("Принять", "Accept"))
+            .with_icon(icons::CHECK)
+            .primary();
+        if ask
+            .hint(
+                ui,
+                tr!("Спрашивать о каждой правке", "Ask about every edit"),
+            )
+            .clicked()
+        {
             decision = Some(Decision::AcceptPlan("default"));
         }
-        let edits = Button::text("Принять и править без вопросов").outlined();
-        let hint = "Менять файлы без вопросов, о командах спрашивать";
+        let edits = Button::text(tr!(
+            "Принять и править без вопросов",
+            "Accept and edit without asking"
+        ))
+        .outlined();
+        let hint = tr!(
+            "Менять файлы без вопросов, о командах спрашивать",
+            "Edit files without asking, ask about commands"
+        );
         if edits.hint(ui, hint).clicked() {
             decision = Some(Decision::AcceptPlan("acceptEdits"));
         }
     });
     ui.horizontal(|ui| {
-        let hint = "Что изменить в плане? (необязательно)";
-        decision = decision.take().or(decline(ui, pending, "Отклонить", hint));
+        let hint = tr!(
+            "Что изменить в плане? (необязательно)",
+            "What to change in the plan? (optional)"
+        );
+        decision = decision
+            .take()
+            .or(decline(ui, pending, tr!("Отклонить", "Decline"), hint));
     });
     decision
 }
@@ -192,13 +235,18 @@ fn questions(ui: &mut Ui, pending: &mut Pending, max_height: f32) -> Option<Deci
     let ready = pending.decision();
     let mut decision = None;
     ui.horizontal(|ui| {
-        let send = Button::text("Ответить").with_icon(icons::CHECK).primary();
+        let send = Button::text(tr!("Ответить", "Answer"))
+            .with_icon(icons::CHECK)
+            .primary();
         if send.enabled(ready.is_some()).show(ui).clicked() {
             decision = ready;
         }
-        if Button::text("Отклонить")
+        if Button::text(tr!("Отклонить", "Decline"))
             .outlined()
-            .hint(ui, "Не отвечать и остановиться")
+            .hint(
+                ui,
+                tr!("Не отвечать и остановиться", "Don't answer and stop"),
+            )
             .clicked()
         {
             decision = Some(Decision::Deny(String::new()));
@@ -229,7 +277,7 @@ fn choices(ui: &mut Ui, question: &Question, answer: &mut Answer) {
     }
     ui.add_space(3.0);
     let own = TextEdit::singleline(&mut answer.own)
-        .hint_text("Свой ответ")
+        .hint_text(tr!("Свой ответ", "Your own answer"))
         .margin(vec2(8.0, 5.0))
         .desired_width(f32::INFINITY);
     if ui.add(own).changed() && !question.several {

@@ -69,14 +69,16 @@ impl BuildConfig {
                 && !s.starts_with('-')
         };
         if self.module.trim_matches(':').is_empty() || !ok(&self.module, &[':']) {
-            return Err(AppError::InvalidArgument(format!(
+            return Err(AppError::InvalidArgument(trf!(
                 "module «{}»",
+                "module “{}”",
                 self.module
             )));
         }
         if self.build_type.is_empty() || !ok(&self.build_type, &[]) || !ok(&self.flavor, &[]) {
-            return Err(AppError::InvalidArgument(format!(
+            return Err(AppError::InvalidArgument(trf!(
                 "variant «{}»",
+                "variant “{}”",
                 self.variant()
             )));
         }

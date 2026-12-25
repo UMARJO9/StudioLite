@@ -324,7 +324,9 @@ pub async fn git_stash_drop(project: String, hash: String) -> AppResult<()> {
     let raw = run_git(&project, &["stash", "list", "--format=%H"]).await?;
     let list = String::from_utf8_lossy(&raw);
     let place = list.lines().position(|line| line.trim() == hash);
-    let place = place.ok_or_else(|| AppError::Git("этого набора уже нет".into()))?;
+    let place = place.ok_or_else(|| {
+        AppError::Git(tr!("этого набора уже нет", "this stash is no longer there").into())
+    })?;
     let name = format!("stash@{{{place}}}");
     run_git(&project, &["stash", "drop", "--quiet", &name]).await?;
     Ok(())
@@ -335,7 +337,10 @@ fn is_hash(text: &str) -> AppResult<()> {
     let valid = text.len() >= 7 && text.chars().all(|c| c.is_ascii_hexdigit());
     match valid {
         true => Ok(()),
-        false => Err(AppError::InvalidArgument(format!("коммит «{text}»"))),
+        false => Err(AppError::InvalidArgument(trf!(
+            "коммит «{text}»",
+            "commit “{text}”"
+        ))),
     }
 }
 

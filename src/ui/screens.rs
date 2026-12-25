@@ -55,8 +55,13 @@ impl Default for ScreensView {
 /// `1 мин 05 с`, `12,4 с`
 fn stay(ms: i64) -> String {
     match ms {
-        ..60_000 => format!("{:.1} с", ms as f64 / 1000.0).replace('.', ","),
-        _ => format!("{} мин {:02} с", ms / 60_000, ms / 1000 % 60),
+        ..60_000 => trf!("{:.1} с", "{:.1} s", ms as f64 / 1000.0).replace('.', ","),
+        _ => trf!(
+            "{} мин {:02} с",
+            "{} min {:02} s",
+            ms / 60_000,
+            ms / 1000 % 60
+        ),
     }
 }
 
@@ -126,35 +131,49 @@ impl ScreensView {
         let state = model.screens.state;
         if state == State::Off {
             let blocked = model.screens_blocked();
-            let start = Button::text("Начать замер")
+            let start = Button::text(tr!("Начать замер", "Start measuring"))
                 .with_icon(icons::PLAY)
                 .primary()
                 .enabled(blocked.is_none());
-            let hint = blocked.unwrap_or("Следить за экранами приложения на выбранном устройстве");
+            let hint = blocked.unwrap_or(tr!(
+                "Следить за экранами приложения на выбранном устройстве",
+                "Follow the screens of the app on the selected device"
+            ));
             if start.hint(ui, hint).clicked() {
                 model.start_screens();
             }
         } else {
-            let stop = Button::text("Остановить")
+            let stop = Button::text(tr!("Остановить", "Stop"))
                 .with_icon(icons::SQUARE)
                 .color(RED)
                 .outlined()
                 .busy(state == State::Starting);
-            if stop.hint(ui, "Остановить замер").clicked() {
+            if stop
+                .hint(ui, tr!("Остановить замер", "Stop measuring"))
+                .clicked()
+            {
                 model.stop_screens();
             }
             let (color, text) = match &model.screens.app {
                 Some(app) => (GREEN, format!("{} · {app}", model.screens.device)),
                 None => (
                     YELLOW,
-                    format!("{} — ждём приложение", model.screens.device),
+                    trf!(
+                        "{} — ждём приложение",
+                        "{} — waiting for the app",
+                        model.screens.device
+                    ),
                 ),
             };
             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, color);
             let galley = line(ui, &text, theme::sans(12.0), TEXT_DIM, 300.0);
-            let waiting = "Запустите на устройстве отладочную сборку приложения (Run). Она \
-                           сама свяжется со StudioLite за несколько секунд.";
+            let waiting = tr!(
+                "Запустите на устройстве отладочную сборку приложения (Run). Она \
+                           сама свяжется со StudioLite за несколько секунд.",
+                "Start the debug build of the app on the device (Run). It will contact \
+                 StudioLite by itself in a few seconds."
+            );
             let label = ui.label(galley);
             if model.screens.app.is_none() {
                 label.on_hover_text(waiting);
@@ -162,8 +181,16 @@ impl ScreensView {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let empty = model.screens.visits.is_empty();
-            let clear = Button::icon(icons::TRASH_2, "Очистить список экранов").small();
-            if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
+            let clear = Button::icon(
+                icons::TRASH_2,
+                tr!("Очистить список экранов", "Clear the list of screens"),
+            )
+            .small();
+            if clear
+                .enabled(!empty)
+                .hint(ui, tr!("Очистить список", "Clear the list"))
+                .clicked()
+            {
                 model.screens.clear();
             }
             let open = model
@@ -171,20 +198,27 @@ impl ScreensView {
                 .visits
                 .last()
                 .is_some_and(|v| v.ended.is_none());
-            let mark = Button::text("Отметка")
+            let mark = Button::text(tr!("Отметка", "Mark"))
                 .with_icon(icons::PLUS)
                 .small()
                 .outlined();
-            let hint = "Начать новый замер на том же экране: например, перед прокруткой списка";
+            let hint = tr!(
+                "Начать новый замер на том же экране: например, перед прокруткой списка",
+                "Start a new measurement on the same screen: for example, before scrolling \
+                 a list"
+            );
             if mark.enabled(open).hint(ui, hint).clicked() {
                 model.mark_screen();
             }
             if model.network.state != crate::model::network::State::On {
-                let button = Button::text("Считать запросы").with_icon(icons::ACTIVITY);
-                let hint = model.network_blocked().unwrap_or(
+                let button = Button::text(tr!("Считать запросы", "Count requests"))
+                    .with_icon(icons::ACTIVITY);
+                let hint = model.network_blocked().unwrap_or(tr!(
                     "Запросы экранов видны, пока идёт запись инспектора сети. Нажмите, чтобы \
                      её начать",
-                );
+                    "The requests of screens are visible while the network inspector is \
+                         recording. Click to start it"
+                ));
                 let enabled = model.network_blocked().is_none();
                 if button
                     .small()
@@ -208,9 +242,9 @@ impl ScreensView {
         area(ui, "screens-helper", head, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let title = if self.explain {
-                    "Свернуть"
+                    tr!("Свернуть", "Collapse")
                 } else {
-                    "Добавить помощника"
+                    tr!("Добавить помощника", "Add the helper")
                 };
                 if Button::text(title).small().outlined().show(ui).clicked() {
                     self.explain = !self.explain;
@@ -218,8 +252,12 @@ impl ScreensView {
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let icon = RichText::new(icons::INFO).font(theme::icon_font(14.0));
                     ui.label(icon.color(YELLOW));
-                    let text = "В отладочной сборке проекта нет помощника StudioLite: без него \
-                                экраны и рекомпозиции не видны.";
+                    let text = tr!(
+                        "В отладочной сборке проекта нет помощника StudioLite: без него \
+                                экраны и рекомпозиции не видны.",
+                        "The debug build of the project has no StudioLite helper: without \
+                         it, screens and recompositions are not visible."
+                    );
                     let galley = line(ui, text, theme::sans(12.0), YELLOW, ui.available_width());
                     ui.label(galley).on_hover_text(text);
                 });
@@ -233,15 +271,21 @@ impl ScreensView {
             let small = |text: String| RichText::new(text).size(12.0).color(TEXT);
             match model.screens.helper.clone() {
                 Some(Helper::Possible(files)) => {
-                    let text = "Помощник — один файл на Java, который сообщает StudioLite, \
+                    let text = tr!(
+                        "Помощник — один файл на Java, который сообщает StudioLite, \
                                 какой экран открыт, как он рисуется и какие функции Compose \
                                 запускаются. Он попадает только в debug-сборку, релиз не \
-                                меняется. В проект добавятся файлы:";
+                                меняется. В проект добавятся файлы:",
+                        "The helper is one Java file that tells StudioLite which screen is \
+                         open, how it is drawn and which Compose functions run. It only \
+                         gets into the debug build, the release does not change. These \
+                         files will be added to the project:"
+                    );
                     ui.add(Label::new(small(text.into())).wrap());
                     let list = files.join(", ");
                     let galley = line(ui, &list, theme::mono(11.0), TEXT_DIM, ui.available_width());
                     ui.label(galley).on_hover_text(files.join("\n"));
-                    let add = Button::text("Добавить в проект")
+                    let add = Button::text(tr!("Добавить в проект", "Add to the project"))
                         .with_icon(icons::PLUS)
                         .small()
                         .primary();
@@ -251,7 +295,10 @@ impl ScreensView {
                     }
                 }
                 Some(Helper::Impossible(reason)) => {
-                    let text = format!("Добавить помощника автоматически не получилось: {reason}.");
+                    let text = trf!(
+                        "Добавить помощника автоматически не получилось: {reason}.",
+                        "Could not add the helper automatically: {reason}."
+                    );
                     ui.add(Label::new(small(text)).wrap());
                 }
                 _ => {}
@@ -286,7 +333,7 @@ impl ScreensView {
                 stay(visit.duration_ms(now))
             );
             if visit.ended.is_none() {
-                about.push_str(" · открыт сейчас");
+                about.push_str(tr!(" · открыт сейчас", " · open now"));
             }
             let about = line(ui, &about, theme::sans(11.5), TEXT_DIM, rect.width() - 40.0);
             draw_line(ui.painter(), rect.left(), rect.top() + 37.0, about);
@@ -295,8 +342,9 @@ impl ScreensView {
                 vec2(24.0, 24.0),
             );
             area(ui, "screens-close", slot, |ui| {
-                let button = Button::icon(icons::X, "Закрыть экран").small();
-                close = button.hint(ui, "Закрыть").clicked();
+                let button =
+                    Button::icon(icons::X, tr!("Закрыть экран", "Close the screen")).small();
+                close = button.hint(ui, tr!("Закрыть", "Close")).clicked();
             });
         });
         let body = full.with_min_y(head.bottom());
@@ -395,8 +443,9 @@ impl ScreensView {
         if let Some((rect, name, file, count)) = hovered {
             let id = Id::unique("screen-area");
             let response = ui.interact(*rect, id, Sense::hover());
-            response.on_hover_text_at_pointer(format!(
+            response.on_hover_text_at_pointer(trf!(
                 "{name} — {file}\nЗапусков: {} (всего по функции на этом экране)",
+                "{name} — {file}\nRuns: {} (all of the function on this screen)",
                 with_spaces(*count as usize)
             ));
         }
@@ -422,7 +471,9 @@ impl ScreensView {
         let place = Rect::from_center_size(rect.center(), size * scale);
         Image::new(texture).paint_at(ui, place);
         let response = ui.allocate_rect(place, Sense::hover());
-        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Снимок экрана"));
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Image, true, tr!("Снимок экрана", "Screenshot"))
+        });
         Some(place)
     }
 
@@ -433,13 +484,17 @@ impl ScreensView {
             ui.spacing_mut().item_spacing.y = 0.0;
             let requests = model.requests_of(visit);
             let recording = model.network.state == crate::model::network::State::On;
-            section(ui, "Запросы");
+            section(ui, tr!("Запросы",
+                "Requests"));
             if requests.list.is_empty() {
                 let text = match recording {
-                    true => "На этом экране запросов не было.",
+                    true => tr!("На этом экране запросов не было.",
+                        "There were no requests on this screen."),
                     false => {
-                        "Запросы считаются, пока идёт запись инспектора сети (кнопка \
-                              «Считать запросы» вверху)."
+                        tr!("Запросы считаются, пока идёт запись инспектора сети (кнопка \
+                              «Считать запросы» вверху).",
+                            "Requests are counted while the network inspector is recording \
+                             (the “Count requests” button at the top).")
                     }
                 };
                 note(ui, text);
@@ -450,12 +505,16 @@ impl ScreensView {
                     size_text(requests.bytes)
                 );
                 if requests.failed > 0 {
-                    text.push_str(&format!(" · с ошибкой: {}", requests.failed));
+                    text.push_str(&trf!(" · с ошибкой: {}",
+                        " · failed: {}", requests.failed));
                 }
-                fact(ui, "Всего", &text, None);
+                fact(ui, tr!("Всего",
+                    "Total"), &text, None);
                 if let Some(slowest) = requests.slowest {
-                    let text = format!("{} мс — {}", slowest.duration().as_millis(), slowest.path);
-                    fact(ui, "Самый долгий", &text, None);
+                    let text = trf!("{} мс — {}",
+                        "{} ms — {}", slowest.duration().as_millis(), slowest.path);
+                    fact(ui, tr!("Самый долгий",
+                        "Slowest"), &text, None);
                 }
                 ui.add_space(4.0);
                 for exchange in requests.list.iter().take(100) {
@@ -463,7 +522,8 @@ impl ScreensView {
                         .status
                         .map_or("—".into(), |status| status.to_string());
                     let name = format!("{status}  {} {}", exchange.method, exchange.path);
-                    let value = format!("{} мс", exchange.duration().as_millis());
+                    let value = trf!("{} мс",
+                        "{} ms", exchange.duration().as_millis());
                     let color = exchange.is_failed().then_some(RED);
                     if request(ui, exchange.id, &name, &value, color) {
                         open = Some(exchange.id);
@@ -471,48 +531,65 @@ impl ScreensView {
                 }
             }
 
-            section(ui, "Кадры");
+            section(ui, tr!("Кадры",
+                "Frames"));
             if visit.frames == 0 {
-                note(ui, "Данных нет: помощник ещё ничего не сообщил.");
+                note(ui, tr!("Данных нет: помощник ещё ничего не сообщил.",
+                    "No data: the helper has not reported anything yet."));
             } else {
                 let share = f64::from(visit.slow) * 100.0 / f64::from(visit.frames);
                 let color = (share >= 10.0).then_some(YELLOW);
-                fact(ui, "Нарисовано", &with_spaces(visit.frames as usize), None);
+                fact(ui, tr!("Нарисовано",
+                    "Drawn"), &with_spaces(visit.frames as usize), None);
                 let text = format!("{} — {share:.1} %", with_spaces(visit.slow as usize));
-                fact(ui, "Пропущено", &text.replace('.', ","), color);
+                fact(ui, tr!("Пропущено",
+                    "Dropped"), &text.replace('.', ","), color);
                 let color = (visit.frozen > 0).then_some(RED);
                 let text = with_spaces(visit.frozen as usize);
-                fact(ui, "Зависаний (от 0,7 с)", &text, color);
+                fact(ui, tr!("Зависаний (от 0,7 с)",
+                    "Freezes (0.7 s or longer)"), &text, color);
             }
 
-            section(ui, "Функции Compose");
+            section(ui, tr!("Функции Compose",
+                "Compose functions"));
             let top = visit.top(self.libraries);
             if !model.screens.compose && visit.composed.is_empty() {
                 note(
                     ui,
-                    "Приложение не использует Compose, или его функции ещё не запускались.",
+                    tr!("Приложение не использует Compose, или его функции ещё не запускались.",
+                        "The app does not use Compose, or its functions have not run yet."),
                 );
             } else {
-                let text = format!(
+                let text = trf!(
                     "{} запусков своих функций. Запуск — это первый показ или рекомпозиция; \
                      функция, которая запускается чаще других, перерисовывается зря.",
+                        "{} runs of your own functions. A run is the first composition or a \
+                         recomposition; a function that runs more often than others is \
+                         redrawn for nothing.",
                     with_spaces(visit.runs as usize)
                 );
                 note(ui, &text);
                 ui.horizontal(|ui| {
                     ui.add_space(12.0);
-                    let button = Button::text("Показывать библиотечные").small().outlined();
+                    let button = Button::text(tr!("Показывать библиотечные",
+                        "Show library functions")).small().outlined();
                     if button.on(self.libraries).show(ui).clicked() {
                         self.libraries = !self.libraries;
                     }
-                    let button = Button::text("Наложение на снимок").small().outlined();
+                    let button = Button::text(tr!("Наложение на снимок",
+                        "Overlay on the screenshot")).small().outlined();
                     let hint = match visit.outline.is_some() {
                         true => {
-                            "Рамки на снимке: где находится функция и сколько раз она запускалась"
+                            tr!("Рамки на снимке: где находится функция и сколько раз она запускалась",
+                                "Frames on the screenshot: where a function is and how many \
+                                 times it has run")
                         }
                         false => {
-                            "Места функций пока не получены: помощник сообщает их раз в две \
-                                  секунды, а в Android до версии 10 не сообщает вовсе"
+                            tr!("Места функций пока не получены: помощник сообщает их раз в две \
+                                  секунды, а в Android до версии 10 не сообщает вовсе",
+                                "The places of the functions are not known yet: the helper \
+                                 reports them every two seconds, and before Android 10 not \
+                                 at all")
                         }
                     };
                     if button.on(self.overlay).hint(ui, hint).clicked() {
@@ -532,7 +609,8 @@ impl ScreensView {
                 }
                 self.pointed = pointed;
                 if top.len() > MAX_FUNCTIONS {
-                    note(ui, &format!("…и ещё {}", top.len() - MAX_FUNCTIONS));
+                    note(ui, &trf!("…и ещё {}",
+                        "…and {} more", top.len() - MAX_FUNCTIONS));
                 }
             }
             ui.add_space(12.0);
@@ -600,7 +678,10 @@ fn request(
     let galley = line(ui, name, theme::mono(11.5), color, right - left - 8.0);
     draw_line(ui.painter(), left, y, galley);
     response
-        .on_hover_text("Показать в инспекторе сети")
+        .on_hover_text(tr!(
+            "Показать в инспекторе сети",
+            "Show in the network inspector"
+        ))
         .clicked()
 }
 
@@ -679,9 +760,12 @@ fn function(ui: &mut Ui, info: &str, count: u64, most: u64) -> bool {
             .copy_text(format!("{}.{}", function.package, function.name));
     }
     let hovered = response.hovered();
-    response.on_hover_text(format!(
+    response.on_hover_text(trf!(
         "{}.{}\n{}\nЗапусков: {count}\n\nНажмите, чтобы скопировать имя",
-        function.package, function.name, function.place
+        "{}.{}\n{}\nRuns: {count}\n\nClick to copy the name",
+        function.package,
+        function.name,
+        function.place
     ));
     hovered
 }
@@ -690,22 +774,34 @@ fn function(ui: &mut Ui, info: &str, count: u64, most: u64) -> bool {
 fn start(ui: &mut Ui, model: &Model) {
     let text = match (model.screens.state, &model.screens.app) {
         (State::Off, _) => {
-            "Откройте экран в приложении — здесь появится его снимок и то, во что он обошёлся: \
+            tr!(
+                "Откройте экран в приложении — здесь появится его снимок и то, во что он обошёлся: \
              запросы, кадры и запуски функций Compose. Нажмите «Начать замер» и запустите \
-             отладочную сборку через Run."
+             отладочную сборку через Run.",
+                "Open a screen in the app, and its screenshot will appear here with what it \
+                 cost: requests, frames and runs of Compose functions. Click “Start \
+                 measuring” and start the debug build with Run."
+            )
         }
         (_, None) => {
-            "Ждём приложение. Запустите на устройстве отладочную сборку (Run): она сама \
-             свяжется со StudioLite за несколько секунд."
+            tr!(
+                "Ждём приложение. Запустите на устройстве отладочную сборку (Run): она сама \
+             свяжется со StudioLite за несколько секунд.",
+                "Waiting for the app. Start the debug build on the device (Run): it will \
+                 contact StudioLite by itself in a few seconds."
+            )
         }
-        (_, Some(_)) => "Приложение на связи. Откройте в нём любой экран.",
+        (_, Some(_)) => tr!(
+            "Приложение на связи. Откройте в нём любой экран.",
+            "The app is connected. Open any screen in it."
+        ),
     };
     empty_state(ui, "", |ui| {
         let icon = RichText::new(icons::SMARTPHONE).font(theme::icon_font(34.0));
         ui.label(icon.color(ACCENT));
         ui.add_space(6.0);
         ui.label(
-            RichText::new("Экраны")
+            RichText::new(tr!("Экраны", "Screens"))
                 .font(theme::bold(17.0))
                 .color(TEXT_BRIGHT),
         );
@@ -781,18 +877,23 @@ fn row(ui: &mut Ui, visit: &Visit, selected: bool, requests: usize, now: i64) ->
     let left = rect.left() + 40.0;
     let name = line(ui, &title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, edge - left);
     draw_line(ui.painter(), left, top, name);
-    let mut below = vec![format!("запросов: {requests}")];
+    let mut below = vec![trf!("запросов: {requests}", "requests: {requests}")];
     if visit.runs > 0 {
-        below.push(format!(
+        below.push(trf!(
             "запусков Compose: {}",
+            "Compose runs: {}",
             with_spaces(visit.runs as usize)
         ));
     }
     if visit.slow > 0 {
-        below.push(format!("пропущено кадров: {}", visit.slow));
+        below.push(trf!(
+            "пропущено кадров: {}",
+            "frames dropped: {}",
+            visit.slow
+        ));
     }
     if visit.marked {
-        below.insert(0, "отметка".into());
+        below.insert(0, tr!("отметка", "mark").into());
     }
     let below = line(
         ui,

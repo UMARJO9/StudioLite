@@ -22,7 +22,7 @@ pub fn provider() -> Arc<CryptoProvider> {
 }
 
 fn failed(error: impl std::fmt::Display) -> AppError {
-    AppError::Network(format!("сертификат: {error}"))
+    AppError::Network(trf!("сертификат: {error}", "certificate: {error}"))
 }
 
 pub struct Authority {

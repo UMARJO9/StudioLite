@@ -60,22 +60,31 @@ impl MirrorView {
         let state = model.mirror.state;
         if state == State::Off {
             let blocked = model.mirror_blocked();
-            let start = Button::text("Показать экран")
+            let start = Button::text(tr!("Показать экран", "Show screen"))
                 .with_icon(icons::PLAY)
                 .primary()
                 .enabled(blocked.is_none());
-            let hint = blocked.unwrap_or("Показать экран выбранного устройства");
+            let hint = blocked.unwrap_or(tr!(
+                "Показать экран выбранного устройства",
+                "Show the screen of the selected device"
+            ));
             if start.hint(ui, hint).clicked() {
                 model.start_mirror();
             }
             return;
         }
-        let stop = Button::text("Остановить")
+        let stop = Button::text(tr!("Остановить", "Stop"))
             .with_icon(icons::SQUARE)
             .color(RED)
             .outlined()
             .busy(state == State::Starting);
-        if stop.hint(ui, "Остановить показ экрана").clicked() {
+        if stop
+            .hint(
+                ui,
+                tr!("Остановить показ экрана", "Stop showing the screen"),
+            )
+            .clicked()
+        {
             return model.stop_mirror();
         }
         let live = model.mirror.seen;
@@ -86,16 +95,31 @@ impl MirrorView {
         let text = format!("{}{}", model.mirror.device, size.unwrap_or_default());
         ui.label(line(ui, &text, theme::sans(12.0), TEXT_DIM, 260.0));
         if model.mirror_is_of_another() {
-            let switch = Button::text("Показать выбранное").small().outlined();
-            let hint = "В списке устройств выбрано другое. Показать его экран";
+            let switch = Button::text(tr!("Показать выбранное", "Show the selected one"))
+                .small()
+                .outlined();
+            let hint = tr!(
+                "В списке устройств выбрано другое. Показать его экран",
+                "Another device is selected in the list. Show its screen"
+            );
             if switch.hint(ui, hint).clicked() {
                 return model.start_mirror();
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let again = Button::icon(icons::REFRESH_CW, "Начать видео заново").small();
+            let again = Button::icon(
+                icons::REFRESH_CW,
+                tr!("Начать видео заново", "Restart the video"),
+            )
+            .small();
             if again
-                .hint(ui, "Начать видео заново, если картинка застыла")
+                .hint(
+                    ui,
+                    tr!(
+                        "Начать видео заново, если картинка застыла",
+                        "Restart the video if the picture is frozen"
+                    ),
+                )
                 .clicked()
             {
                 model.refresh_mirror();
@@ -105,28 +129,44 @@ impl MirrorView {
             let keys = [
                 (
                     icons::POWER,
-                    "Питание",
-                    "Кнопка питания: погасить или разбудить экран",
+                    tr!("Питание", "Power"),
+                    tr!(
+                        "Кнопка питания: погасить или разбудить экран",
+                        "Power button: turn the screen off or wake it up"
+                    ),
                     video::KEY_POWER,
                 ),
-                (icons::VOLUME_2, "Громче", "Громче", video::KEY_VOLUME_UP),
-                (icons::VOLUME_1, "Тише", "Тише", video::KEY_VOLUME_DOWN),
+                (
+                    icons::VOLUME_2,
+                    tr!("Громче", "Volume up"),
+                    tr!("Громче", "Volume up"),
+                    video::KEY_VOLUME_UP,
+                ),
+                (
+                    icons::VOLUME_1,
+                    tr!("Тише", "Volume down"),
+                    tr!("Тише", "Volume down"),
+                    video::KEY_VOLUME_DOWN,
+                ),
                 (
                     icons::SQUARE,
-                    "Недавние",
-                    "Недавние приложения",
+                    tr!("Недавние", "Recents"),
+                    tr!("Недавние приложения", "Recent apps"),
                     video::KEY_RECENTS,
                 ),
                 (
                     icons::HOUSE,
-                    "Домой",
-                    "Домой (средняя кнопка мыши)",
+                    tr!("Домой", "Home"),
+                    tr!("Домой (средняя кнопка мыши)", "Home (middle mouse button)"),
                     video::KEY_HOME,
                 ),
                 (
                     icons::CHEVRON_LEFT,
-                    "Назад",
-                    "Назад (правая кнопка мыши или Esc)",
+                    tr!("Назад", "Back"),
+                    tr!(
+                        "Назад (правая кнопка мыши или Esc)",
+                        "Back (right mouse button or Esc)"
+                    ),
                     video::KEY_BACK,
                 ),
             ];
@@ -145,13 +185,14 @@ impl MirrorView {
             return match model.mirror.error.clone() {
                 Some(error) => empty_state(
                     ui,
-                    "Показать экран не удалось.",
+                    tr!("Показать экран не удалось.", "Could not show the screen."),
                     |ui| {
                         ui.set_max_width(460.0);
                         ui.add_space(4.0);
                         ui.label(RichText::new(error).size(12.0).color(RED));
                         ui.add_space(8.0);
-                        let again = Button::text("Повторить").with_icon(icons::REFRESH_CW);
+                        let again = Button::text(tr!("Повторить", "Try again"))
+                            .with_icon(icons::REFRESH_CW);
                         if again.outlined().show(ui).clicked() {
                             model.start_mirror();
                         }
@@ -159,13 +200,22 @@ impl MirrorView {
                 ),
                 None => empty_state(
                     ui,
-                    "Экран устройства не показывается.",
+                    tr!(
+                        "Экран устройства не показывается.",
+                        "The device screen is not being shown."
+                    ),
                     |ui| {
                         ui.set_max_width(460.0);
-                        let text = "Выберите телефон или эмулятор в списке устройств и нажмите \
+                        let text = tr!(
+                            "Выберите телефон или эмулятор в списке устройств и нажмите \
                                 «Показать экран». Картинка идёт через adb, на устройство ничего \
                                 не устанавливается. Нажимать и листать можно мышью, печатать — \
-                                с клавиатуры.";
+                                с клавиатуры.",
+                            "Choose a phone or an emulator in the device list and click \
+                             “Show screen”. The picture comes over adb, nothing is \
+                             installed on the device. You can tap and scroll with the mouse \
+                             and type on the keyboard."
+                        );
                         ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
                     },
                 ),
@@ -185,12 +235,23 @@ impl MirrorView {
             }
         }
         let Some(texture) = &self.texture else {
-            return empty_state(ui, "Ждём видео с устройства…", |ui| {
-                ui.set_max_width(460.0);
-                let text = "Обычно это занимает секунду-две. Если экран устройства погашен, \
-                            разбудите его кнопкой питания выше.";
-                ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
-            });
+            return empty_state(
+                ui,
+                tr!(
+                    "Ждём видео с устройства…",
+                    "Waiting for video from the device…"
+                ),
+                |ui| {
+                    ui.set_max_width(460.0);
+                    let text = tr!(
+                        "Обычно это занимает секунду-две. Если экран устройства погашен, \
+                            разбудите его кнопкой питания выше.",
+                        "This usually takes a second or two. If the device screen is off, wake \
+                     it with the power button above."
+                    );
+                    ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
+                },
+            );
         };
         let space = ui.max_rect().shrink(12.0);
         let size = texture.resolution_vec2();
@@ -213,7 +274,9 @@ impl MirrorView {
 
     fn pointer(&mut self, ui: &mut Ui, model: &mut Model, place: Rect, screen: (u32, u32)) {
         let response = ui.allocate_rect(place, Sense::click_and_drag());
-        response.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Экран устройства"));
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Image, true, tr!("Экран устройства", "Device screen"))
+        });
         let response = response.on_hover_cursor(CursorIcon::PointingHand);
         let on_screen = |pos: Pos2| {
             let part = ((pos - place.min) / place.size()).clamp(vec2(0.0, 0.0), vec2(1.0, 1.0));

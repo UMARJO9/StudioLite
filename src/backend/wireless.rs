@@ -78,7 +78,10 @@ async fn services(sdk: &Sdk) -> AppResult<Vec<Service>> {
         Ok(parse_services(&text))
     } else {
         // Programs of 2020 and before do not know the command and print their whole manual.
-        let line = text.lines().next().unwrap_or("нет ответа");
+        let line = text
+            .lines()
+            .next()
+            .unwrap_or(tr!("нет ответа", "no response"));
         Err(AppError::Adb(line.to_string()))
     }
 }
@@ -96,7 +99,11 @@ pub async fn watch(
     if let Ok((_, text)) = adb(&sdk, &["mdns", "check"], ADB_TIMEOUT).await
         && text.contains("unavailable")
     {
-        return found.send(Err("adb не может искать устройства в сети".into()));
+        return found.send(Err(tr!(
+            "adb не может искать устройства в сети",
+            "adb cannot look for devices on the network"
+        )
+        .into()));
     }
     let mut last = None;
     while !cancel.is_cancelled() {
@@ -121,11 +128,17 @@ pub fn address(text: &str, default: Option<u16>) -> Result<String, &'static str>
     };
     let allowed = |c: char| c.is_ascii_alphanumeric() || ".-_:[]%".contains(c);
     if host.is_empty() || host.starts_with('-') || !host.chars().all(allowed) {
-        return Err("Введите адрес с экрана телефона, например 192.168.1.86:37313");
+        return Err(tr!(
+            "Введите адрес с экрана телефона, например 192.168.1.86:37313",
+            "Enter the address from the phone's screen, for example 192.168.1.86:37313"
+        ));
     }
     match port {
         Some(port) => Ok(format!("{host}:{port}")),
-        None => Err("После адреса нужен порт: 192.168.1.86:37313"),
+        None => Err(tr!(
+            "После адреса нужен порт: 192.168.1.86:37313",
+            "The address needs a port: 192.168.1.86:37313"
+        )),
     }
 }
 
@@ -148,9 +161,18 @@ pub async fn pair(project: Option<String>, address: String, secret: String) -> A
     let (_, text) = adb(&sdk, &["pair", &address, &secret], PAIR_TIMEOUT).await?;
     if !text.contains("Successfully paired") {
         return Err(AppError::Wireless(if text.contains("Wrong password") {
-            "телефон не принял код. Он одноразовый: откройте на телефоне новый".into()
+            tr!(
+                "телефон не принял код. Он одноразовый: откройте на телефоне новый",
+                "the phone did not accept the code. Each code works once: open a new one on \
+                 the phone"
+            )
+            .into()
         } else {
-            format!("телефон {address} не ответил. Возможно, на нём закрыли окно с кодом ({text})")
+            trf!(
+                "телефон {address} не ответил. Возможно, на нём закрыли окно с кодом ({text})",
+                "phone {address} did not respond. The window with the code may have been \
+                 closed on it ({text})"
+            )
         }));
     }
     let guid = guid(&text).map(String::from);
@@ -188,9 +210,13 @@ pub async fn pair(project: Option<String>, address: String, secret: String) -> A
         android::pause(None, Duration::from_millis(500)).await?;
     }
     Err(AppError::Wireless(
-        "код принят, но телефон не подключился. Введите на вкладке «По адресу» адрес \
-         с экрана «Отладка по Wi‑Fi»"
-            .into(),
+        tr!(
+            "код принят, но телефон не подключился. Введите на вкладке «По адресу» адрес \
+         с экрана «Отладка по Wi‑Fi»",
+            "the code was accepted, but the phone did not connect. On the “By address” tab, \
+             enter the address from the “Wireless debugging” screen"
+        )
+        .into(),
     ))
 }
 
@@ -200,9 +226,11 @@ async fn connect_to(sdk: &Sdk, address: &str) -> AppResult<()> {
     if text.starts_with("connected to") || text.starts_with("already connected") {
         return Ok(());
     }
-    Err(AppError::Wireless(format!(
+    Err(AppError::Wireless(trf!(
         "не удалось подключиться к {address}. Телефон должен быть в той же сети и уже \
-         сопряжён с этим компьютером ({text})"
+         сопряжён с этим компьютером ({text})",
+        "could not connect to {address}. The phone must be on the same network and \
+             already paired with this computer ({text})"
     )))
 }
 
@@ -218,7 +246,10 @@ pub async fn connect(project: Option<String>, address: String) -> AppResult<Devi
             // One that asks for permission on its screen is shown in the list as such.
             Some(device) if device.state != DeviceState::Offline => return Ok(device),
             _ if started.elapsed() > Duration::from_secs(8) => {
-                let text = format!("{address} подключился, но не отвечает");
+                let text = trf!(
+                    "{address} подключился, но не отвечает",
+                    "{address} has connected but does not respond"
+                );
                 return Err(AppError::Wireless(text));
             }
             _ => android::pause(None, Duration::from_millis(400)).await?,

@@ -11,11 +11,11 @@ use super::theme::{self, *};
 use super::widgets::*;
 use crate::model::network::{Exchange, Network};
 use crate::text::http;
-use crate::text::traffic::{self, Kind, METHODS};
+use crate::text::traffic::{self, Kind};
 
 #[derive(Default)]
 pub struct Filter {
-    /// By their places in `Kind::ALL` and `METHODS`.
+    /// By their places in `Kind::all` and `traffic::methods`.
     hidden_kinds: [bool; 5],
     hidden_methods: [bool; 6],
     hidden_hosts: BTreeSet<String>,
@@ -62,7 +62,7 @@ impl Filter {
             None if exchange.status.is_none() => return self.method_shown(exchange),
             None => Kind::of(&http::media_type(&exchange.response.headers)),
         };
-        let place = Kind::ALL.iter().position(|known| known.0 == kind);
+        let place = Kind::all().iter().position(|known| known.0 == kind);
         !place.is_some_and(|place| self.hidden_kinds[place]) && self.method_shown(exchange)
     }
 
@@ -72,8 +72,15 @@ impl Filter {
 
     /// The button with its menu.
     pub fn button(&mut self, ui: &mut Ui, network: &Network) {
-        let button = Button::icon(icons::LIST_FILTER, "Фильтры запросов").small();
-        let hint = "Фильтры: сервер, метод, тип содержимого";
+        let button = Button::icon(
+            icons::LIST_FILTER,
+            tr!("Фильтры запросов", "Request filters"),
+        )
+        .small();
+        let hint = tr!(
+            "Фильтры: сервер, метод, тип содержимого",
+            "Filters: server, method, content type"
+        );
         let response = button.on(self.is_active()).hint(ui, hint);
         Popup::from_toggle_button_response(&response)
             .width(300.0)
@@ -88,11 +95,11 @@ impl Filter {
         ui.spacing_mut().item_spacing.y = 3.0;
         ui.horizontal(|ui| {
             ui.add_space(9.0);
-            ui.label(RichText::new("Фильтры").font(theme::bold(12.0)));
+            ui.label(RichText::new(tr!("Фильтры", "Filters")).font(theme::bold(12.0)));
             ui.with_layout(
                 eframe::egui::Layout::right_to_left(eframe::egui::Align::Center),
                 |ui| {
-                    let reset = Button::text("Сбросить").small().outlined();
+                    let reset = Button::text(tr!("Сбросить", "Reset")).small().outlined();
                     if reset.enabled(self.is_active()).show(ui).clicked() {
                         *self = Self::default();
                     }
@@ -101,26 +108,32 @@ impl Filter {
         });
         let service = MenuRow {
             checked: self.hide_services,
-            hint: "статистика, реклама, отчёты об ошибках, сервисы Google и производителя телефона",
-            ..MenuRow::new("Скрыть служебные запросы")
+            hint: tr!(
+                "статистика, реклама, отчёты об ошибках, сервисы Google и производителя телефона",
+                "analytics, ads, crash reports, services of Google and the phone maker"
+            ),
+            ..MenuRow::new(tr!("Скрыть служебные запросы", "Hide service requests"))
         };
         if service.show(ui).clicked() {
             self.hide_services = !self.hide_services;
         }
         let opaque = MenuRow {
             checked: self.hide_opaque,
-            hint: "HTTPS, у которого видны только адрес и объём",
-            ..MenuRow::new("Скрыть нерасшифрованные")
+            hint: tr!(
+                "HTTPS, у которого видны только адрес и объём",
+                "HTTPS with only the address and size visible"
+            ),
+            ..MenuRow::new(tr!("Скрыть нерасшифрованные", "Hide undecrypted"))
         };
         if opaque.show(ui).clicked() {
             self.hide_opaque = !self.hide_opaque;
         }
         ui.separator();
-        menu_title(ui, "Тип содержимого");
-        let kinds: Vec<&str> = Kind::ALL.iter().map(|kind| kind.1).collect();
+        menu_title(ui, tr!("Тип содержимого", "Content type"));
+        let kinds: Vec<&str> = Kind::all().iter().map(|kind| kind.1).collect();
         toggles(ui, &kinds, &mut self.hidden_kinds);
-        menu_title(ui, "Метод");
-        toggles(ui, &METHODS, &mut self.hidden_methods);
+        menu_title(ui, tr!("Метод", "Method"));
+        toggles(ui, &traffic::methods(), &mut self.hidden_methods);
         ui.separator();
 
         let mut hosts: BTreeMap<&str, usize> = BTreeMap::new();
@@ -129,12 +142,12 @@ impl Filter {
         }
         let mut hosts: Vec<(&str, usize)> = hosts.into_iter().collect();
         hosts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        menu_title(ui, &format!("Серверы: {}", hosts.len()));
+        menu_title(ui, &trf!("Серверы: {}", "Servers: {}", hosts.len()));
         if let Some(only) = self.only_host.clone() {
-            let title = format!("Только {only}");
+            let title = trf!("Только {only}", "Only {only}");
             let row = MenuRow {
                 checked: true,
-                hint: "нажмите, чтобы показать все",
+                hint: tr!("нажмите, чтобы показать все", "click to show all"),
                 ..MenuRow::new(&title)
             };
             if row.show(ui).clicked() {
@@ -146,7 +159,7 @@ impl Filter {
             ui.horizontal(|ui| {
                 ui.add_space(9.0);
                 ui.label(
-                    RichText::new("Запросов пока нет")
+                    RichText::new(tr!("Запросов пока нет", "No requests yet"))
                         .size(12.0)
                         .color(TEXT_DIM),
                 );

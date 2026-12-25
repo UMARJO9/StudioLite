@@ -13,14 +13,14 @@ pub fn relative(ts: i64, now: i64) -> String {
     let diff = (now - ts).max(0);
     let (minutes, hours, days) = (diff / 60, diff / 3600, diff / 86400);
     match days {
-        _ if diff < 60 => "только что".into(),
-        _ if minutes < 60 => format!("{minutes} мин назад"),
-        _ if hours < 24 => format!("{hours} ч назад"),
-        1 => "вчера".into(),
-        2..14 => format!("{days} дн назад"),
-        14..60 => format!("{} нед назад", days / 7),
-        60..365 => format!("{} мес назад", days / 30),
-        _ => format!("{} г назад", days / 365),
+        _ if diff < 60 => tr!("только что", "just now").into(),
+        _ if minutes < 60 => trf!("{minutes} мин назад", "{minutes} min ago"),
+        _ if hours < 24 => trf!("{hours} ч назад", "{hours} h ago"),
+        1 => tr!("вчера", "yesterday").into(),
+        2..14 => trf!("{days} дн назад", "{days} days ago"),
+        14..60 => trf!("{} нед назад", "{} weeks ago", days / 7),
+        60..365 => trf!("{} мес назад", "{} months ago", days / 30),
+        _ => trf!("{} г назад", "{} y ago", days / 365),
     }
 }
 
@@ -36,11 +36,11 @@ pub fn span(seconds: i64) -> String {
     let minutes = (seconds + 59).div_euclid(60).max(1);
     let (days, hours) = (minutes / 1440, minutes / 60 % 24);
     match (days, hours, minutes % 60) {
-        (0, 0, m) => format!("{m} мин"),
-        (0, h, 0) => format!("{h} ч"),
-        (0, h, m) => format!("{h} ч {m} мин"),
-        (d, 0, _) => format!("{d} дн"),
-        (d, h, _) => format!("{d} дн {h} ч"),
+        (0, 0, m) => trf!("{m} мин", "{m} min"),
+        (0, h, 0) => trf!("{h} ч", "{h} h"),
+        (0, h, m) => trf!("{h} ч {m} мин", "{h} h {m} min"),
+        (d, 0, _) => trf!("{d} дн", "{d} d"),
+        (d, h, _) => trf!("{d} дн {h} ч", "{d} d {h} h"),
     }
 }
 
@@ -48,24 +48,30 @@ pub fn span(seconds: i64) -> String {
 pub fn moment(ts: i64, now: i64) -> String {
     let full = date_time(ts);
     let (date, time) = full.split_once(", ").unwrap_or(("", &full));
+    // Without the year.
+    let date = date.get(..date.len().saturating_sub(5)).unwrap_or(date);
     match days_between(now, ts) {
-        0 => format!("в {time}"),
-        1 => format!("завтра в {time}"),
-        _ => format!("{} в {time}", date.get(..5).unwrap_or(date)),
+        0 => trf!("в {time}", "at {time}"),
+        1 => trf!("завтра в {time}", "tomorrow at {time}"),
+        _ => trf!("{} в {time}", "{} at {time}", date),
     }
 }
 
 pub fn duration(ms: u64) -> String {
     if ms < 1000 {
-        return format!("{ms} мс");
+        return trf!("{ms} мс", "{ms} ms");
     }
     if ms < 60_000 {
-        return format!("{:.1} с", ms as f64 / 1000.0);
+        return trf!("{:.1} с", "{:.1} s", ms as f64 / 1000.0);
     }
-    format!("{} мин {} с", ms / 60_000, ms / 1000 % 60)
+    trf!("{} мин {} с", "{} min {} s", ms / 60_000, ms / 1000 % 60)
 }
 
-/// `24.12.2026, 09:05` in the computer's time zone.
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// `24.12.2026, 09:05` or `24 Dec 2026, 09:05` in the computer's time zone.
 pub fn date_time(ts: i64) -> String {
     let (ts, zone) = match local_offset(ts) {
         Some(offset) => (ts + offset, ""),
@@ -73,11 +79,14 @@ pub fn date_time(ts: i64) -> String {
     };
     let (year, month, day) = civil(ts.div_euclid(86400));
     let time = ts.rem_euclid(86400);
-    format!(
-        "{day:02}.{month:02}.{year}, {:02}:{:02}{zone}",
-        time / 3600,
-        time / 60 % 60
-    )
+    let (hours, minutes) = (time / 3600, time / 60 % 60);
+    let date = if super::lang::english() {
+        // Numbers alone are read differently in different countries.
+        format!("{day} {} {year}", MONTHS[month as usize - 1])
+    } else {
+        format!("{day:02}.{month:02}.{year}")
+    };
+    format!("{date}, {hours:02}:{minutes:02}{zone}")
 }
 
 /// `09:05:12.345`, for moments that are close to each other.
@@ -221,6 +230,7 @@ fn local_offset(_ts: i64) -> Option<i64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text::lang::{self, Lang};
 
     #[test]
     fn formats_relative_time() {
@@ -284,5 +294,16 @@ mod tests {
             (parse_iso("вчера"), parse_iso("2026-13-01T00:00:00Z")),
             (None, None)
         );
+    }
+
+    #[test]
+    fn speaks_english() {
+        lang::set(Lang::English);
+        assert_eq!(relative(0, 3 * 86400), "3 days ago");
+        assert_eq!(span(7980), "2 h 13 min");
+        let noon = 1_798_200_000;
+        assert!(date_time(noon).starts_with("25 Dec 2026, "));
+        assert!(moment(noon, noon).starts_with("at "));
+        assert!(moment(noon + 5 * 86400, noon).starts_with("30 Dec at "));
     }
 }

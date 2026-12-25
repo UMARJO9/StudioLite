@@ -16,11 +16,13 @@ const WIDTH: f32 = 560.0;
 const HEIGHT: f32 = 268.0;
 const PICTURE: f32 = 246.0;
 
-const WAYS: [(Way, &str); 3] = [
-    (Way::Qr, "QR-код"),
-    (Way::Code, "Код сопряжения"),
-    (Way::Address, "По адресу"),
-];
+fn ways() -> [(Way, &'static str); 3] {
+    [
+        (Way::Qr, tr!("QR-код", "QR code")),
+        (Way::Code, tr!("Код сопряжения", "Pairing code")),
+        (Way::Address, tr!("По адресу", "By address")),
+    ]
+}
 
 pub fn show(ui: &mut Ui, model: &mut Model) {
     if !model.wireless.open {
@@ -41,18 +43,25 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
         };
         Frame::new().inner_margin(margin).show(ui, |ui| {
             ui.horizontal(|ui| {
-                let title = RichText::new("Подключить телефон по Wi‑Fi");
+                let title = RichText::new(tr!(
+                    "Подключить телефон по Wi‑Fi",
+                    "Connect a phone over Wi‑Fi"
+                ));
                 ui.label(title.font(theme::bold(16.0)).color(TEXT_BRIGHT));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = Button::icon(icons::X, "Закрыть окно Wi‑Fi").small();
-                    close = button.hint(ui, "Закрыть").clicked();
+                    let button = Button::icon(
+                        icons::X,
+                        tr!("Закрыть окно Wi‑Fi", "Close the Wi‑Fi window"),
+                    )
+                    .small();
+                    close = button.hint(ui, tr!("Закрыть", "Close")).clicked();
                 });
             });
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.add_space(8.0);
-            for (way, title) in WAYS {
+            for (way, title) in ways() {
                 let window = &mut model.wireless;
                 if page_tab(ui, title, window.way == way) && window.way != way {
                     window.way = way;
@@ -110,13 +119,19 @@ fn status(ui: &mut Ui, model: &Model, waiting: &str) {
         _ => None,
     };
     let (text, color, busy) = if window.busy {
-        ("Подключаем телефон…".to_string(), TEXT, true)
+        (
+            tr!("Подключаем телефон…", "Connecting the phone…").to_string(),
+            TEXT,
+            true,
+        )
     } else if let Some(error) = &window.error {
         (error.clone(), RED, false)
     } else if let Some(error) = search {
-        let text = format!(
+        let text = trf!(
             "Поиск в сети не работает: {error}. Введите адрес с экрана телефона вручную или \
-             обновите Android SDK Platform-Tools."
+             обновите Android SDK Platform-Tools.",
+            "Searching the network does not work: {error}. Enter the address from the \
+                 phone's screen yourself or update Android SDK Platform-Tools."
         );
         (text, YELLOW, false)
     } else if waiting.is_empty() {
@@ -144,7 +159,8 @@ fn qr(ui: &mut Ui, model: &mut Model) {
             });
         match picture {
             Some(code) => {
-                let label = "QR-код для подключения";
+                let label = tr!("QR-код для подключения",
+                    "QR code for connecting");
                 response.widget_info(|| WidgetInfo::labeled(Role::Image, true, label));
                 draw_code(ui, rect, &code);
             }
@@ -156,7 +172,8 @@ fn qr(ui: &mut Ui, model: &mut Model) {
                     let slot = Rect::from_center_size(rect.center(), vec2(PICTURE, 30.0));
                     area(ui, "renew-code", slot, |ui| {
                         ui.vertical_centered(|ui| {
-                            let button = Button::text("Новый QR-код").with_icon(icons::REFRESH_CW);
+                            let button = Button::text(tr!("Новый QR-код",
+                                "New QR code")).with_icon(icons::REFRESH_CW);
                             renew = button.primary().show(ui).clicked();
                         });
                     });
@@ -168,20 +185,27 @@ fn qr(ui: &mut Ui, model: &mut Model) {
             steps(
                 ui,
                 &[
-                    "На телефоне (Android 11 и новее) откройте «Настройки» → «Для разработчиков» \
+                    tr!("На телефоне (Android 11 и новее) откройте «Настройки» → «Для разработчиков» \
                      → «Отладка по Wi‑Fi» и включите её.",
-                    "Нажмите «Подключить устройство с помощью QR‑кода».",
-                    "Наведите камеру на этот код.",
+                        "On the phone (Android 11 or newer), open Settings → Developer \
+                         options → Wireless debugging and turn it on."),
+                    tr!("Нажмите «Подключить устройство с помощью QR‑кода».",
+                        "Tap “Pair device with QR code”."),
+                    tr!("Наведите камеру на этот код.",
+                        "Point the camera at this code."),
                 ],
             );
             ui.add_space(4.0);
             dim(
                 ui,
-                "Телефон и компьютер должны быть в одной сети Wi‑Fi. Если телефон не находится, \
+                tr!("Телефон и компьютер должны быть в одной сети Wi‑Fi. Если телефон не находится, \
                  отключите VPN.",
+                    "The phone and the computer must be on the same Wi‑Fi network. If the \
+                     phone is not found, turn off the VPN."),
             );
             ui.add_space(4.0);
-            status(ui, model, "Ждём, когда телефон считает код…");
+            status(ui, model, tr!("Ждём, когда телефон считает код…",
+                "Waiting for the phone to scan the code…"));
         });
     });
     if renew {
@@ -231,9 +255,15 @@ fn code(ui: &mut Ui, model: &mut Model) {
     steps(
         ui,
         &[
-            "На телефоне откройте «Настройки» → «Для разработчиков» → «Отладка по Wi‑Fi».",
-            "Нажмите «Подключить устройство с помощью кода подключения». Не закрывайте это окно \
+            tr!(
+                "На телефоне откройте «Настройки» → «Для разработчиков» → «Отладка по Wi‑Fi».",
+                "On the phone, open Settings → Developer options → Wireless debugging."
+            ),
+            tr!(
+                "Нажмите «Подключить устройство с помощью кода подключения». Не закрывайте это окно \
              на телефоне.",
+                "Tap “Pair device with pairing code”. Do not close this window on the phone."
+            ),
         ],
     );
     ui.add_space(4.0);
@@ -253,13 +283,25 @@ fn code(ui: &mut Ui, model: &mut Model) {
     let mut go = false;
     ui.horizontal(|ui| {
         let hint = "192.168.1.86:37313";
-        let address = field(ui, "Адрес и порт", hint, 210.0, &mut window.address);
-        let code = field(ui, "Код из 6 цифр", "123456", 110.0, &mut window.code);
+        let address = field(
+            ui,
+            tr!("Адрес и порт", "Address and port"),
+            hint,
+            210.0,
+            &mut window.address,
+        );
+        let code = field(
+            ui,
+            tr!("Код из 6 цифр", "6-digit code"),
+            "123456",
+            110.0,
+            &mut window.code,
+        );
         go = entered(ui, &address) || entered(ui, &code);
     });
     let ready = !window.address.trim().is_empty() && !window.code.trim().is_empty();
     ui.add_space(2.0);
-    let button = Button::text("Подключить").primary();
+    let button = Button::text(tr!("Подключить", "Connect")).primary();
     go |= button
         .busy(window.busy)
         .enabled(ready && !window.busy)
@@ -267,7 +309,11 @@ fn code(ui: &mut Ui, model: &mut Model) {
         .clicked();
     ui.add_space(2.0);
     let waiting = match phones.is_empty() {
-        true => "Ищем телефон в сети. Адрес можно ввести и самому: он показан рядом с кодом.",
+        true => tr!(
+            "Ищем телефон в сети. Адрес можно ввести и самому: он показан рядом с кодом.",
+            "Looking for the phone on the network. You can also enter the address yourself: \
+             it is shown next to the code."
+        ),
         false => "",
     };
     status(ui, model, waiting);
@@ -279,21 +325,37 @@ fn code(ui: &mut Ui, model: &mut Model) {
 fn address(ui: &mut Ui, model: &mut Model) {
     dim(
         ui,
-        "Для телефона, который уже подключали к этому компьютеру. Адрес и порт показаны на \
+        tr!(
+            "Для телефона, который уже подключали к этому компьютеру. Адрес и порт показаны на \
          экране «Отладка по Wi‑Fi».",
+            "For a phone that has been connected to this computer before. The address and \
+             port are shown on the “Wireless debugging” screen."
+        ),
     );
     dim(
         ui,
-        "На Android 10 и старше отладку по Wi‑Fi сначала включают по кабелю командой \
+        tr!(
+            "На Android 10 и старше отладку по Wi‑Fi сначала включают по кабелю командой \
          adb tcpip 5555, порт тогда можно не писать.",
+            "On Android 10 and older, wireless debugging is first turned on over a cable \
+             with the command adb tcpip 5555; the port can then be left out."
+        ),
     );
     ui.add_space(4.0);
     let window = &mut model.wireless;
     let hint = "192.168.1.86:39149";
-    let edit = field(ui, "Адрес телефона", hint, 260.0, &mut window.connect_to);
+    let edit = field(
+        ui,
+        tr!("Адрес телефона", "Phone address"),
+        hint,
+        260.0,
+        &mut window.connect_to,
+    );
     let ready = !window.connect_to.trim().is_empty() && !window.busy;
     ui.add_space(2.0);
-    let button = Button::text("Подключить").primary().busy(window.busy);
+    let button = Button::text(tr!("Подключить", "Connect"))
+        .primary()
+        .busy(window.busy);
     let go = button.enabled(ready).show(ui).clicked() || entered(ui, &edit);
     ui.add_space(2.0);
     if model.wireless.busy || model.wireless.error.is_some() {

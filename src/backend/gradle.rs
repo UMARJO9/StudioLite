@@ -45,7 +45,9 @@ pub struct TaskResult {
 // Environment for Gradle
 // ---------------------------------------------------------------------------
 
-const STUDIO: &str = "из Android Studio";
+fn from_studio() -> &'static str {
+    tr!("из Android Studio", "from Android Studio")
+}
 
 fn java_exe() -> &'static str {
     if cfg!(windows) { "java.exe" } else { "java" }
@@ -106,7 +108,7 @@ pub fn find_java(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
     configured
         .map(|dir| (dir, "JAVA_HOME"))
         .or_else(|| Some((java_on_path(env)?, "PATH")))
-        .or_else(|| Some((android_studio_jbr()?, STUDIO)))
+        .or_else(|| Some((android_studio_jbr()?, from_studio())))
 }
 
 async fn gradle_command(
@@ -133,36 +135,56 @@ async fn gradle_command(
 
     let env = shell_env::get().await;
     if let Some(shell) = &env.shell {
-        out.info(format!("Переменные окружения взяты из {shell}"));
+        out.info(trf!(
+            "Переменные окружения взяты из {shell}",
+            "Environment variables are taken from {shell}"
+        ));
     }
     cmd.envs(env.vars.iter().map(|(key, value)| (key, value)));
     if let Some(java_home) = paths::chosen(Place::Java)? {
-        out.info(format!("JDK из настроек: {}", java_home.display()));
+        out.info(trf!(
+            "JDK из настроек: {}",
+            "JDK from the settings: {}",
+            java_home.display()
+        ));
         cmd.env("JAVA_HOME", java_home);
-    } else if let Some((java_home, STUDIO)) = find_java(env) {
-        out.info(format!(
+    } else if let Some((java_home, how)) = find_java(env)
+        && how == from_studio()
+    {
+        out.info(trf!(
             "JAVA_HOME не задан, используется JDK из Android Studio: {}",
+            "JAVA_HOME is not set, using the JDK from Android Studio: {}",
             java_home.display()
         ));
         cmd.env("JAVA_HOME", java_home);
     }
     if let Some(folder) = paths::chosen(Place::GradleHome)? {
-        out.info(format!("Папка Gradle из настроек: {}", folder.display()));
+        out.info(trf!(
+            "Папка Gradle из настроек: {}",
+            "Gradle folder from the settings: {}",
+            folder.display()
+        ));
         cmd.env("GRADLE_USER_HOME", folder);
     }
     if let Some(sdk) = sdk
         && let Some(root) = &sdk.root
     {
         if sdk.chosen {
-            out.info(format!("Android SDK из настроек: {}", root.display()));
+            out.info(trf!(
+                "Android SDK из настроек: {}",
+                "Android SDK from the settings: {}",
+                root.display()
+            ));
             // Gradle refuses to work when these two differ.
             cmd.env("ANDROID_HOME", root).env("ANDROID_SDK_ROOT", root);
             if let Some(own) = sdk::sdk_dir_from_local_properties(project)
                 && own != *root
             {
-                out.info(format!(
+                out.info(trf!(
                     "Внимание: в local.properties проекта указан другой SDK, и Gradle возьмёт \
                      его: {}",
+                    "Note: the project's local.properties names another SDK, and Gradle \
+                         will use it: {}",
                     own.display()
                 ));
             }
@@ -265,7 +287,7 @@ pub async fn stop_gradle_daemons(
     run_gradle_task(
         project,
         &["--stop"],
-        "остановка Gradle daemon",
+        tr!("остановка Gradle daemon", "stopping the Gradle daemon"),
         on_event,
         state,
     )
@@ -277,7 +299,9 @@ pub async fn stop_gradle_daemons(
 // ---------------------------------------------------------------------------
 
 /// The stage of a run after the build.
-pub const LAUNCHING: &str = "Запуск приложения";
+pub fn launching() -> &'static str {
+    tr!("Запуск приложения", "Launching the app")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -356,8 +380,10 @@ fn collect_artifacts(
     ];
     let variant = config.variant();
     if sources.iter().all(|(_, files)| files.is_empty()) {
-        return Err(AppError::Gradle(format!(
+        return Err(AppError::Gradle(trf!(
             "сборка прошла, но в {} нет ни APK, ни AAB для варианта «{variant}»",
+            "the build succeeded, but {} has neither an APK nor an AAB for the variant \
+                 “{variant}”",
             outputs.display()
         )));
     }
@@ -402,8 +428,9 @@ fn collect_artifacts(
             };
             let target = dest.join(&name);
             let bytes = std::fs::copy(source, &target)?;
-            out.info(format!(
+            out.info(trf!(
                 "{} ({:.1} МБ)",
+                "{} ({:.1} MB)",
                 target.display(),
                 bytes as f64 / (1024.0 * 1024.0)
             ));
@@ -442,8 +469,8 @@ async fn package_steps(
         return Ok(code);
     }
 
-    out.stage("копирование файлов");
-    out.info("Готовые файлы:");
+    out.stage(tr!("копирование файлов", "copying files"));
+    out.info(tr!("Готовые файлы:", "Finished files:"));
     *artifacts = Some(collect_artifacts(project, &config, out)?);
     Ok(0)
 }
@@ -505,9 +532,11 @@ fn is_valid_application_id(id: &str) -> bool {
 pub(super) fn read_application_id(project: &Path, config: &BuildConfig) -> AppResult<String> {
     let path = config.output_metadata_path(project);
     let text = std::fs::read_to_string(&path).map_err(|e| {
-        AppError::Gradle(format!(
+        AppError::Gradle(trf!(
             "не удалось прочитать {}: {e}. Модуль «{}» должен быть Android-приложением, а \
              вариант «{}» — существовать. Выберите их кнопкой слева от Run",
+            "could not read {}: {e}. The module “{}” must be an Android app, and the \
+                 variant “{}” must exist. Choose them with the button to the left of Run",
             path.display(),
             config.module,
             config.variant()
@@ -520,8 +549,9 @@ pub(super) fn read_application_id(project: &Path, config: &BuildConfig) -> AppRe
         .and_then(|v| v.as_str())
         .unwrap_or_default();
     if !is_valid_application_id(id) {
-        return Err(AppError::Gradle(format!(
+        return Err(AppError::Gradle(trf!(
             "в {} нет корректного applicationId",
+            "{} has no valid applicationId",
             path.display()
         )));
     }
@@ -618,8 +648,10 @@ async fn launch_app(
     // A complaint begins a line; the name of the activity, printed too, may have any words.
     let complains = |line: &str| failures.iter().any(|f| line.trim_start().starts_with(f));
     if !ok || text.lines().any(complains) {
-        return Err(AppError::Adb(format!(
-            "не удалось запустить {application_id}: нет launcher-activity или устройство недоступно"
+        return Err(AppError::Adb(trf!(
+            "не удалось запустить {application_id}: нет launcher-activity или устройство недоступно",
+            "could not launch {application_id}: there is no launcher activity, or the \
+                 device is unavailable"
         )));
     }
     Ok(())
@@ -639,7 +671,10 @@ async fn run_steps(
     let serial = match target {
         RunTarget::Device { serial } => {
             if !is_valid_serial(&serial) {
-                return Err(AppError::InvalidArgument(format!("serial «{serial}»")));
+                return Err(AppError::InvalidArgument(trf!(
+                    "serial «{serial}»",
+                    "serial “{serial}”"
+                )));
             }
             serial
         }
@@ -649,18 +684,26 @@ async fn run_steps(
             let label = name.clone();
             boot_avd(&sdk, &name, Some(handle), move |event| {
                 let stage = match event.stage {
-                    BootStage::Launching => "запуск",
-                    BootStage::WaitingForDevice => "ожидание устройства",
-                    BootStage::Booting => "загрузка Android",
-                    BootStage::Ready => "готов",
+                    BootStage::Launching => tr!("запуск", "starting"),
+                    BootStage::WaitingForDevice => {
+                        tr!("ожидание устройства", "waiting for the device")
+                    }
+                    BootStage::Booting => tr!("загрузка Android", "Android is booting"),
+                    BootStage::Ready => tr!("готов", "ready"),
                 };
-                progress.stage(format!(
+                progress.stage(trf!(
                     "Эмулятор {label}: {stage}, {} с",
+                    "Emulator {label}: {stage}, {} s",
                     event.elapsed_secs
                 ));
             })
             .await
-            .inspect(|serial| out.info(format!("Эмулятор {name} загружен: {serial}")))?
+            .inspect(|serial| {
+                out.info(trf!(
+                    "Эмулятор {name} загружен: {serial}",
+                    "Emulator {name} has booted: {serial}"
+                ))
+            })?
         }
     };
     *deployed_to = Some(serial.clone());
@@ -676,10 +719,13 @@ async fn run_steps(
     }
 
     handle.check()?;
-    out.stage(LAUNCHING);
+    out.stage(launching());
     let application_id = read_application_id(project, config)?;
     launch_app(&sdk, &serial, &application_id, out).await?;
-    out.info(format!("Приложение {application_id} запущено на {serial}"));
+    out.info(trf!(
+        "Приложение {application_id} запущено на {serial}",
+        "{application_id} is running on {serial}"
+    ));
     Ok(0)
 }
 

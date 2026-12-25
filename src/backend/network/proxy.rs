@@ -122,7 +122,9 @@ pub struct Proxy {
     free_at: [Mutex<Instant>; 2],
 }
 
-const OFFLINE: &str = "включён режим «Нет сети»";
+fn offline() -> &'static str {
+    tr!("включён режим «Нет сети»", "“No network” mode is on")
+}
 
 trait Stream: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> Stream for T {}
@@ -214,7 +216,10 @@ async fn read_head<R: AsyncRead + Unpin>(
         }
         searched = buffer.len();
         if buffer.len() > MAX_HEAD {
-            return Err(bad("слишком длинные заголовки"));
+            return Err(bad(tr!(
+                "слишком длинные заголовки",
+                "the headers are too long"
+            )));
         }
         if !fill(reader, buffer).await? {
             return match buffer.is_empty() {
@@ -269,9 +274,12 @@ async fn copy_body<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
         }
         let mut data = Vec::new();
         let used = match framing {
-            Framing::Chunked => chunks
-                .feed(buffer, &mut data)
-                .map_err(|_| bad("ошибка в разбивке тела на части"))?,
+            Framing::Chunked => chunks.feed(buffer, &mut data).map_err(|_| {
+                bad(tr!(
+                    "ошибка в разбивке тела на части",
+                    "the chunked body is malformed"
+                ))
+            })?,
             _ => {
                 let used = left.min(buffer.len() as u64) as usize;
                 data.extend_from_slice(&buffer[..used]);
@@ -295,10 +303,22 @@ async fn copy_body<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 
 fn explain(error: &io::Error) -> String {
     match error.kind() {
-        io::ErrorKind::UnexpectedEof => "соединение оборвалось".into(),
-        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => "соединение сброшено".into(),
-        io::ErrorKind::ConnectionRefused => "сервер не принимает соединения".into(),
-        io::ErrorKind::TimedOut => "сервер не ответил вовремя".into(),
+        io::ErrorKind::UnexpectedEof => {
+            tr!("соединение оборвалось", "the connection was cut off").into()
+        }
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe => {
+            tr!("соединение сброшено", "the connection was reset").into()
+        }
+        io::ErrorKind::ConnectionRefused => tr!(
+            "сервер не принимает соединения",
+            "the server does not accept connections"
+        )
+        .into(),
+        io::ErrorKind::TimedOut => tr!(
+            "сервер не ответил вовремя",
+            "the server did not respond in time"
+        )
+        .into(),
         _ => error.to_string(),
     }
 }
@@ -401,11 +421,17 @@ impl Proxy {
     /// What comes of it is reported like any other exchange.
     pub async fn send(&self, request: Outgoing) -> Result<(), String> {
         let url = http::split_url(&request.url);
-        let (scheme, host, port, path) =
-            url.ok_or("адрес должен начинаться с http:// или https://")?;
+        let (scheme, host, port, path) = url.ok_or(tr!(
+            "адрес должен начинаться с http:// или https://",
+            "the address must start with http:// or https://"
+        ))?;
         let method = request.method.trim().to_ascii_uppercase();
         if method.is_empty() || !method.chars().all(|c| c.is_ascii_alphabetic()) {
-            return Err("метод должен быть словом, например GET".into());
+            return Err(tr!(
+                "метод должен быть словом, например GET",
+                "the method must be a word, such as GET"
+            )
+            .into());
         }
         let target = Target { scheme, host, port };
         let shown = target.shown_host();
@@ -572,7 +598,7 @@ impl Proxy {
         };
         if self.shaping().offline {
             let id = self.started(&target, "CONNECT", "", Vec::new());
-            return self.finished(id, Some(OFFLINE.into()));
+            return self.finished(id, Some(offline().into()));
         }
         let server = match self.connect(&target).await {
             Ok(server) => server,
@@ -736,7 +762,10 @@ impl Proxy {
             return self.pass(client, first, target, server, None).await;
         };
         if !http1 && !two {
-            let note = "Неизвестный протокол: содержимое не показывается";
+            let note = tr!(
+                "Неизвестный протокол: содержимое не показывается",
+                "Unknown protocol: the content is not shown"
+            );
             return self.pass(client, first, target, server, Some(note)).await;
         }
         // HTTP/2 is spoken only with those who know nothing else: gRPC, for example.
@@ -762,8 +791,16 @@ impl Proxy {
             // Whether to accept that is up to the application.
             _ => {
                 let note = match two {
-                    true => "Сервер не принял HTTP/2 от инспектора: содержимое не показывается",
-                    false => "Сертификат сервера не проверен: содержимое не показывается",
+                    true => tr!(
+                        "Сервер не принял HTTP/2 от инспектора: содержимое не показывается",
+                        "The server did not accept HTTP/2 from the inspector: the content \
+                         is not shown"
+                    ),
+                    false => tr!(
+                        "Сертификат сервера не проверен: содержимое не показывается",
+                        "The server's certificate could not be verified: the content is not \
+                         shown"
+                    ),
                 };
                 return match self.connect(&target).await {
                     Ok(server) => self.pass(client, first, target, server, Some(note)).await,
@@ -792,9 +829,13 @@ impl Proxy {
                 let first = silent && self.dropped.lock().unwrap().insert(target.host.clone());
                 let error = if is_refusal(&e) && !first {
                     self.refused.lock().unwrap().insert(target.host.clone());
-                    "Приложение не доверяет сертификату StudioLite. Следующие запросы к этому \
-                     серверу пойдут без расшифровки"
-                        .to_string()
+                    tr!(
+                        "Приложение не доверяет сертификату StudioLite. Следующие запросы к этому \
+                     серверу пойдут без расшифровки",
+                        "The app does not trust the StudioLite certificate. Further \
+                         requests to this server will pass without decryption"
+                    )
+                    .to_string()
                 } else {
                     explain(&e)
                 };
@@ -870,7 +911,7 @@ impl Proxy {
             }
             let shaping = self.shaping();
             if shaping.offline {
-                self.finished(id, Some(OFFLINE.into()));
+                self.finished(id, Some(offline().into()));
                 break;
             }
             let url = format!("{}://{}{path}", target.scheme, target.shown_host());
@@ -883,7 +924,16 @@ impl Proxy {
             self.wait(shaping.latency_ms.saturating_add(delay)).await;
             match rule.as_ref().map(|rule| &rule.action) {
                 Some(Action::Fail) => {
-                    self.finished(id, Some("соединение оборвано правилом подмены".into()));
+                    self.finished(
+                        id,
+                        Some(
+                            tr!(
+                                "соединение оборвано правилом подмены",
+                                "the connection was cut off by a mock rule"
+                            )
+                            .into(),
+                        ),
+                    );
                     break;
                 }
                 Some(Action::Respond) => {
@@ -960,7 +1010,12 @@ impl Proxy {
         rule: &Rule,
     ) -> io::Result<bool> {
         let framing = http::request_framing(&head.headers);
-        let framing = framing.ok_or_else(|| bad("неверная длина тела запроса"))?;
+        let framing = framing.ok_or_else(|| {
+            bad(tr!(
+                "неверная длина тела запроса",
+                "wrong length of the request body"
+            ))
+        })?;
         let expects = http::header(&head.headers, "Expect");
         if expects.is_some_and(|value| value.eq_ignore_ascii_case("100-continue")) {
             client
@@ -1059,7 +1114,12 @@ impl Proxy {
         server: &mut Side<S>,
     ) -> io::Result<Next> {
         let request = http::request_framing(&head.headers);
-        let request = request.ok_or_else(|| bad("неверная длина тела запроса"))?;
+        let request = request.ok_or_else(|| {
+            bad(tr!(
+                "неверная длина тела запроса",
+                "wrong length of the request body"
+            ))
+        })?;
         let address = head.first.clone();
         let recorder = |sent| Recorder {
             proxy: self,
@@ -1093,7 +1153,10 @@ impl Proxy {
                     std::future::pending::<()>().await;
                 }
                 if !fill(client_reader, client_buffer).await? {
-                    let text = "приложение закрыло соединение, не дождавшись ответа";
+                    let text = tr!(
+                        "приложение закрыло соединение, не дождавшись ответа",
+                        "the app closed the connection without waiting for the response"
+                    );
                     return Err::<(), _>(io::Error::other(text));
                 }
             }
@@ -1103,8 +1166,11 @@ impl Proxy {
             loop {
                 let raw = read_head(server_reader, server_buffer).await?;
                 let raw = raw.ok_or(io::Error::from(io::ErrorKind::UnexpectedEof))?;
-                let head = http::parse_head(&raw).ok_or_else(|| bad("неверный ответ"))?;
-                let status = head.status().ok_or_else(|| bad("неверный ответ"))?;
+                let head = http::parse_head(&raw)
+                    .ok_or_else(|| bad(tr!("неверный ответ", "invalid response")))?;
+                let status = head
+                    .status()
+                    .ok_or_else(|| bad(tr!("неверный ответ", "invalid response")))?;
                 let interim = status < 200 && status != 101;
                 if !interim {
                     self.events.send(Event::Responded {
@@ -1132,7 +1198,12 @@ impl Proxy {
                     return Ok(Next::Switched(sockets));
                 }
                 let framing = http::response_framing(method, status, &head.headers);
-                let framing = framing.ok_or_else(|| bad("неверная длина тела ответа"))?;
+                let framing = framing.ok_or_else(|| {
+                    bad(tr!(
+                        "неверная длина тела ответа",
+                        "wrong length of the response body"
+                    ))
+                })?;
                 copy_body(
                     server_reader,
                     server_buffer,

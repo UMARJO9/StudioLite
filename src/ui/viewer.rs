@@ -66,9 +66,9 @@ impl Lines for Document {
 
 pub fn size_text(size: u64) -> String {
     match size {
-        0..1024 => format!("{size} Б"),
-        1024..1_048_576 => format!("{:.1} КБ", size as f64 / 1024.0),
-        _ => format!("{:.1} МБ", size as f64 / 1_048_576.0),
+        0..1024 => trf!("{size} Б", "{size} B"),
+        1024..1_048_576 => trf!("{:.1} КБ", "{:.1} KB", size as f64 / 1024.0),
+        _ => trf!("{:.1} МБ", "{:.1} MB", size as f64 / 1_048_576.0),
     }
 }
 
@@ -105,7 +105,7 @@ fn author_tag(ui: &mut Ui, blame: &Blame, line_index: usize, rect: Rect, first: 
     };
     let name = match author.hash {
         Some(_) => &author.name,
-        None => "Не закоммичено",
+        None => tr!("Не закоммичено", "Not committed"),
     };
     let id = Id::unique(("line-author", line_index));
     let response = ui.interact(rect, id, Sense::hover());
@@ -146,7 +146,10 @@ fn author_tag(ui: &mut Ui, blame: &Blame, line_index: usize, rect: Rect, first: 
     response.on_hover_ui(|ui| {
         ui.set_max_width(420.0);
         let Some(hash) = &author.hash else {
-            ui.label("Эта строка изменена и ещё не попала в коммит.");
+            ui.label(tr!(
+                "Эта строка изменена и ещё не попала в коммит.",
+                "This line has been changed and is not in a commit yet."
+            ));
             return;
         };
         ui.label(RichText::new(&author.name).strong().color(color));
@@ -185,15 +188,35 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
         .trim_start_matches(['/', '\\']);
     area(ui, "file-bar", bar.shrink2(vec2(10.0, 0.0)), |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = Button::icon(icons::EXTERNAL_LINK, "Открыть в программе по умолчанию");
+            let button = Button::icon(
+                icons::EXTERNAL_LINK,
+                tr!(
+                    "Открыть в программе по умолчанию",
+                    "Open in the default program"
+                ),
+            );
             open = button
                 .small()
-                .hint(ui, "Открыть в программе по умолчанию")
+                .hint(
+                    ui,
+                    tr!(
+                        "Открыть в программе по умолчанию",
+                        "Open in the default program"
+                    ),
+                )
                 .clicked();
             if let Some(shown) = shows_authors.filter(|_| !tab.binary) {
-                let button = Button::icon(icons::USER, "Авторы строк").small().on(shown);
+                let button = Button::icon(icons::USER, tr!("Авторы строк", "Line authors"))
+                    .small()
+                    .on(shown);
                 toggle = button
-                    .hint(ui, "Кто написал каждую строку (git blame)")
+                    .hint(
+                        ui,
+                        tr!(
+                            "Кто написал каждую строку (git blame)",
+                            "Who wrote each line (git blame)"
+                        ),
+                    )
                     .clicked();
             }
             let small = |text: String| RichText::new(text).size(11.0).color(TEXT_DIM);
@@ -201,20 +224,26 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                 let mut text = size_text(tab.size);
                 if !tab.binary {
                     let count = with_spaces(tab.document.lines.len());
-                    text = format!("{count} строк · {text}");
+                    text = trf!("{count} строк · {text}", "{count} lines · {text}");
                 }
                 ui.label(small(text));
             }
             if shows_authors == Some(true)
                 && let Authors::Missing(reason) = &tab.authors
             {
-                let text = ui.label(small("авторов строк в git нет ·".into()));
-                text.on_hover_text(format!(
-                    "Скорее всего, файл ещё ни разу не попал в коммит.\n{reason}"
+                let text = ui.label(small(
+                    tr!("авторов строк в git нет ·", "git has no line authors ·").into(),
+                ));
+                text.on_hover_text(trf!(
+                    "Скорее всего, файл ещё ни разу не попал в коммит.\n{reason}",
+                    "The file has most likely never been committed.\n{reason}"
                 ));
             }
-            let read_only = ui.label(small("только чтение ·".into()));
-            read_only.on_hover_text("StudioLite не редактирует файлы");
+            let read_only = ui.label(small(tr!("только чтение ·", "read only ·").into()));
+            read_only.on_hover_text(tr!(
+                "StudioLite не редактирует файлы",
+                "StudioLite does not edit files"
+            ));
             ui.label(
                 RichText::new(icons::LOCK)
                     .font(theme::icon_font(12.0))
@@ -232,8 +261,11 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
         let notice = Rect::from_min_size(body.min, vec2(body.width(), 26.0));
         body.min.y = notice.bottom();
         ui.painter().rect_filled(notice, 0.0, BG_BANNER);
-        let text =
-            "Файл большой: показано только начало. Целиком откройте его во внешней программе.";
+        let text = tr!(
+            "Файл большой: показано только начало. Целиком откройте его во внешней программе.",
+            "The file is large: only the beginning is shown. Open it in another program \
+                 to see all of it."
+        );
         let galley = line(ui, text, theme::sans(12.0), YELLOW, notice.width() - 20.0);
         draw_line(
             ui.painter(),
@@ -250,15 +282,19 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
         } else if tab.binary {
             empty_state(
                 ui,
-                "Это не текстовый файл — показать его нельзя.",
+                tr!(
+                    "Это не текстовый файл — показать его нельзя.",
+                    "This is not a text file, so it cannot be shown."
+                ),
                 |ui| {
                     ui.add_space(8.0);
-                    let button = Button::text("Открыть в системе").with_icon(icons::EXTERNAL_LINK);
+                    let button = Button::text(tr!("Открыть в системе", "Open in the system"))
+                        .with_icon(icons::EXTERNAL_LINK);
                     open |= button.outlined().show(ui).clicked();
                 },
             );
         } else if tab.loading && tab.document.lines.is_empty() {
-            empty_state(ui, "Загрузка…", |_| {});
+            empty_state(ui, tr!("Загрузка…", "Loading…"), |_| {});
         } else {
             let now = time::now_ms() / 1000;
             let draw = |ui: &mut Ui, line: usize, rect: Rect, first: bool| {

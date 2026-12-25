@@ -1,5 +1,9 @@
 //! Pure text logic: no interface, no files, no processes.
 
+// First: its macros are used in the others.
+#[macro_use]
+pub mod lang;
+
 pub mod android_xml;
 pub mod binary;
 pub mod build_progress;

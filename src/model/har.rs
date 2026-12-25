@@ -248,7 +248,10 @@ fn exchange_of(entry: &Value, id: u64, now: Instant) -> Option<Exchange> {
 /// The exchanges of a HAR file, numbered from `first_id`. At most `limit` of them, the latest.
 pub fn import(har: &Value, first_id: u64, limit: usize) -> Result<Vec<Exchange>, &'static str> {
     let entries = har["log"]["entries"].as_array();
-    let entries = entries.ok_or("в файле нет записи запросов (log.entries)")?;
+    let entries = entries.ok_or(tr!(
+        "в файле нет записи запросов (log.entries)",
+        "the file has no recorded requests (log.entries)"
+    ))?;
     let now = Instant::now();
     let skipped = entries.len().saturating_sub(limit);
     let entries = entries.iter().skip(skipped).zip(first_id..);

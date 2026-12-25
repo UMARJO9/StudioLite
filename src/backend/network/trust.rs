@@ -43,13 +43,24 @@ pub(crate) async fn application(root: &Path, chosen: Option<PathBuf>) -> AppResu
     let app = found.into_iter().find(|m| m.kind == ModuleKind::App);
     app.map(|module| PathBuf::from(module.path))
         .filter(|path| path.join("src/main/AndroidManifest.xml").is_file())
-        .ok_or_else(|| AppError::Network("в проекте не найден модуль приложения".into()))
+        .ok_or_else(|| {
+            AppError::Network(
+                tr!(
+                    "в проекте не найден модуль приложения",
+                    "no app module was found in the project"
+                )
+                .into(),
+            )
+        })
 }
 
 fn plan(root: &Path, app: &Path, certificate: &str) -> Result<Plan, String> {
     let (main, debug) = (app.join("src/main"), app.join("src/debug"));
     let manifest = |folder: &Path| folder.join("AndroidManifest.xml");
-    let main_manifest = read(&manifest(&main)).ok_or("не удалось прочитать AndroidManifest.xml")?;
+    let main_manifest = read(&manifest(&main)).ok_or(tr!(
+        "не удалось прочитать AndroidManifest.xml",
+        "could not read AndroidManifest.xml"
+    ))?;
     let debug_manifest = read(&manifest(&debug));
     let mut files = vec![(
         debug.join(format!("res/raw/{RESOURCE}.pem")),
@@ -64,14 +75,21 @@ fn plan(root: &Path, app: &Path, certificate: &str) -> Result<Plan, String> {
                 let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
                 !name.is_empty() && name.chars().all(plain)
             });
-            let name = name.ok_or(format!("не удалось понять networkSecurityConfig «{value}»"))?;
+            let name = name.ok_or(trf!(
+                "не удалось понять networkSecurityConfig «{value}»",
+                "could not understand networkSecurityConfig “{value}”"
+            ))?;
             let file = format!("res/xml/{name}.xml");
             let source = read(&debug.join(&file)).or_else(|| read(&main.join(&file)));
-            let source = source.ok_or(format!("не найден файл {file}"))?;
-            let text = xml::trust_certificate(&source).ok_or(format!(
+            let source =
+                source.ok_or(trf!("не найден файл {file}", "file {file} was not found"))?;
+            let text = xml::trust_certificate(&source).ok_or(trf!(
                 "не удалось дополнить {file}. Добавьте в него сами \
                  <debug-overrides><trust-anchors><certificates src=\"@raw/{RESOURCE}\"/>\
-                 </trust-anchors></debug-overrides>"
+                 </trust-anchors></debug-overrides>",
+                "could not extend {file}. Add this to it yourself: \
+                     <debug-overrides><trust-anchors><certificates \
+                     src=\"@raw/{RESOURCE}\"/></trust-anchors></debug-overrides>"
             ))?;
             files.push((debug.join(file), text));
         }
@@ -86,8 +104,10 @@ fn plan(root: &Path, app: &Path, certificate: &str) -> Result<Plan, String> {
             files.push((file, xml::security_config(clear.as_deref())));
             let attribute = format!("android:networkSecurityConfig=\"@xml/{OWN_CONFIG}\"");
             let text = match &debug_manifest {
-                Some(text) => xml::with_application_attribute(text, &attribute)
-                    .ok_or("не удалось дополнить src/debug/AndroidManifest.xml")?,
+                Some(text) => xml::with_application_attribute(text, &attribute).ok_or(tr!(
+                    "не удалось дополнить src/debug/AndroidManifest.xml",
+                    "could not extend src/debug/AndroidManifest.xml"
+                ))?,
                 None => xml::manifest(&attribute),
             };
             files.push((manifest(&debug), text));

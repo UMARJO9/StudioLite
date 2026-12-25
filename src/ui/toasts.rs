@@ -44,7 +44,9 @@ pub fn show(ui: &Ui, model: &mut Model) {
                             ui.set_width(280.0);
                             ui.add(Label::new(text).wrap().selectable(true));
                         });
-                        let close = Button::icon(icons::X, "Закрыть сообщение").small();
+                        let close =
+                            Button::icon(icons::X, tr!("Закрыть сообщение", "Close the message"))
+                                .small();
                         if close.show(ui).clicked() {
                             dismissed = Some(index);
                         }

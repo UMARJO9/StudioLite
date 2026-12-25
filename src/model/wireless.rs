@@ -119,7 +119,7 @@ impl Model {
             Err(text) => return window.error = Some(text.into()),
         };
         let Some(code) = wireless::code(&window.code) else {
-            window.error = Some("Код состоит из шести цифр".into());
+            window.error = Some(tr!("Код состоит из шести цифр", "The code has six digits").into());
             return;
         };
         let work = wireless::pair(self.sdk_project(), address, code);
@@ -147,7 +147,11 @@ impl Model {
             let current = model.wireless.is_current(&search);
             match result {
                 Ok(device) => {
-                    let text = format!("«{}» подключён по Wi‑Fi", device.name);
+                    let text = trf!(
+                        "«{}» подключён по Wi‑Fi",
+                        "“{}” is connected over Wi‑Fi",
+                        device.name
+                    );
                     model.toasts.success(text);
                     if current {
                         model.close_wireless();

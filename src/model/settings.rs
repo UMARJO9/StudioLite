@@ -1,10 +1,12 @@
-//! The settings window: paths to the programs that are used.
+//! The settings window: the language and paths to the programs that are used.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::Model;
+use crate::backend::locale;
 use crate::backend::paths::{self, Paths, Place, Status};
+use crate::text::lang::{self, Lang};
 
 /// Checking waits for a pause in typing.
 const PAUSE: Duration = Duration::from_millis(200);
@@ -40,6 +42,20 @@ impl Settings {
 }
 
 impl Model {
+    pub(super) fn restore_language(&mut self) {
+        self.language = self.setting("language");
+        lang::set(self.language.unwrap_or_else(locale::system));
+    }
+
+    /// Takes effect at once. None for the language of the computer.
+    pub fn set_language(&mut self, language: Option<Lang>) {
+        self.language = language;
+        self.save_setting("language", language);
+        lang::set(language.unwrap_or_else(locale::system));
+        // What was found is described in words.
+        self.settings_window.asked = None;
+    }
+
     pub(super) fn restore_paths(&mut self) {
         paths::set(self.setting("paths").unwrap_or_default());
     }
@@ -91,7 +107,8 @@ impl Model {
     }
 
     pub fn pick_path(&mut self, place: Place) {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Выберите путь");
+        let mut dialog =
+            rfd::AsyncFileDialog::new().set_title(tr!("Выберите путь", "Choose a path"));
         let known = match self.settings_window.statuses.get(&place) {
             Some(Status::Chosen(path) | Status::Found(path, _)) => Some(path),
             _ => None,
@@ -142,7 +159,8 @@ impl Model {
         }
         self.save_setting("paths", &new);
         paths::set(new);
-        self.toasts.success("Настройки сохранены".to_string());
+        self.toasts
+            .success(tr!("Настройки сохранены", "Settings saved").to_string());
         self.refresh_devices_anew();
         if let Some(path) = self.project.path().map(String::from) {
             // Another git may see a repository where there was none.

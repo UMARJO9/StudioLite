@@ -63,6 +63,7 @@ impl Patch {
         let mut patch = Self::default();
         let name = path.rsplit('/').next().unwrap_or(path);
         let (mut removed, mut added) = (Vec::new(), Vec::new());
+        let mut noted = false;
         let mut sides = [String::new(), String::new()];
         let mut counts = [0, 0];
         let (mut old, mut new) = (0, 0);
@@ -83,7 +84,11 @@ impl Patch {
                 } else if line.starts_with("Binary files ") {
                     patch.binary = true;
                 } else if line.starts_with('\\') {
-                    patch.note("Нет перевода строки в конце файла");
+                    patch.note(tr!(
+                        "Нет перевода строки в конце файла",
+                        "No newline at the end of the file"
+                    ));
+                    noted = true;
                 }
                 continue;
             }
@@ -92,7 +97,11 @@ impl Patch {
                 Some(("-", text)) => (Kind::Removed, text),
                 Some((" ", text)) => (Kind::Same, text),
                 Some(("\\", _)) => {
-                    patch.note("Нет перевода строки в конце файла");
+                    patch.note(tr!(
+                        "Нет перевода строки в конце файла",
+                        "No newline at the end of the file"
+                    ));
+                    noted = true;
                     continue;
                 }
                 _ => continue,
@@ -137,7 +146,6 @@ impl Patch {
             }
         }
         patch.finish_hunk(name, &mut sides, &mut counts);
-        let noted = patch.rows.iter().any(|row| row.text.starts_with("Нет "));
         patch.only_line_ends = !patch.cut && !noted && !added.is_empty() && added == removed;
         patch
     }

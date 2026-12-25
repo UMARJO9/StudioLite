@@ -21,7 +21,7 @@ use super::widgets::*;
 use crate::backend::network::trust::Trust;
 use crate::model::Model;
 use crate::model::network::{Exchange, Network, Note, Part, Speed, State, View};
-use crate::text::events::Names;
+use crate::text::events::{Names, path_title};
 use crate::text::http;
 use crate::text::jwt;
 use crate::text::time;
@@ -153,12 +153,19 @@ fn foreign_strip(ui: &mut Ui, model: &mut Model, hidden: &HashSet<u64>, rect: Re
     let inner = rect.shrink2(vec2(12.0, 0.0));
     area(ui, "network-foreign", inner, |ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let show = Button::text("Показать").small().outlined().show(ui);
+            let show = Button::text(tr!("Показать", "Show"))
+                .small()
+                .outlined()
+                .show(ui);
             if show.clicked() {
                 model.show_foreign(true);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                let text = format!("Скрыто чужих соединений: {}", with_spaces(hidden.len()));
+                let text = trf!(
+                    "Скрыто чужих соединений: {}",
+                    "Connections of others hidden: {}",
+                    with_spaces(hidden.len())
+                );
                 let width = ui.available_width();
                 let galley = line(ui, &text, theme::sans(12.0), TEXT_DIM, width);
                 ui.label(galley).on_hover_ui(|ui| {
@@ -170,12 +177,15 @@ fn foreign_strip(ui: &mut Ui, model: &mut Model, hidden: &HashSet<u64>, rect: Re
                     }
                     let mut hosts: Vec<_> = hosts.into_iter().collect();
                     hosts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-                    ui.label("Другие приложения и система. Серверы:");
+                    ui.label(tr!(
+                        "Другие приложения и система. Серверы:",
+                        "Other apps and the system. Servers:"
+                    ));
                     for (host, count) in hosts.iter().take(FOREIGN_HOSTS) {
                         ui.label(RichText::new(format!("{host} — {count}")).color(TEXT_DIM));
                     }
                     if hosts.len() > FOREIGN_HOSTS {
-                        let more = format!("и ещё {}", hosts.len() - FOREIGN_HOSTS);
+                        let more = trf!("и ещё {}", "and {} more", hosts.len() - FOREIGN_HOSTS);
                         ui.label(RichText::new(more).color(TEXT_DIM));
                     }
                 });
@@ -306,24 +316,30 @@ impl NetworkView {
         let state = model.network.state;
         let busy = matches!(state, State::Starting | State::Stopping);
         if state == State::On || state == State::Stopping {
-            let stop = Button::text("Остановить")
+            let stop = Button::text(tr!("Остановить", "Stop"))
                 .with_icon(icons::SQUARE)
                 .color(RED)
                 .outlined()
                 .busy(busy)
                 .enabled(!busy);
-            let hint = "Остановить запись и вернуть настройки сети на устройстве";
+            let hint = tr!(
+                "Остановить запись и вернуть настройки сети на устройстве",
+                "Stop recording and restore the network settings on the device"
+            );
             if stop.hint(ui, hint).clicked() {
                 model.stop_network();
             }
         } else {
             let blocked = model.network_blocked();
-            let start = Button::text("Начать запись")
+            let start = Button::text(tr!("Начать запись", "Start recording"))
                 .with_icon(icons::PLAY)
                 .primary()
                 .busy(busy)
                 .enabled(!busy && blocked.is_none());
-            let hint = blocked.unwrap_or("Записывать запросы приложений на выбранном устройстве");
+            let hint = blocked.unwrap_or(tr!(
+                "Записывать запросы приложений на выбранном устройстве",
+                "Record the requests of apps on the selected device"
+            ));
             if start.hint(ui, hint).clicked() {
                 model.start_network();
             }
@@ -331,7 +347,10 @@ impl NetworkView {
         if state == State::On {
             let (color, text) = match model.network.connected {
                 true => (GREEN, model.network.device.clone()),
-                false => (YELLOW, format!("{} — нет связи", model.network.device)),
+                false => (
+                    YELLOW,
+                    trf!("{} — нет связи", "{} — no connection", model.network.device),
+                ),
             };
             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(dot.center(), 3.5, color);
@@ -340,8 +359,16 @@ impl NetworkView {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let empty = model.network.exchanges.is_empty();
-            let clear = Button::icon(icons::TRASH_2, "Очистить список запросов").small();
-            if clear.enabled(!empty).hint(ui, "Очистить список").clicked() {
+            let clear = Button::icon(
+                icons::TRASH_2,
+                tr!("Очистить список запросов", "Clear the list of requests"),
+            )
+            .small();
+            if clear
+                .enabled(!empty)
+                .hint(ui, tr!("Очистить список", "Clear the list"))
+                .clicked()
+            {
                 model.network.clear();
             }
             self.files(ui, model);
@@ -352,26 +379,43 @@ impl NetworkView {
                 .iter()
                 .filter(|rule| rule.enabled)
                 .count();
-            let rules = Button::icon(icons::REPLACE, "Подмена ответов").small();
+            let rules =
+                Button::icon(icons::REPLACE, tr!("Подмена ответов", "Response mocking")).small();
             let hint = match active {
-                0 => "Подмена ответов: свой ответ, задержка или обрыв связи".to_string(),
-                count => format!("Подмена ответов — включено правил: {count}"),
+                0 => tr!(
+                    "Подмена ответов: свой ответ, задержка или обрыв связи",
+                    "Response mocking: your own response, a delay or a dropped connection"
+                )
+                .to_string(),
+                count => trf!(
+                    "Подмена ответов — включено правил: {count}",
+                    "Response mocking — rules on: {count}"
+                ),
             };
             if rules.on(active > 0).hint(ui, &hint).clicked() {
                 self.rules.open = true;
             }
             self.filters.button(ui, &model.network);
             let foreign = model.network.show_foreign;
-            let others = Button::icon(icons::SMARTPHONE, "Показывать чужие соединения").small();
-            let hint = "Показывать соединения других приложений и системы: через инспектор идёт \
-                        трафик всего устройства";
+            let others = Button::icon(
+                icons::SMARTPHONE,
+                tr!("Показывать чужие соединения", "Show connections of others"),
+            )
+            .small();
+            let hint = tr!(
+                "Показывать соединения других приложений и системы: через инспектор идёт \
+                        трафик всего устройства",
+                "Show connections of other apps and the system: all traffic of the device \
+                 goes through the inspector"
+            );
             if others.on(foreign).hint(ui, hint).clicked() {
                 model.show_foreign(!foreign);
             }
-            let failed = Button::icon(icons::CIRCLE_ALERT, "Только ошибки").small();
+            let failed =
+                Button::icon(icons::CIRCLE_ALERT, tr!("Только ошибки", "Errors only")).small();
             if failed
                 .on(self.only_failed)
-                .hint(ui, "Только ошибки")
+                .hint(ui, tr!("Только ошибки", "Errors only"))
                 .clicked()
             {
                 self.only_failed = !self.only_failed;
@@ -379,12 +423,16 @@ impl NetworkView {
             let width = ui.available_width().min(260.0);
             if width > 90.0 {
                 let search = TextEdit::singleline(&mut self.filter)
-                    .hint_text("Адрес, метод или код")
+                    .hint_text(tr!("Адрес, метод или код", "Address, method or status"))
                     .margin(vec2(7.0, 4.0))
                     .desired_width(width - 20.0);
                 let response = ui.add(search);
                 response.widget_info(|| {
-                    WidgetInfo::labeled(Role::TextInput, true, "Поиск по запросам")
+                    WidgetInfo::labeled(
+                        Role::TextInput,
+                        true,
+                        tr!("Поиск по запросам", "Search the requests"),
+                    )
                 });
             }
         });
@@ -392,8 +440,18 @@ impl NetworkView {
 
     /// Saving what is listed and opening what was saved.
     fn files(&mut self, ui: &mut Ui, model: &mut Model) {
-        let button = Button::icon(icons::SAVE, "Сохранить или открыть запись").small();
-        let response = button.hint(ui, "Сохранить запись в файл или открыть сохранённую");
+        let button = Button::icon(
+            icons::SAVE,
+            tr!("Сохранить или открыть запись", "Save or open a recording"),
+        )
+        .small();
+        let response = button.hint(
+            ui,
+            tr!(
+                "Сохранить запись в файл или открыть сохранённую",
+                "Save the recording to a file or open a saved one"
+            ),
+        );
         Popup::menu(&response).show(|ui| {
             ui.set_width(270.0);
             let hidden = self.foreign(&model.network);
@@ -403,8 +461,12 @@ impl NetworkView {
             let save = MenuRow {
                 icon: Some(icons::SAVE),
                 enabled: !ids.is_empty(),
-                hint: "то, что сейчас в списке; формат понимают браузеры и другие инспекторы",
-                ..MenuRow::new("Сохранить в HAR…")
+                hint: tr!(
+                    "то, что сейчас в списке; формат понимают браузеры и другие инспекторы",
+                    "what is in the list now; browsers and other inspectors understand the \
+                     format"
+                ),
+                ..MenuRow::new(tr!("Сохранить в HAR…", "Save as HAR…"))
             };
             if save.show(ui).clicked() {
                 model.save_har(&ids);
@@ -413,8 +475,11 @@ impl NetworkView {
             let open = MenuRow {
                 icon: Some(icons::FOLDER_OPEN),
                 enabled: blocked.is_none(),
-                hint: blocked.unwrap_or("показать сохранённую запись вместо списка"),
-                ..MenuRow::new("Открыть HAR…")
+                hint: blocked.unwrap_or(tr!(
+                    "показать сохранённую запись вместо списка",
+                    "show a saved recording instead of the list"
+                )),
+                ..MenuRow::new(tr!("Открыть HAR…", "Open HAR…"))
             };
             if open.show(ui).clicked() {
                 model.open_har();
@@ -455,9 +520,9 @@ impl NetworkView {
         area(ui, "network-https", head, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let title = if self.explain_https {
-                    "Свернуть"
+                    tr!("Свернуть", "Collapse")
                 } else {
-                    "Показывать HTTPS"
+                    tr!("Показывать HTTPS", "Show HTTPS")
                 };
                 if Button::text(title).small().outlined().show(ui).clicked() {
                     self.explain_https = !self.explain_https;
@@ -468,7 +533,11 @@ impl NetworkView {
                             .font(theme::icon_font(14.0))
                             .color(YELLOW),
                     );
-                    let text = "HTTPS зашифрован: видны только адреса и скорость, без содержимого.";
+                    let text = tr!(
+                        "HTTPS зашифрован: видны только адреса и скорость, без содержимого.",
+                        "HTTPS is encrypted: only addresses and speed are visible, not the \
+                         content."
+                    );
                     let galley = line(ui, text, theme::sans(12.0), YELLOW, ui.available_width());
                     ui.label(galley).on_hover_text(text);
                 });
@@ -482,14 +551,19 @@ impl NetworkView {
             let small = |text: String| RichText::new(text).size(12.0).color(TEXT);
             match model.network.trust.clone() {
                 Some(Trust::Possible(files)) => {
-                    let text = "Приложение должно доверять сертификату StudioLite. Для этого в \
+                    let text = tr!(
+                        "Приложение должно доверять сертификату StudioLite. Для этого в \
                                 проект добавятся файлы ниже: только в debug-сборку, релиз не \
-                                меняется.";
+                                меняется.",
+                        "The app has to trust the StudioLite certificate. For that, the \
+                         files below will be added to the project: only to the debug build, \
+                         the release does not change."
+                    );
                     ui.add(Label::new(small(text.into())).wrap());
                     let list = files.join(", ");
                     let galley = line(ui, &list, theme::mono(11.0), TEXT_DIM, ui.available_width());
                     ui.label(galley).on_hover_text(files.join("\n"));
-                    let add = Button::text("Добавить в проект")
+                    let add = Button::text(tr!("Добавить в проект", "Add to the project"))
                         .with_icon(icons::PLUS)
                         .small()
                         .primary();
@@ -499,7 +573,10 @@ impl NetworkView {
                     }
                 }
                 Some(Trust::Impossible(reason)) => {
-                    let text = format!("Настроить автоматически не получилось: {reason}.");
+                    let text = trf!(
+                        "Настроить автоматически не получилось: {reason}.",
+                        "Could not set it up automatically: {reason}."
+                    );
                     ScrollArea::vertical().show(ui, |ui| {
                         ui.add(Label::new(small(text)).wrap().selectable(true));
                     });
@@ -566,12 +643,17 @@ impl NetworkView {
         if shown.is_empty() {
             let nothing = network.exchanges.len() == hidden.len();
             let text = match (nothing, network.state) {
-                (false, _) => "По этому фильтру ничего нет.".to_string(),
-                (true, State::On) => format!(
+                (false, _) => tr!(
+                    "По этому фильтру ничего нет.",
+                    "Nothing matches this filter."
+                )
+                .to_string(),
+                (true, State::On) => trf!(
                     "Запись идёт. Откройте приложение на «{}» — его запросы появятся здесь.",
+                    "Recording. Open the app on “{}” and its requests will appear here.",
                     network.device
                 ),
-                (true, _) => "Запросов пока нет.".into(),
+                (true, _) => tr!("Запросов пока нет.", "No requests yet.").into(),
             };
             return empty_state(ui, &text, |_| {});
         }
@@ -655,10 +737,10 @@ impl NetworkView {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 ui.horizontal(|ui| {
                     for (this, title) in [
-                        (Page::Messages, "События"),
-                        (Page::Response, "Ответ"),
-                        (Page::Request, "Запрос"),
-                        (Page::Overview, "Обзор"),
+                        (Page::Messages, tr!("События", "Events")),
+                        (Page::Response, tr!("Ответ", "Response")),
+                        (Page::Request, tr!("Запрос", "Request")),
+                        (Page::Overview, tr!("Обзор", "Overview")),
                     ] {
                         if this == Page::Messages && !socket {
                             continue;
@@ -699,8 +781,8 @@ impl NetworkView {
         let message = exchange.message(sent);
         if !sent && exchange.status.is_none() {
             let text = match &exchange.error {
-                Some(error) => format!("Ответа нет: {error}."),
-                None => "Ждём ответа…".into(),
+                Some(error) => trf!("Ответа нет: {error}.", "No response: {error}."),
+                None => tr!("Ждём ответа…", "Waiting for the response…").into(),
             };
             return empty_state(ui, &text, |_| {});
         }
@@ -708,7 +790,7 @@ impl NetworkView {
         let mut rest = full;
 
         let mut lists = vec![(
-            format!("Заголовки: {}", message.headers.len()),
+            trf!("Заголовки: {}", "Headers: {}", message.headers.len()),
             message.headers.clone(),
         )];
         // What is packed into the request, taken apart.
@@ -717,13 +799,19 @@ impl NetworkView {
             Ok(text) if sent && form => http::query_pairs(text),
             _ => Vec::new(),
         };
-        lists.push((format!("Поля формы: {}", fields.len()), fields));
+        lists.push((
+            trf!("Поля формы: {}", "Form fields: {}", fields.len()),
+            fields,
+        ));
         let now = time::now_ms() / 1000;
         let token = message
             .headers
             .iter()
             .find_map(|(_, value)| jwt::claims(value, now));
-        lists.push(("Токен JWT".to_string(), token.unwrap_or_default()));
+        lists.push((
+            tr!("Токен JWT", "JWT token").to_string(),
+            token.unwrap_or_default(),
+        ));
         for (index, (title, list)) in lists.iter().enumerate() {
             if list.is_empty() && index > 0 {
                 continue;
@@ -767,17 +855,28 @@ impl NetworkView {
             |ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(text) = copy {
-                        let button = Button::icon(icons::COPY, "Копировать тело").small();
-                        if button.hint(ui, "Копировать тело").clicked() {
+                        let button =
+                            Button::icon(icons::COPY, tr!("Копировать тело", "Copy the body"))
+                                .small();
+                        if button
+                            .hint(ui, tr!("Копировать тело", "Copy the body"))
+                            .clicked()
+                        {
                             ui.ctx().copy_text(text.clone());
                         }
                     }
                     if !message.body.is_empty() {
-                        let button = Button::icon(icons::DOWNLOAD, "Сохранить тело в файл");
-                        save = button.small().hint(ui, "Сохранить тело в файл").clicked();
+                        let button = Button::icon(
+                            icons::DOWNLOAD,
+                            tr!("Сохранить тело в файл", "Save the body to a file"),
+                        );
+                        save = button
+                            .small()
+                            .hint(ui, tr!("Сохранить тело в файл", "Save the body to a file"))
+                            .clicked();
                     }
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(RichText::new("Тело").size(12.0).color(TEXT));
+                        ui.label(RichText::new(tr!("Тело", "Body")).size(12.0).color(TEXT));
                         let mut parts = Vec::new();
                         let kind = http::media_type(&message.headers);
                         if !kind.is_empty() && !message.body.is_empty() {
@@ -787,13 +886,14 @@ impl NetworkView {
                             parts.push(size_text(message.body.len() as u64));
                         }
                         if let Some(encoding) = http::header(&message.headers, "Content-Encoding") {
-                            parts.push(format!("сжато: {encoding}"));
+                            parts.push(trf!("сжато: {encoding}", "compressed: {encoding}"));
                         }
                         if message.size > message.body.len() as u64 + 256 * 1024 {
-                            parts.push("показано начало".into());
+                            parts
+                                .push(tr!("показано начало", "only the beginning is shown").into());
                         }
                         if !sent && exchange.finished.is_none() && exchange.socket.is_none() {
-                            parts.push("загружается…".into());
+                            parts.push(tr!("загружается…", "loading…").into());
                         }
                         let text = parts.join(" · ");
                         let width = ui.available_width();
@@ -803,9 +903,9 @@ impl NetworkView {
             },
         );
         let name = if sent {
-            "Тело запроса"
+            tr!("Тело запроса", "Request body")
         } else {
-            "Тело ответа"
+            tr!("Тело ответа", "Response body")
         };
         self.body(ui, rest, (id, part), name, view.as_deref());
         if save {
@@ -816,8 +916,8 @@ impl NetworkView {
     fn body(&mut self, ui: &mut Ui, rect: Rect, key: (u64, Part), name: &str, view: Option<&View>) {
         ui.painter().rect_filled(rect, 0.0, BG_CODE);
         area(ui, "network-body", rect, |ui| match view {
-            None => empty_state(ui, "Загрузка…", |_| {}),
-            Some(View::Empty) => empty_state(ui, "Тела нет.", |_| {}),
+            None => empty_state(ui, tr!("Загрузка…", "Loading…"), |_| {}),
+            Some(View::Empty) => empty_state(ui, tr!("Тела нет.", "No body."), |_| {}),
             Some(View::Note(text)) => empty_state(ui, text, |_| {}),
             Some(View::Image(image)) => {
                 let texture = self.texture.get_or_insert_with(|| {
@@ -910,9 +1010,15 @@ impl NetworkView {
                 .collect();
             if shown.is_empty() {
                 let text = match (socket.notes.is_empty(), exchange.finished.is_none()) {
-                    (true, true) => "Соединение открыто. События появятся здесь.",
-                    (true, false) => "Событий не было.",
-                    _ => "По этому фильтру ничего нет.",
+                    (true, true) => tr!(
+                        "Соединение открыто. События появятся здесь.",
+                        "The connection is open. Events will appear here."
+                    ),
+                    (true, false) => tr!("Событий не было.", "There were no events."),
+                    _ => tr!(
+                        "По этому фильтру ничего нет.",
+                        "Nothing matches this filter."
+                    ),
                 };
                 return empty_state(ui, text, |_| {});
             }
@@ -943,19 +1049,29 @@ impl NetworkView {
         let head = Rect::from_min_size(pos2(rest.left(), y + 1.0), vec2(rest.width(), 30.0));
         area(ui, "socket-head", head.shrink2(vec2(12.0, 0.0)), |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close = Button::icon(icons::X, "Закрыть событие").small();
-                if close.hint(ui, "Закрыть").clicked() {
+                let close =
+                    Button::icon(icons::X, tr!("Закрыть событие", "Close the event")).small();
+                if close.hint(ui, tr!("Закрыть", "Close")).clicked() {
                     self.message = None;
                 }
                 if let Some(View::Text { document, .. }) = view.as_deref() {
-                    let copy = Button::icon(icons::COPY, "Копировать событие").small();
-                    if copy.hint(ui, "Копировать содержимое").clicked() {
+                    let copy =
+                        Button::icon(icons::COPY, tr!("Копировать событие", "Copy the event"))
+                            .small();
+                    if copy
+                        .hint(ui, tr!("Копировать содержимое", "Copy the content"))
+                        .clicked()
+                    {
                         ui.ctx().copy_text(document.text.clone());
                     }
                 }
                 if !note.about.format.is_empty() {
-                    let raw = Button::icon(icons::BINARY, "Показать байты").small();
-                    let hint = "Показать сообщение как есть, байтами";
+                    let raw =
+                        Button::icon(icons::BINARY, tr!("Показать байты", "Show bytes")).small();
+                    let hint = tr!(
+                        "Показать сообщение как есть, байтами",
+                        "Show the message as it is, in bytes"
+                    );
                     if raw.on(self.as_bytes).hint(ui, hint).clicked() {
                         self.as_bytes = !self.as_bytes;
                     }
@@ -965,12 +1081,12 @@ impl NetworkView {
                     parts.push(note.about.format.into());
                 }
                 if note.message.size > note.message.data.len() as u64 {
-                    parts.push("показано начало".into());
+                    parts.push(tr!("показано начало", "only the beginning is shown").into());
                 }
                 let side = if note.sent {
-                    "Отправлено"
+                    tr!("Отправлено", "Sent")
                 } else {
-                    "Получено"
+                    tr!("Получено", "Received")
                 };
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                     let title = match note.about.name.as_str() {
@@ -992,7 +1108,13 @@ impl NetworkView {
                 empty_state(ui, &close_text(&note.about.preview), |_| {});
             });
         } else {
-            self.body(ui, body, (id, part), "Содержимое события", view.as_deref());
+            self.body(
+                ui,
+                body,
+                (id, part),
+                tr!("Содержимое события", "Event content"),
+                view.as_deref(),
+            );
         }
         if let (Some(at), _) = splitter(ui, "socket-split", line_rect, false) {
             self.message_share = (at - rest.top()) / rest.height();
@@ -1004,26 +1126,53 @@ impl NetworkView {
 
     fn message_bar(&mut self, ui: &mut Ui, names: &Names, renamed: &mut Option<Option<String>>) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = Button::icon(icons::TAG, "Поле с названием события").small();
+            let button = Button::icon(
+                icons::TAG,
+                tr!("Поле с названием события", "Field with the event name"),
+            )
+            .small();
             let hint = match names.chosen() {
-                Some(path) => format!("Название события берётся из поля «{path}»"),
-                None => "Название события определяется само. Нажмите, чтобы выбрать поле".into(),
+                Some(path) => trf!(
+                    "Название события берётся из поля «{}»",
+                    "The event name comes from the field “{}”",
+                    path_title(path)
+                ),
+                None => tr!(
+                    "Название события определяется само. Нажмите, чтобы выбрать поле",
+                    "The event name is found automatically. Click to choose a field"
+                )
+                .into(),
             };
             let response = button.on(names.chosen().is_some()).hint(ui, &hint);
             Popup::menu(&response).show(|ui| {
                 ui.set_width(290.0);
-                menu_title(ui, "Откуда брать название события");
+                menu_title(
+                    ui,
+                    tr!(
+                        "Откуда брать название события",
+                        "Where the event name comes from"
+                    ),
+                );
                 let automatic = MenuRow {
                     checked: names.chosen().is_none(),
-                    hint: "По значениям, которые повторяются",
-                    ..MenuRow::new("Определять автоматически")
+                    hint: tr!(
+                        "По значениям, которые повторяются",
+                        "From values that repeat"
+                    ),
+                    ..MenuRow::new(tr!("Определять автоматически", "Find automatically"))
                 };
                 if automatic.show(ui).clicked() {
                     *renamed = Some(None);
                 }
                 let options = names.options();
                 if options.is_empty() {
-                    menu_title(ui, "Поля появятся с первыми сообщениями");
+                    menu_title(
+                        ui,
+                        tr!(
+                            "Поля появятся с первыми сообщениями",
+                            "Fields will appear with the first messages"
+                        ),
+                    );
                 }
                 ScrollArea::vertical()
                     .max_height(320.0)
@@ -1033,7 +1182,7 @@ impl NetworkView {
                             let row = MenuRow {
                                 checked: names.chosen() == Some(path),
                                 hint: examples,
-                                ..MenuRow::new(path)
+                                ..MenuRow::new(path_title(path))
                             };
                             if row.show(ui).clicked() {
                                 *renamed = Some(Some(path.clone()));
@@ -1041,14 +1190,29 @@ impl NetworkView {
                         }
                     });
             });
-            let button = Button::icon(icons::ACTIVITY, "Показывать ping и pong").small();
-            let hint = "Показывать служебные сообщения: ping и pong";
+            let button = Button::icon(
+                icons::ACTIVITY,
+                tr!("Показывать ping и pong", "Show ping and pong"),
+            )
+            .small();
+            let hint = tr!(
+                "Показывать служебные сообщения: ping и pong",
+                "Show service messages: ping and pong"
+            );
             if button.on(self.service).hint(ui, hint).clicked() {
                 self.service = !self.service;
             }
             for (direction, icon, name) in [
-                (Direction::Sent, icons::ARROW_UP, "Только отправленные"),
-                (Direction::Received, icons::ARROW_DOWN, "Только полученные"),
+                (
+                    Direction::Sent,
+                    icons::ARROW_UP,
+                    tr!("Только отправленные", "Sent only"),
+                ),
+                (
+                    Direction::Received,
+                    icons::ARROW_DOWN,
+                    tr!("Только полученные", "Received only"),
+                ),
             ] {
                 let on = self.direction == direction;
                 let button = Button::icon(icon, name).small();
@@ -1059,12 +1223,19 @@ impl NetworkView {
             let width = ui.available_width();
             if width > 60.0 {
                 let search = TextEdit::singleline(&mut self.message_filter)
-                    .hint_text("Название или начало текста")
+                    .hint_text(tr!(
+                        "Название или начало текста",
+                        "Name or beginning of the text"
+                    ))
                     .margin(vec2(7.0, 3.0))
                     .desired_width(width - 20.0);
                 let response = ui.add(search);
                 response.widget_info(|| {
-                    WidgetInfo::labeled(Role::TextInput, true, "Поиск по событиям")
+                    WidgetInfo::labeled(
+                        Role::TextInput,
+                        true,
+                        tr!("Поиск по событиям", "Search the events"),
+                    )
                 });
             }
         });
@@ -1075,20 +1246,23 @@ impl NetworkView {
 fn close_text(preview: &str) -> String {
     let (code, reason) = preview.split_once(' ').unwrap_or((preview, ""));
     let meaning = match code {
-        "" => "без указания причины",
-        "1000" => "обычное завершение",
-        "1001" => "сторона уходит",
-        "1002" => "ошибка протокола",
-        "1003" => "неподдерживаемые данные",
-        "1007" => "неверные данные",
-        "1008" => "нарушение правил сервера",
-        "1009" => "слишком большое сообщение",
-        "1011" => "ошибка на сервере",
-        "1012" => "сервер перезапускается",
-        "1013" => "сервер перегружен",
-        _ => "код приложения",
+        "" => tr!("без указания причины", "no reason given"),
+        "1000" => tr!("обычное завершение", "normal closure"),
+        "1001" => tr!("сторона уходит", "the endpoint is going away"),
+        "1002" => tr!("ошибка протокола", "protocol error"),
+        "1003" => tr!("неподдерживаемые данные", "unsupported data"),
+        "1007" => tr!("неверные данные", "invalid data"),
+        "1008" => tr!("нарушение правил сервера", "server policy violation"),
+        "1009" => tr!("слишком большое сообщение", "the message is too big"),
+        "1011" => tr!("ошибка на сервере", "server error"),
+        "1012" => tr!("сервер перезапускается", "the server is restarting"),
+        "1013" => tr!("сервер перегружен", "the server is overloaded"),
+        _ => tr!("код приложения", "application code"),
     };
-    let mut text = format!("Соединение закрывается: {meaning}");
+    let mut text = trf!(
+        "Соединение закрывается: {meaning}",
+        "The connection is closing: {meaning}"
+    );
     if !code.is_empty() {
         text.push_str(&format!(" ({code})"));
     }
@@ -1105,9 +1279,9 @@ fn message_row(ui: &mut Ui, id: u64, note: &Note, selected: bool) -> bool {
     let response = ui.interact(rect, id, Sense::click());
     let about = &note.about;
     let side = if note.sent {
-        "Отправлено"
+        tr!("Отправлено", "Sent")
     } else {
-        "Получено"
+        tr!("Получено", "Received")
     };
     let name = match about.name.as_str() {
         "" => format!("{side}: {}", about.preview),
@@ -1157,13 +1331,18 @@ fn start(ui: &mut Ui, model: &mut Model) {
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Инспектор сети")
+            RichText::new(tr!("Инспектор сети", "Network inspector"))
                 .font(theme::bold(18.0))
                 .color(TEXT_BRIGHT),
         );
-        let text = "Покажет запросы и ответы приложений на устройстве: адреса, заголовки, тела и \
+        let text = tr!(
+            "Покажет запросы и ответы приложений на устройстве: адреса, заголовки, тела и \
                     скорость сети. На время записи трафик устройства идёт через этот компьютер, \
-                    после остановки настройки возвращаются.";
+                    после остановки настройки возвращаются.",
+            "Shows the requests and responses of apps on the device: addresses, headers, \
+             bodies and network speed. While recording, the device's traffic goes through \
+             this computer; the settings are restored afterwards."
+        );
         ui.scope(|ui| {
             ui.set_max_width(460.0);
             ui.add(Label::new(RichText::new(text).color(TEXT_DIM)).wrap());
@@ -1194,12 +1373,13 @@ fn graph(ui: &mut Ui, model: &Model, rect: Rect) {
             icons::ARROW_UP
         };
         draw_icon(ui.painter(), pos2(left + 5.0, y), icon, 13.0, colors[side]);
-        let text = format!("{}/с", size_text(speed[side]));
+        let text = trf!("{}/с", "{}/s", size_text(speed[side]));
         let galley = line(ui, &text, theme::bold(13.0), TEXT_BRIGHT, 110.0);
         draw_line(ui.painter(), left + 16.0, y, galley);
     }
-    let total = format!(
+    let total = trf!(
         "{} запр. · ↓{} ↑{}",
+        "{} req. · ↓{} ↑{}",
         with_spaces(network.exchanges.len()),
         size_text(network.total[1]),
         size_text(network.total[0])
@@ -1241,7 +1421,7 @@ fn graph(ui: &mut Ui, model: &Model, rect: Rect) {
             .add(Shape::line(points, Stroke::new(1.5, colors[side])));
     }
     let slots_per_second = 1000 / Speed::SLOT.as_millis() as u64;
-    let text = format!("{}/с", size_text(peak * slots_per_second));
+    let text = trf!("{}/с", "{}/s", size_text(peak * slots_per_second));
     let galley = line(ui, &text, theme::sans(10.0), TEXT_DIM, 90.0);
     let x = plot.right() - galley.size().x;
     draw_line(ui.painter(), x, plot.top() - 6.0, galley);
@@ -1313,22 +1493,23 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
     let title = line(ui, &title, theme::sans(TEXT_SIZE), TEXT_BRIGHT, edge - x);
     draw_line(ui.painter(), x, top, title);
     let kind = match &exchange.socket {
-        Some(socket) => format!(
+        Some(socket) => trf!(
             "WebSocket · событий: {}",
+            "WebSocket · events: {}",
             with_spaces(socket.count as usize)
         ),
         None => http::short_type(&exchange.response.headers),
     };
     let mut below = match (&exchange.error, opaque) {
         (Some(error), _) => error.clone(),
-        (None, true) => "HTTPS без расшифровки".into(),
+        (None, true) => tr!("HTTPS без расшифровки", "HTTPS, not decrypted").into(),
         (None, false) => exchange.host.clone(),
     };
     if exchange.rule.is_some() {
-        below = format!("подмена · {below}");
+        below = trf!("подмена · {below}", "mocked · {below}");
     }
     if exchange.resent {
-        below = format!("повтор · {below}");
+        below = trf!("повтор · {below}", "resent · {below}");
     }
     if !kind.is_empty() {
         below = format!("{below} · {kind}");
@@ -1347,8 +1528,14 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
         copy_menu(ui, exchange);
         ui.separator();
         for (action, title) in [
-            (Wish::OnlyHost, "Только этот сервер"),
-            (Wish::HideHost, "Скрыть этот сервер"),
+            (
+                Wish::OnlyHost,
+                tr!("Только этот сервер", "Only this server"),
+            ),
+            (
+                Wish::HideHost,
+                tr!("Скрыть этот сервер", "Hide this server"),
+            ),
         ] {
             if MenuRow::new(title).show(ui).clicked() {
                 wish = Some(action);
@@ -1358,9 +1545,24 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
         if !opaque {
             ui.separator();
             let actions = [
-                (Wish::Resend, icons::SEND, "Повторить запрос", true),
-                (Wish::Edit, icons::PENCIL, "Изменить и повторить…", true),
-                (Wish::Mock, icons::REPLACE, "Подменить ответ…", false),
+                (
+                    Wish::Resend,
+                    icons::SEND,
+                    tr!("Повторить запрос", "Resend the request"),
+                    true,
+                ),
+                (
+                    Wish::Edit,
+                    icons::PENCIL,
+                    tr!("Изменить и повторить…", "Edit and resend…"),
+                    true,
+                ),
+                (
+                    Wish::Mock,
+                    icons::REPLACE,
+                    tr!("Подменить ответ…", "Mock the response…"),
+                    false,
+                ),
             ];
             for (action, icon, title, sends) in actions {
                 // The greeting of a WebSocket cannot be said twice.
@@ -1384,11 +1586,17 @@ fn row(ui: &mut Ui, exchange: &Exchange, selected: bool, can_send: Option<&str>)
 }
 
 fn copy_menu(ui: &mut Ui, exchange: &Exchange) {
-    if MenuRow::new("Копировать адрес").show(ui).clicked() {
+    if MenuRow::new(tr!("Копировать адрес", "Copy the address"))
+        .show(ui)
+        .clicked()
+    {
         ui.ctx().copy_text(exchange.url());
         ui.close();
     }
-    if !exchange.is_opaque() && MenuRow::new("Копировать как cURL").show(ui).clicked()
+    if !exchange.is_opaque()
+        && MenuRow::new(tr!("Копировать как cURL", "Copy as cURL"))
+            .show(ui)
+            .clicked()
     {
         ui.ctx().copy_text(exchange.curl());
         ui.close();
@@ -1432,30 +1640,54 @@ fn summary(ui: &mut Ui, exchange: &Exchange, can_send: Option<&str>) -> Option<W
     area(ui, "network-actions", buttons, |ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let button = Button::icon(icons::X, "Закрыть подробности").small();
-            if button.hint(ui, "Закрыть").clicked() {
+            let button =
+                Button::icon(icons::X, tr!("Закрыть подробности", "Close the details")).small();
+            if button.hint(ui, tr!("Закрыть", "Close")).clicked() {
                 wish = Some(Wish::Close);
             }
             if !exchange.is_opaque() && exchange.socket.is_none() {
-                let hint = can_send.unwrap_or("Изменить запрос и отправить ещё раз");
-                let button = Button::icon(icons::PENCIL, "Изменить и повторить").small();
+                let hint = can_send.unwrap_or(tr!(
+                    "Изменить запрос и отправить ещё раз",
+                    "Edit the request and send it again"
+                ));
+                let button = Button::icon(
+                    icons::PENCIL,
+                    tr!("Изменить и повторить", "Edit and resend"),
+                )
+                .small();
                 if button.enabled(can_send.is_none()).hint(ui, hint).clicked() {
                     wish = Some(Wish::Edit);
                 }
-                let hint = can_send.unwrap_or("Отправить этот запрос ещё раз");
-                let button = Button::icon(icons::SEND, "Повторить запрос").small();
+                let hint = can_send.unwrap_or(tr!(
+                    "Отправить этот запрос ещё раз",
+                    "Send this request again"
+                ));
+                let button =
+                    Button::icon(icons::SEND, tr!("Повторить запрос", "Resend the request"))
+                        .small();
                 if button.enabled(can_send.is_none()).hint(ui, hint).clicked() {
                     wish = Some(Wish::Resend);
                 }
             }
             if !exchange.is_opaque() {
-                let button = Button::icon(icons::ZAP, "Копировать как cURL").small();
-                if button.hint(ui, "Копировать как команду cURL").clicked() {
+                let button =
+                    Button::icon(icons::ZAP, tr!("Копировать как cURL", "Copy as cURL")).small();
+                if button
+                    .hint(
+                        ui,
+                        tr!("Копировать как команду cURL", "Copy as a cURL command"),
+                    )
+                    .clicked()
+                {
                     ui.ctx().copy_text(exchange.curl());
                 }
             }
-            let button = Button::icon(icons::COPY, "Копировать адрес").small();
-            if button.hint(ui, "Копировать адрес").clicked() {
+            let button =
+                Button::icon(icons::COPY, tr!("Копировать адрес", "Copy the address")).small();
+            if button
+                .hint(ui, tr!("Копировать адрес", "Copy the address"))
+                .clicked()
+            {
                 ui.ctx().copy_text(exchange.url());
             }
         });
@@ -1533,7 +1765,10 @@ fn pairs(ui: &mut Ui, list: &[(String, String)]) {
         if response.clicked() {
             ui.ctx().copy_text(value.clone());
         }
-        response.on_hover_text(format!("{name}: {value}\n\nНажмите, чтобы скопировать"));
+        response.on_hover_text(trf!(
+            "{name}: {value}\n\nНажмите, чтобы скопировать",
+            "{name}: {value}\n\nClick to copy"
+        ));
     }
 }
 
@@ -1554,7 +1789,10 @@ fn overview(ui: &mut Ui, exchange: &Exchange) {
                 .galley(rect.min + vec2(12.0, 0.0), galley, color);
             ui.add_space(height + 10.0);
         } else if exchange.is_opaque() {
-            let text = "Содержимое зашифровано. Здесь видны только адрес, время и объём.";
+            let text = tr!(
+                "Содержимое зашифровано. Здесь видны только адрес, время и объём.",
+                "The content is encrypted. Only the address, time and size are visible here."
+            );
             ui.horizontal_wrapped(|ui| {
                 ui.add_space(12.0);
                 ui.label(RichText::new(text).size(12.5).color(TEXT_DIM));
@@ -1562,42 +1800,57 @@ fn overview(ui: &mut Ui, exchange: &Exchange) {
             ui.add_space(10.0);
         }
         timeline(ui, exchange);
-        let mut facts = vec![("Начало".to_string(), time::date_time(exchange.time / 1000))];
+        let mut facts = vec![(
+            tr!("Начало", "Started").to_string(),
+            time::date_time(exchange.time / 1000),
+        )];
         let mut fact = |name: &str, value: String| facts.push((name.into(), value));
         if let Some(rule) = &exchange.rule {
-            fact("Правило подмены", rule.clone());
+            fact(tr!("Правило подмены", "Mock rule"), rule.clone());
         }
         if exchange.resent {
-            fact("Источник", "повтор из StudioLite".into());
+            fact(
+                tr!("Источник", "Source"),
+                tr!("повтор из StudioLite", "resent from StudioLite").into(),
+            );
         }
         if exchange.http2 {
-            fact("Протокол", "HTTP/2".into());
+            fact(tr!("Протокол", "Protocol"), "HTTP/2".into());
         }
-        fact("Всего", milliseconds(exchange.duration()));
+        fact(tr!("Всего", "Total"), milliseconds(exchange.duration()));
         if let Some(responded) = exchange.responded {
             let waited = responded.saturating_duration_since(exchange.started);
             let end = exchange.finished.unwrap_or_else(Instant::now);
             let loaded = end.saturating_duration_since(responded);
-            fact("Ожидание ответа", milliseconds(waited));
-            fact("Загрузка ответа", milliseconds(loaded));
+            fact(
+                tr!("Ожидание ответа", "Waiting for the response"),
+                milliseconds(waited),
+            );
+            fact(
+                tr!("Загрузка ответа", "Downloading the response"),
+                milliseconds(loaded),
+            );
             // Over a moment, the speed would say nothing.
             if loaded >= Duration::from_millis(5) {
                 let speed = exchange.response.size as f64 / loaded.as_secs_f64();
                 fact(
-                    "Скорость загрузки",
-                    format!("{}/с", size_text(speed as u64)),
+                    tr!("Скорость загрузки", "Download speed"),
+                    trf!("{}/с", "{}/s", size_text(speed as u64)),
                 );
             }
         }
-        fact("Получено", size_text(exchange.response.size));
-        fact("Отправлено", size_text(exchange.request.size));
-        fact("Сервер", exchange.host.clone());
+        fact(
+            tr!("Получено", "Received"),
+            size_text(exchange.response.size),
+        );
+        fact(tr!("Отправлено", "Sent"), size_text(exchange.request.size));
+        fact(tr!("Сервер", "Server"), exchange.host.clone());
         pairs(ui, &facts);
         let query = exchange.path.split_once('?').map(|(_, query)| query);
         let query = http::query_pairs(query.unwrap_or(""));
         if !query.is_empty() {
             ui.add_space(8.0);
-            menu_title(ui, "Параметры адреса");
+            menu_title(ui, tr!("Параметры адреса", "Address parameters"));
             ui.add_space(4.0);
             pairs(ui, &query);
         }
@@ -1623,7 +1876,10 @@ fn timeline(ui: &mut Ui, exchange: &Exchange) {
     ui.painter()
         .rect_stroke(bar, radius, Stroke::new(1.0, BG), StrokeKind::Outside);
     let mut x = bar.left();
-    for (color, text) in [(YELLOW, "ожидание"), (BLUE, "загрузка")] {
+    for (color, text) in [
+        (YELLOW, tr!("ожидание", "waiting")),
+        (BLUE, tr!("загрузка", "downloading")),
+    ] {
         let y = bar.bottom() + 13.0;
         ui.painter().circle_filled(pos2(x + 4.0, y), 3.5, color);
         let galley = line(ui, text, theme::sans(11.0), TEXT_DIM, 100.0);

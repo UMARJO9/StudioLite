@@ -41,12 +41,12 @@ impl From<&Device> for Selection {
 
 pub fn boot_stage_text(event: &BootEvent) -> String {
     let stage = match event.stage {
-        BootStage::Launching => "запуск",
-        BootStage::WaitingForDevice => "ожидание устройства",
-        BootStage::Booting => "загрузка Android",
-        BootStage::Ready => "готов",
+        BootStage::Launching => tr!("запуск", "starting"),
+        BootStage::WaitingForDevice => tr!("ожидание устройства", "waiting for the device"),
+        BootStage::Booting => tr!("загрузка Android", "Android is booting"),
+        BootStage::Ready => tr!("готов", "ready"),
     };
-    format!("{stage}, {} с", event.elapsed_secs)
+    trf!("{stage}, {} с", "{stage}, {} s", event.elapsed_secs)
 }
 
 impl Devices {
@@ -138,7 +138,7 @@ impl Model {
                         model.devices.list.clear();
                         model.devices.error = Some(e.to_string());
                         if notify {
-                            model.toasts.error("Устройства", e);
+                            model.toasts.error(tr!("Устройства", "Devices"), e);
                         }
                     }
                 }
@@ -171,8 +171,13 @@ impl Model {
         self.jobs.spawn(work, move |model, result| {
             model.devices.booting = None;
             match result {
-                Ok(_) => model.toasts.success(format!("Эмулятор «{name}» запущен")),
-                Err(e) => model.toasts.error(&format!("Эмулятор «{name}»"), e),
+                Ok(_) => model.toasts.success(trf!(
+                    "Эмулятор «{name}» запущен",
+                    "Emulator “{name}” is running"
+                )),
+                Err(e) => model
+                    .toasts
+                    .error(&trf!("Эмулятор «{name}»", "Emulator “{name}”"), e),
             }
             model.refresh_devices(false);
         });

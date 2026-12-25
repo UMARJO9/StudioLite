@@ -88,7 +88,7 @@ pub fn locate_in(paths: &Paths, project: Option<&Path>) -> AppResult<Sdk> {
     let emulator = paths::chosen_in(paths, Place::Emulator)?;
     let is_chosen = chosen.is_some();
     let candidates = match chosen {
-        Some(dir) => vec![("настройки", dir)],
+        Some(dir) => vec![(tr!("настройки", "settings"), dir)],
         None => candidates(project),
     };
     let mut sdk_without_adb = false;
@@ -116,7 +116,7 @@ pub fn locate_in(paths: &Paths, project: Option<&Path>) -> AppResult<Sdk> {
             root: None,
             adb,
             emulator,
-            source: "настройки",
+            source: tr!("настройки", "settings"),
             chosen: false,
         });
     }
@@ -139,7 +139,7 @@ fn candidates(project: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
         candidates.push(("local.properties", dir));
     }
     for dir in default_locations() {
-        candidates.push(("стандартный путь", dir));
+        candidates.push((tr!("стандартный путь", "the default path"), dir));
     }
     candidates
 }

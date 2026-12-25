@@ -14,13 +14,15 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [(Self, &'static str); 5] = [
-        (Self::Data, "Данные"),
-        (Self::Image, "Картинки"),
-        (Self::Page, "Страницы"),
-        (Self::Socket, "WebSocket"),
-        (Self::Other, "Прочее"),
-    ];
+    pub fn all() -> [(Self, &'static str); 5] {
+        [
+            (Self::Data, tr!("Данные", "Data")),
+            (Self::Image, tr!("Картинки", "Images")),
+            (Self::Page, tr!("Страницы", "Pages")),
+            (Self::Socket, "WebSocket"),
+            (Self::Other, tr!("Прочее", "Other")),
+        ]
+    }
 
     /// `media` is `application/json`, in small letters and without parameters.
     pub fn of(media: &str) -> Self {
@@ -39,12 +41,18 @@ impl Kind {
     }
 }
 
-pub const METHODS: [&str; 6] = ["GET", "POST", "PUT", "PATCH", "DELETE", "другие"];
+const METHODS: [&str; 5] = ["GET", "POST", "PUT", "PATCH", "DELETE"];
 
-/// The place of a method in `METHODS`.
+/// The usual methods, and a name for all the others at the end.
+pub fn methods() -> [&'static str; 6] {
+    let [get, post, put, patch, delete] = METHODS;
+    [get, post, put, patch, delete, tr!("другие", "other")]
+}
+
+/// The place of a method in `methods`.
 pub fn method_index(method: &str) -> usize {
     let known = METHODS.iter().position(|known| *known == method);
-    known.unwrap_or(METHODS.len() - 1)
+    known.unwrap_or(METHODS.len())
 }
 
 /// Servers nearly every application talks to without the developer asking: statistics,
@@ -163,7 +171,10 @@ pub fn grpc_messages(body: &[u8], encoding: &str) -> String {
         let length = u32::from_be_bytes([rest[1], rest[2], rest[3], rest[4]]) as usize;
         // The end of a large body was not kept.
         let Some(data) = rest.get(5..5 + length) else {
-            messages.push(serde_json::json!("…сообщение сохранено не целиком"));
+            messages.push(serde_json::json!(tr!(
+                "…сообщение сохранено не целиком",
+                "…the message was not kept in full"
+            )));
             break;
         };
         let unpacked = match (rest[0], encoding.trim()) {
@@ -174,11 +185,18 @@ pub fn grpc_messages(body: &[u8], encoding: &str) -> String {
         };
         rest = &rest[5 + length..];
         messages.push(match unpacked {
-            None => serde_json::json!(format!("сжато «{encoding}», {length} байт")),
+            None => serde_json::json!(trf!(
+                "сжато «{encoding}», {length} байт",
+                "compressed with “{encoding}”, {length} bytes"
+            )),
             Some(data) if data.is_empty() => serde_json::json!({}),
             Some(data) => match super::binary::protobuf(&data) {
                 Some(value) => value,
-                None => serde_json::json!(format!("не Protobuf, {} байт", data.len())),
+                None => serde_json::json!(trf!(
+                    "не Protobuf, {} байт",
+                    "not Protobuf, {} bytes",
+                    data.len()
+                )),
             },
         });
     }
@@ -219,7 +237,12 @@ pub fn grpc_error(headers: &[(String, String)]) -> Option<String> {
         _ => "",
     };
     let message = get("grpc-message").map(|pair| super::http::percent_decoded(&pair.1));
-    let mut text = format!("gRPC: ошибка {status} {name}").trim().to_string();
+    let mut text = trf!(
+        "gRPC: ошибка {status} {name}",
+        "gRPC: error {status} {name}"
+    )
+    .trim()
+    .to_string();
     if let Some(message) = message.filter(|message| !message.is_empty()) {
         text = format!("{text} — {message}");
     }

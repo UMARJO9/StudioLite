@@ -354,7 +354,7 @@ impl Crash {
         let lines = &self.lines;
         if self.hangs {
             let reason = lines.iter().find_map(|line| line.strip_prefix("Reason: "));
-            return reason.unwrap_or("Приложение не отвечает");
+            return reason.unwrap_or(tr!("Приложение не отвечает", "The app is not responding"));
         }
         let causes = lines.iter().rev();
         if let Some(cause) = causes

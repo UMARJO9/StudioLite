@@ -637,7 +637,11 @@ impl Model {
         match self.log_file(place).map(String::from) {
             Some(path) => self.open_found(&path, Some((place.line - 1, 0..0))),
             None => {
-                let text = format!("Файла {} нет в проекте", place.file);
+                let text = trf!(
+                    "Файла {} нет в проекте",
+                    "File {} is not in the project",
+                    place.file
+                );
                 self.toasts.warning(text);
             }
         }
@@ -666,8 +670,14 @@ impl Model {
             return;
         };
         let request = match crash.hangs {
-            true => "Приложение зависло (ANR). Найди причину в проекте и предложи исправление.",
-            false => "Приложение упало. Найди причину в проекте и предложи исправление.",
+            true => tr!(
+                "Приложение зависло (ANR). Найди причину в проекте и предложи исправление.",
+                "The app has frozen (ANR). Find the cause in the project and suggest a fix."
+            ),
+            false => tr!(
+                "Приложение упало. Найди причину в проекте и предложи исправление.",
+                "The app has crashed. Find the cause in the project and suggest a fix."
+            ),
         };
         self.ask_about_log(request, &crash.lines.join("\n"));
     }
@@ -682,18 +692,22 @@ impl Model {
         }
         let date = time::iso(time::now_ms())[..10].replace('-', "");
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Сохранить лог")
-            .add_filter("Текст", &["txt", "log"])
+            .set_title(tr!("Сохранить лог", "Save the log"))
+            .add_filter(tr!("Текст", "Text"), &["txt", "log"])
             .set_file_name(format!("logcat-{date}.txt"));
         let work = async move {
             let file = dialog.save_file().await?;
             Some((file.write(text.as_bytes()).await, file.path().to_path_buf()))
         };
         self.jobs.spawn(work, |model, result| match result {
-            Some((Ok(()), path)) => model
+            Some((Ok(()), path)) => {
+                model
+                    .toasts
+                    .success(trf!("Лог сохранён: {}", "Log saved: {}", path.display()))
+            }
+            Some((Err(e), _)) => model
                 .toasts
-                .success(format!("Лог сохранён: {}", path.display())),
-            Some((Err(e), _)) => model.toasts.error("Сохранение лога", e),
+                .error(tr!("Сохранение лога", "Saving the log"), e),
             None => {}
         });
     }

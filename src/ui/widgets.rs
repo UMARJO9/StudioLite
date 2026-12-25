@@ -326,7 +326,14 @@ pub fn copy_button(ui: &mut Ui, name: &str, id: Id, text: impl FnOnce() -> Strin
     };
     let button = Button::icon(icon, name).small().color(color);
     if button
-        .hint(ui, if done { "Скопировано" } else { name })
+        .hint(
+            ui,
+            if done {
+                tr!("Скопировано", "Copied")
+            } else {
+                name
+            },
+        )
         .clicked()
     {
         ui.ctx().copy_text(text());

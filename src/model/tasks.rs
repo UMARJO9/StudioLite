@@ -121,8 +121,14 @@ const KNOWN: &str = "buildSizes";
 /// Targets by project.
 const TARGETS: &str = "buildTargets";
 
-const UNSIGNED: &str = "Файлы не подписаны: установить или опубликовать их нельзя. \
-                        Настройте signingConfig для release в проекте";
+fn unsigned() -> &'static str {
+    tr!(
+        "Файлы не подписаны: установить или опубликовать их нельзя. \
+                        Настройте signingConfig для release в проекте",
+        "The files are not signed: they cannot be installed or published. Set up \
+         signingConfig for release in the project"
+    )
+}
 
 impl Model {
     pub(super) fn restore_main_action(&mut self) {
@@ -227,18 +233,24 @@ impl Model {
     /// Why a task of this kind cannot start right now, or None if it can.
     pub fn task_blocked(&self, kind: TaskKind) -> Option<String> {
         let reason = if self.tasks.running.is_some() {
-            "Дождитесь завершения текущей задачи"
+            tr!(
+                "Дождитесь завершения текущей задачи",
+                "Wait for the current task to finish"
+            )
         } else if self.project.info.is_none() {
-            "Сначала откройте проект"
+            tr!("Сначала откройте проект", "Open a project first")
         } else if !self.project.trusted() {
-            "Сначала подтвердите, что доверяете проекту"
+            tr!(
+                "Сначала подтвердите, что доверяете проекту",
+                "First confirm that you trust the project"
+            )
         } else if self
             .project
             .info
             .as_ref()
             .is_some_and(|info| !info.has_gradlew)
         {
-            "В проекте нет gradlew"
+            tr!("В проекте нет gradlew", "The project has no gradlew")
         } else if kind != TaskKind::Run {
             return None;
         } else {
@@ -247,16 +259,25 @@ impl Model {
                 self.devices.missing(),
             ) {
                 (None, Some(name)) => {
-                    return Some(format!(
-                        "«{name}» не подключено. Подключите его или выберите другое устройство"
+                    return Some(trf!(
+                        "«{name}» не подключено. Подключите его или выберите другое устройство",
+                        "“{name}” is not connected. Connect it or choose another device"
                     ));
                 }
-                (None, None) => "Выберите устройство",
-                (Some(DeviceState::Unauthorized), _) => "Подтвердите отладку по USB на устройстве",
-                (Some(DeviceState::Offline), _) => "Устройство не в сети",
+                (None, None) => tr!("Выберите устройство", "Choose a device"),
+                (Some(DeviceState::Unauthorized), _) => tr!(
+                    "Подтвердите отладку по USB на устройстве",
+                    "Allow USB debugging on the device"
+                ),
+                (Some(DeviceState::Offline), _) => {
+                    tr!("Устройство не в сети", "The device is offline")
+                }
                 // Run would start the same emulator once more.
                 (Some(DeviceState::Stopped), _) if self.selected_is_booting() => {
-                    "Эмулятор ещё запускается, подождите"
+                    tr!(
+                        "Эмулятор ещё запускается, подождите",
+                        "The emulator is still starting, please wait"
+                    )
                 }
                 (Some(DeviceState::Online | DeviceState::Stopped), _) => return None,
             }
@@ -404,20 +425,33 @@ impl Model {
             Ok(result) => {
                 let time = time::duration(result.duration_ms);
                 let outcome = if result.cancelled {
-                    let text = format!("{title}: остановлено через {time}");
+                    let text = trf!(
+                        "{title}: остановлено через {time}",
+                        "{title}: stopped after {time}"
+                    );
                     self.console.push(text, Level::Warning);
                     Outcome::Cancelled
                 } else if result.success {
-                    self.console
-                        .push(format!("{title}: успешно за {time}"), Level::Success);
+                    self.console.push(
+                        trf!("{title}: успешно за {time}", "{title}: succeeded in {time}"),
+                        Level::Success,
+                    );
                     self.show_packages(&project, &result);
                     Outcome::Success
                 } else {
                     let code = result.exit_code.map_or("?".into(), |code| code.to_string());
-                    let text = format!("{title}: ошибка (код {code}) за {time}");
+                    let text = trf!(
+                        "{title}: ошибка (код {code}) за {time}",
+                        "{title}: failed (code {code}) in {time}"
+                    );
                     self.console.push(text, Level::Error);
-                    self.toasts
-                        .error(title, "завершился с ошибкой, подробности в консоли");
+                    self.toasts.error(
+                        title,
+                        tr!(
+                            "завершился с ошибкой, подробности в консоли",
+                            "failed, see the console for details"
+                        ),
+                    );
                     Outcome::Failed
                 };
                 (outcome, result.duration_ms)
@@ -449,10 +483,14 @@ impl Model {
             return;
         };
         if result.unsigned {
-            self.console.push(UNSIGNED.to_string(), Level::Warning);
-            self.toasts.warning(format!("{UNSIGNED}. Папка: {dir}"));
+            self.console.push(unsigned().to_string(), Level::Warning);
+            self.toasts
+                .warning(trf!("{}. Папка: {dir}", "{}. Folder: {dir}", unsigned()));
         } else {
-            self.toasts.success(format!("Файлы собраны в {dir}"));
+            self.toasts.success(trf!(
+                "Файлы собраны в {dir}",
+                "The files are collected in {dir}"
+            ));
         }
         // Show the folder so the files don't have to be hunted down.
         if self.project.path() == Some(project) {

@@ -135,12 +135,14 @@ impl App {
             .as_ref()
             .filter(|_| !self.model.project.trusted())
         {
-            let text = format!(
+            let text = trf!(
                 "Сборка и чат выполняют код из проекта и пока отключены. Включайте их, только \
                  если доверяете автору «{}».",
+                "Builds and chat run code from the project and are off for now. Turn \
+                     them on only if you trust the author of “{}”.",
                 info.name
             );
-            let button = Some("Доверять проекту");
+            let button = Some(tr!("Доверять проекту", "Trust project"));
             if banner(ui, "trust", take(34.0), icons::SHIELD_ALERT, &text, button) {
                 self.model.trust_project();
             }
@@ -179,10 +181,13 @@ impl App {
                     .font(theme::bold(22.0))
                     .color(TEXT_BRIGHT),
             );
-            let text = "Откройте папку Android-проекта, чтобы начать.";
+            let text = tr!(
+                "Откройте папку Android-проекта, чтобы начать.",
+                "Open the folder of an Android project to begin."
+            );
             ui.label(RichText::new(text).color(TEXT_DIM));
             ui.add_space(8.0);
-            let open = Button::text("Выбрать папку")
+            let open = Button::text(tr!("Выбрать папку", "Choose a folder"))
                 .with_icon(icons::FOLDER_OPEN)
                 .primary();
             if open.enabled(!self.model.project.opening).show(ui).clicked() {
@@ -245,10 +250,19 @@ impl App {
         let (icon, hint) = if self.sidebar_collapsed {
             (
                 icons::CHEVRON_RIGHT,
-                "Показать боковую панель (⌘B / Ctrl+B)",
+                tr!(
+                    "Показать боковую панель (⌘B / Ctrl+B)",
+                    "Show the sidebar (⌘B / Ctrl+B)"
+                ),
             )
         } else {
-            (icons::CHEVRON_LEFT, "Скрыть боковую панель (⌘B / Ctrl+B)")
+            (
+                icons::CHEVRON_LEFT,
+                tr!(
+                    "Скрыть боковую панель (⌘B / Ctrl+B)",
+                    "Hide the sidebar (⌘B / Ctrl+B)"
+                ),
+            )
         };
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, hint));
         let hovered = response.hovered();

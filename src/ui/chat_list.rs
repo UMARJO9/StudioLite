@@ -14,6 +14,8 @@ use crate::model::viewer::Tab;
 use crate::text::chat_protocol::ItemKind;
 use crate::text::time;
 
+const PROGRAM: &str = "Claude Code";
+const INSTALL: &str = "npm install -g @anthropic-ai/claude-code";
 const ROW: f32 = 46.0;
 /// With fewer chats than this there is nothing to search in.
 const SEARCHED_FROM: usize = 5;
@@ -21,11 +23,11 @@ const SEARCHED_FROM: usize = 5;
 /// The part of the list a chat belongs to, by the days since it was used last.
 fn period(days: i64) -> &'static str {
     match days {
-        ..=0 => "Сегодня",
-        1 => "Вчера",
-        2..7 => "На этой неделе",
-        7..30 => "В этом месяце",
-        _ => "Раньше",
+        ..=0 => tr!("Сегодня", "Today"),
+        1 => tr!("Вчера", "Yesterday"),
+        2..7 => tr!("На этой неделе", "This week"),
+        7..30 => tr!("В этом месяце", "This month"),
+        _ => tr!("Раньше", "Earlier"),
     }
 }
 
@@ -103,7 +105,13 @@ impl ChatList {
         ui.painter().rect_filled(rect, 0.0, BG_PANEL);
         let header = rect.with_max_y(rect.top() + HEADER);
         let y = header.center().y;
-        let title = line(ui, "ИСТОРИЯ ЧАТОВ", theme::bold(11.0), TEXT_DIM, 200.0);
+        let title = line(
+            ui,
+            tr!("ИСТОРИЯ ЧАТОВ", "CHAT HISTORY"),
+            theme::bold(11.0),
+            TEXT_DIM,
+            200.0,
+        );
         let x = draw_line(ui.painter(), header.left() + 12.0, y, title);
         let count = model.chats.list().len();
         if count > 0 {
@@ -121,8 +129,10 @@ impl ChatList {
                 let layout = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
                 ui.with_layout(layout, |ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    let close = Button::icon(icons::X, "Закрыть историю чатов").small();
-                    let closed = close.hint(ui, "Закрыть").clicked();
+                    let close =
+                        Button::icon(icons::X, tr!("Закрыть историю чатов", "Close chat history"))
+                            .small();
+                    let closed = close.hint(ui, tr!("Закрыть", "Close")).clicked();
                     self.buttons(ui, model);
                     closed
                 })
@@ -135,18 +145,25 @@ impl ChatList {
     }
 
     fn buttons(&mut self, ui: &mut Ui, model: &mut Model) {
-        let create = Button::icon(icons::PLUS, "Создать чат").small();
+        let create = Button::icon(icons::PLUS, tr!("Создать чат", "Create a chat")).small();
         if create
             .enabled(model.chats.is_configured())
-            .hint(ui, "Новый чат")
+            .hint(ui, tr!("Новый чат", "New chat"))
             .clicked()
         {
             model.create_chat();
         }
-        let settings = Button::icon(icons::SETTINGS, "Программа чата и модели").small();
+        let settings = Button::icon(
+            icons::SETTINGS,
+            tr!("Программа чата и модели", "Chat program and models"),
+        )
+        .small();
         if settings
             .on(self.form.is_some())
-            .hint(ui, "Программа чата и модели")
+            .hint(
+                ui,
+                tr!("Программа чата и модели", "Chat program and models"),
+            )
             .clicked()
         {
             self.form = if self.form.is_some() {
@@ -185,19 +202,28 @@ impl ChatList {
                 if sorted.is_empty() {
                     ui.add_space(16.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(RichText::new("Ничего не найдено").color(TEXT_DIM));
+                        ui.label(
+                            RichText::new(tr!("Ничего не найдено", "Nothing found"))
+                                .color(TEXT_DIM),
+                        );
                     });
                     return;
                 }
             }
             if sorted.is_empty() && model.chats.is_configured() {
-                empty_state(ui, "Чатов пока нет.", |ui| {
-                    ui.add_space(8.0);
-                    let button = Button::text("Новый чат").with_icon(icons::PLUS).outlined();
-                    if button.show(ui).clicked() {
-                        todo = action(|model| model.create_chat());
-                    }
-                });
+                empty_state(
+                    ui,
+                    tr!("Чатов пока нет.", "No chats yet."),
+                    |ui| {
+                        ui.add_space(8.0);
+                        let button = Button::text(tr!("Новый чат", "New chat"))
+                            .with_icon(icons::PLUS)
+                            .outlined();
+                        if button.show(ui).clicked() {
+                            todo = action(|model| model.create_chat());
+                        }
+                    },
+                );
             }
             let now = time::now_ms() / 1000;
             let mut shown = "";
@@ -234,7 +260,7 @@ impl ChatList {
             .inner_margin(margin)
             .show(ui, |ui| {
                 let edit = TextEdit::singleline(&mut self.query)
-                    .hint_text("Найти в чатах")
+                    .hint_text(tr!("Найти в чатах", "Search chats"))
                     .margin(eframe::egui::Margin {
                         left: 28,
                         right: 8,
@@ -243,8 +269,9 @@ impl ChatList {
                     })
                     .desired_width(f32::INFINITY);
                 let response = ui.add(edit);
-                response
-                    .widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Найти в чатах"));
+                response.widget_info(|| {
+                    WidgetInfo::labeled(Role::TextInput, true, tr!("Найти в чатах", "Search chats"))
+                });
                 let icon = pos2(response.rect.left() + 15.0, response.rect.center().y);
                 draw_icon(ui.painter(), icon, icons::SEARCH, 13.0, TEXT_DIM);
             });
@@ -306,12 +333,18 @@ impl ChatList {
             let right = rect.right() - 6.0;
             let slot = Rect::from_x_y_ranges(right - button_width..=right, y - 11.0..=y + 11.0);
             let (button, hint) = if confirming {
-                let button = Button::text("Удалить?").small().color(RED);
-                (button, "Нажмите ещё раз: историю не восстановить")
+                let button = Button::text(tr!("Удалить?", "Delete?")).small().color(RED);
+                (
+                    button,
+                    tr!(
+                        "Нажмите ещё раз: историю не восстановить",
+                        "Click again: the history cannot be restored"
+                    ),
+                )
             } else {
                 (
-                    Button::icon(icons::TRASH_2, "Удалить чат").small(),
-                    "Удалить чат",
+                    Button::icon(icons::TRASH_2, tr!("Удалить чат", "Delete chat")).small(),
+                    tr!("Удалить чат", "Delete chat"),
                 )
             };
             let name = format!("remove-{}", chat.id);
@@ -337,31 +370,44 @@ impl ChatList {
         eframe::egui::Frame::new().inner_margin(10).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
             if !model.chats.is_configured() && model.chats.command.is_empty() {
-                let text = "Claude Code на этом компьютере не найден. Установите его \
-                            (npm install -g @anthropic-ai/claude-code) и нажмите «Проверить», \
-                            либо укажите, где он лежит.";
+                let text = trf!(
+                    "{PROGRAM} на этом компьютере не найден. Установите его ({INSTALL}) \
+                     и нажмите «Проверить», либо укажите, где он лежит.",
+                    "{PROGRAM} was not found on this computer. Install it ({INSTALL}) \
+                     and click “Check”, or set where it is."
+                );
                 ui.add(eframe::egui::Label::new(RichText::new(text).color(YELLOW)).wrap());
             }
-            let label = ui.label(RichText::new("Программа чата").color(TEXT_BRIGHT));
-            ui.label(hint(
+            let label =
+                ui.label(RichText::new(tr!("Программа чата", "Chat program")).color(TEXT_BRIGHT));
+            ui.label(hint(tr!(
                 "Обычно находится сама. Заполните, только если нужна другая: имя программы или \
                  полный путь к ней.",
-            ));
+                "Usually found by itself. Fill this in only if you need another one: \
+                     the program's name or its full path."
+            )));
             let command = TextEdit::singleline(&mut form.command)
-                .hint_text("искать автоматически")
+                .hint_text(tr!("искать автоматически", "find automatically"))
                 .margin(vec2(7.0, 5.0))
                 .desired_width(f32::INFINITY);
             let response = ui.add(command).labelled_by(label.id);
             let enter = ui.input(|i| i.key_pressed(eframe::egui::Key::Enter));
             save |= response.lost_focus() && enter;
             ui.add_space(4.0);
-            let label = ui.label(RichText::new("Дополнительные модели").color(TEXT_BRIGHT));
-            ui.label(hint(
+            let label = ui.label(
+                RichText::new(tr!("Дополнительные модели", "Additional models")).color(TEXT_BRIGHT),
+            );
+            ui.label(hint(tr!(
                 "Необязательно: список моделей приходит от программы. По одной в строке: \
                  идентификатор | название | пояснение.",
-            ));
+                "Optional: the list of models comes from the program. One per line: \
+                     identifier | name | description."
+            )));
             let models = TextEdit::multiline(&mut form.models)
-                .hint_text("идентификатор | название | пояснение")
+                .hint_text(tr!(
+                    "идентификатор | название | пояснение",
+                    "identifier | name | description"
+                ))
                 .font(theme::mono(12.0))
                 .margin(vec2(7.0, 5.0))
                 .desired_rows(4)
@@ -371,18 +417,18 @@ impl ChatList {
                 ui.label(RichText::new(error).size(12.0).color(RED));
             } else if let Some(path) = &model.chats.command_path {
                 ui.label(
-                    RichText::new(format!("Найдена: {path}"))
+                    RichText::new(trf!("Найдена: {path}", "Found: {path}"))
                         .size(11.0)
                         .color(GREEN),
                 );
             }
             let ready = !model.chats.checking;
             let text = if model.chats.checking {
-                "Проверка…"
+                tr!("Проверка…", "Checking…")
             } else if model.chats.is_configured() {
-                "Сохранить"
+                tr!("Сохранить", "Save")
             } else {
-                "Проверить"
+                tr!("Проверить", "Check")
             };
             save |= Button::text(text)
                 .primary()

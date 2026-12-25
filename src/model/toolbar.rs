@@ -42,18 +42,18 @@ pub const ALL: [Item; 12] = [
 impl Item {
     pub fn title(self) -> &'static str {
         match self {
-            Self::Project => "Открыть проект и его имя",
-            Self::Git => "Ветка git",
-            Self::Device => "Список устройств",
-            Self::Mirror => "Экран устройства",
-            Self::Target => "Модуль и вариант сборки",
-            Self::Build => "Сборка, остановка, очистка",
-            Self::Package => "Сборка APK и AAB",
-            Self::Chat => "Чат",
-            Self::Network => "Сеть",
+            Self::Project => tr!("Открыть проект и его имя", "Open project and its name"),
+            Self::Git => tr!("Ветка git", "Git branch"),
+            Self::Device => tr!("Список устройств", "Device list"),
+            Self::Mirror => tr!("Экран устройства", "Device screen"),
+            Self::Target => tr!("Модуль и вариант сборки", "Module and build variant"),
+            Self::Build => tr!("Сборка, остановка, очистка", "Build, stop, clean"),
+            Self::Package => tr!("Сборка APK и AAB", "Build APK and AAB"),
+            Self::Chat => tr!("Чат", "Chat"),
+            Self::Network => tr!("Сеть", "Network"),
             Self::Logcat => "Logcat",
-            Self::Screens => "Экраны",
-            Self::Settings => "Настройки путей",
+            Self::Screens => tr!("Экраны", "Screens"),
+            Self::Settings => tr!("Настройки", "Settings"),
         }
     }
 }

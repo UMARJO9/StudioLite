@@ -58,9 +58,9 @@ pub fn list(ui: &mut Ui, log: &Log, selected: Option<&str>) -> Option<Choice> {
                     ui.vertical_centered(|ui| {
                         let loading = log.loading;
                         let text = if loading {
-                            "Загрузка…"
+                            tr!("Загрузка…", "Loading…")
                         } else {
-                            "Загрузить ещё"
+                            tr!("Загрузить ещё", "Load more")
                         };
                         let button = Button::text(text).small().outlined().enabled(!loading);
                         if button.show(ui).clicked() {

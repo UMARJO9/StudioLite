@@ -145,13 +145,13 @@ fn open_bytes(data: &[u8]) -> Opened<'_> {
         if let Some(text) = text.filter(|text| !text.contains(odd)) {
             let opened = open_text(text);
             return Opened {
-                format: "сжато",
+                format: tr!("сжато", "compressed"),
                 text: opened.text.map(|text| Cow::Owned(text.into_owned())),
                 ..opened
             };
         }
         return Opened {
-            format: "сжато",
+            format: tr!("сжато", "compressed"),
             ..open_binary(&unpacked)
         };
     }
@@ -177,7 +177,7 @@ fn open_binary(data: &[u8]) -> Opened<'static> {
             ..Default::default()
         },
         None => Opened {
-            format: "двоичные данные",
+            format: tr!("двоичные данные", "binary data"),
             ..Default::default()
         },
     }
@@ -395,9 +395,9 @@ pub fn describe(message: &Message, protocol: Protocol) -> Event {
                 value: word.into(),
                 number: false,
             }));
-            "текст".into()
+            tr!("текст", "text").into()
         }
-        (None, None) => "байты".into(),
+        (None, None) => tr!("байты", "bytes").into(),
     };
     Event {
         name: opened.name.clone().unwrap_or_else(|| shape.clone()),
@@ -412,7 +412,16 @@ pub fn describe(message: &Message, protocol: Protocol) -> Event {
 
 // --- fields -----------------------------------------------------------------------------------
 
+/// Kept in the settings as the user's choice, so it is the same in every language.
 const FIRST_WORD: &str = "первое слово";
+
+/// The name of a field for the user.
+pub fn path_title(path: &str) -> &str {
+    match path {
+        FIRST_WORD => tr!("первое слово", "first word"),
+        path => path,
+    }
+}
 
 fn scalar(value: &Value) -> Option<(String, bool)> {
     match value {
@@ -490,8 +499,8 @@ fn shape_of(value: &Value) -> String {
             let more = if object.len() > 3 { "…" } else { "" };
             short(&format!("{{{}{more}}}", keys.join(", ")))
         }
-        Value::Array(_) => "[список]".into(),
-        _ => "текст".into(),
+        Value::Array(_) => tr!("[список]", "[list]").into(),
+        _ => tr!("текст", "text").into(),
     }
 }
 

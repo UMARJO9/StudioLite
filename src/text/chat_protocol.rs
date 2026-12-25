@@ -300,8 +300,8 @@ fn tool_result(block: &Value, details: &Value) -> Update {
     let text = if failed && declined {
         // The rest is meant for the program.
         match text.split_once(DECLINED_COMMENT) {
-            Some((_, comment)) => format!("Отклонено: {comment}"),
-            None => "Отклонено".into(),
+            Some((_, comment)) => trf!("Отклонено: {comment}", "Declined: {comment}"),
+            None => tr!("Отклонено", "Declined").into(),
         }
     } else if failed {
         shorten(text.trim_end(), MAX_RESULT_CHARS)
@@ -309,7 +309,7 @@ fn tool_result(block: &Value, details: &Value) -> Update {
         answers
     } else if let Some(lines) = details["file"]["numLines"].as_u64() {
         // The contents of files that were only read are of no use in the history.
-        format!("Строк: {lines}")
+        trf!("Строк: {lines}", "Lines: {lines}")
     } else if diff.is_some() {
         String::new()
     } else {
@@ -376,7 +376,10 @@ fn done(data: &Value) -> Update {
             errors.join("\n")
         } else {
             let kind = data["subtype"].as_str().unwrap_or("?");
-            format!("Запрос завершился с ошибкой ({kind})")
+            trf!(
+                "Запрос завершился с ошибкой ({kind})",
+                "The request failed ({kind})"
+            )
         }
     });
     // An answer of the model has already been received as messages.

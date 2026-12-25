@@ -75,11 +75,13 @@ enum Scope {
     Text,
 }
 
-const SCOPES: [(Scope, &str); 3] = [
-    (Scope::All, "Всё"),
-    (Scope::Files, "Файлы"),
-    (Scope::Text, "Текст"),
-];
+fn scopes() -> [(Scope, &'static str); 3] {
+    [
+        (Scope::All, tr!("Всё", "All")),
+        (Scope::Files, tr!("Файлы", "Files")),
+        (Scope::Text, tr!("Текст", "Text")),
+    ]
+}
 
 #[derive(Default)]
 pub struct SearchView {
@@ -213,14 +215,14 @@ impl SearchView {
     fn content(&mut self, ui: &mut Ui, model: &mut Model, just_opened: bool, space: f32) {
         let input = Id::unique("search-input");
         let key = |ui: &mut Ui, modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        let place = SCOPES.iter().position(|(scope, _)| *scope == self.scope);
+        let place = scopes().iter().position(|(scope, _)| *scope == self.scope);
         let place = place.unwrap_or(0);
         let before = self.scope;
         // Shift first: without it the other would take both.
         if key(ui, Modifiers::SHIFT, Key::Tab) {
-            self.scope = SCOPES[(place + 2) % 3].0;
+            self.scope = scopes()[(place + 2) % 3].0;
         } else if key(ui, Modifiers::NONE, Key::Tab) {
-            self.scope = SCOPES[(place + 1) % 3].0;
+            self.scope = scopes()[(place + 1) % 3].0;
         }
 
         self.tabs(ui, &model.search);
@@ -302,12 +304,18 @@ impl SearchView {
 
     fn nothing(&self, search: &Search) -> &'static str {
         match () {
-            _ if search.query.trim().is_empty() => "Начните вводить имя файла или текст из него.",
-            _ if search.busy => "Ищем…",
+            _ if search.query.trim().is_empty() => tr!(
+                "Начните вводить имя файла или текст из него.",
+                "Start typing the name of a file or text from it."
+            ),
+            _ if search.busy => tr!("Ищем…", "Searching…"),
             _ if self.scope == Scope::Text && !search.looks_inside() => {
-                "Для поиска по тексту нужно хотя бы два символа."
+                tr!(
+                    "Для поиска по тексту нужно хотя бы два символа.",
+                    "Searching in text needs at least two characters."
+                )
             }
-            _ => "Ничего не найдено.",
+            _ => tr!("Ничего не найдено.", "Nothing found."),
         }
     }
 
@@ -316,7 +324,7 @@ impl SearchView {
         area_of(ui, rect.shrink2(vec2(12.0, 0.0)), |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                for (scope, title) in SCOPES {
+                for (scope, title) in scopes() {
                     let active = self.scope == scope;
                     let color = if active { TEXT_BRIGHT } else { TEXT_DIM };
                     let galley = line(ui, title, theme::sans(12.5), color, 100.0);
@@ -339,7 +347,9 @@ impl SearchView {
                         if search.recent.is_empty() || self.scope == Scope::Text {
                             return;
                         }
-                        let text = RichText::new("Недавние файлы").size(11.5).color(TEXT_DIM);
+                        let text = RichText::new(tr!("Недавние файлы", "Recent files"))
+                            .size(11.5)
+                            .color(TEXT_DIM);
                         ui.label(text);
                         return;
                     }
@@ -348,8 +358,9 @@ impl SearchView {
                         draw_spinner(ui, rect.center(), 14.0, ACCENT);
                     }
                     let more = if search.cut { "+" } else { "" };
-                    let text = format!(
+                    let text = trf!(
                         "файлов: {} · строк: {}{more}",
+                        "files: {} · lines: {}{more}",
                         with_spaces(search.names_count),
                         with_spaces(search.texts.len())
                     );
@@ -371,14 +382,23 @@ impl SearchView {
             let edit = TextEdit::singleline(query)
                 .id(id)
                 .font(theme::sans(15.0))
-                .hint_text("Имя файла или текст в проекте")
+                .hint_text(tr!(
+                    "Имя файла или текст в проекте",
+                    "File name or text in the project"
+                ))
                 .frame(Frame::NONE)
                 .align(Align2::LEFT_CENTER)
                 .min_size(inner.size())
                 .desired_width(f32::INFINITY);
             let mut output = edit.show(ui);
             let response = &output.response;
-            response.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Поиск по проекту"));
+            response.widget_info(|| {
+                WidgetInfo::labeled(
+                    Role::TextInput,
+                    true,
+                    tr!("Поиск по проекту", "Search the project"),
+                )
+            });
             if just_opened {
                 // The former query is there to be used again or typed over.
                 let end = CCursor::new(query.chars().count());
@@ -405,7 +425,10 @@ impl SearchView {
         ui.painter()
             .hline(rect.x_range(), rect.top() + 0.5, (1.0, BORDER));
         let y = rect.center().y;
-        let keys = "↑↓ выбор · Enter открыть · Tab раздел · Esc закрыть";
+        let keys = tr!(
+            "↑↓ выбор · Enter открыть · Tab раздел · Esc закрыть",
+            "↑↓ select · Enter open · Tab section · Esc close"
+        );
         let keys = line(ui, keys, theme::sans(11.0), TEXT_DIM, 330.0);
         let x = rect.right() - 12.0 - keys.size().x;
         draw_line(ui.painter(), x, y, keys);
@@ -443,7 +466,7 @@ fn row(ui: &mut Ui, item: &Item, index: usize, selected: bool) -> bool {
     let name = match item {
         Item::More(count) => {
             icon(icons::CHEVRON_RIGHT, TEXT_DIM);
-            let text = format!("Ещё файлов: {}", with_spaces(*count));
+            let text = trf!("Ещё файлов: {}", "More files: {}", with_spaces(*count));
             let galley = line(ui, &text, theme::sans(12.5), BLUE, right - text_left);
             draw_line(ui.painter(), text_left, y, galley);
             text

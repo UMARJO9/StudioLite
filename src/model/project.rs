@@ -31,12 +31,21 @@ impl Project {
             return list;
         };
         if !info.has_gradlew {
-            list.push("В папке нет gradlew — сборка и запуск недоступны.");
+            list.push(tr!(
+                "В папке нет gradlew — сборка и запуск недоступны.",
+                "The folder has no gradlew: building and running are unavailable."
+            ));
         }
         if !info.git_available {
-            list.push("git не найден — git-статус и граф недоступны. Путь к нему можно указать в настройках.");
+            list.push(tr!("git не найден — git-статус и граф недоступны. Путь к нему можно указать в настройках.",
+                "git was not found: the git status and the graph are unavailable. You can \
+                 set its path in the settings."));
         } else if !info.is_git_repo {
-            list.push("Папка не является git-репозиторием — git-статус и граф недоступны.");
+            list.push(tr!(
+                "Папка не является git-репозиторием — git-статус и граф недоступны.",
+                "The folder is not a git repository: the git status and the graph are \
+                 unavailable."
+            ));
         }
         list
     }
@@ -79,7 +88,8 @@ impl Model {
 
     /// Asks for a folder and opens it.
     pub fn pick_project(&mut self) {
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Открыть Android-проект");
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title(tr!("Открыть Android-проект", "Open an Android project"));
         if let Some(path) = self.project.path() {
             dialog = dialog.set_directory(path);
         }
@@ -108,11 +118,15 @@ impl Model {
                 match result {
                     Ok(info) => model.project_opened(info),
                     Err(_) if restoring => {
-                        model
-                            .toasts
-                            .warning(format!("Не удалось открыть последний проект: {path}"));
+                        model.toasts.warning(trf!(
+                            "Не удалось открыть последний проект: {path}",
+                            "Could not open the last project: {path}"
+                        ));
                     }
-                    Err(e) => model.toasts.error("Не удалось открыть проект", e),
+                    Err(e) => model.toasts.error(
+                        tr!("Не удалось открыть проект", "Could not open the project"),
+                        e,
+                    ),
                 }
             });
     }

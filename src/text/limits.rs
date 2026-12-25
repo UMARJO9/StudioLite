@@ -102,22 +102,26 @@ impl Limits {
                 windows.extend(Window::read(value, title, scope));
             }
         };
-        const WEEK: &str = "Неделя";
-        add(&limits["five_hour"], "5 часов", Scope::All);
-        add(&limits["seven_day"], WEEK, Scope::All);
+        let week = tr!("Неделя", "Week");
+        add(&limits["five_hour"], tr!("5 часов", "5 hours"), Scope::All);
+        add(&limits["seven_day"], week, Scope::All);
         for scoped in limits["model_scoped"].as_array().into_iter().flatten() {
             if let Some(model) = scoped["display_name"].as_str() {
-                add(scoped, WEEK, Scope::Model(model.into()));
+                add(scoped, week, Scope::Model(model.into()));
             }
         }
-        add(&limits["seven_day_opus"], WEEK, Scope::Model("Opus".into()));
+        add(&limits["seven_day_opus"], week, Scope::Model("Opus".into()));
         add(
             &limits["seven_day_sonnet"],
-            WEEK,
+            week,
             Scope::Model("Sonnet".into()),
         );
         if limits["extra_usage"]["is_enabled"] == true {
-            add(&limits["extra_usage"], "Сверх плана", Scope::Extra);
+            add(
+                &limits["extra_usage"],
+                tr!("Сверх плана", "Beyond the plan"),
+                Scope::Extra,
+            );
         }
         let plan = response["subscription_type"].as_str().map(|plan| {
             let mut letters = plan.chars();
@@ -155,8 +159,8 @@ impl Limits {
 pub fn tokens(count: u64) -> String {
     match count {
         ..1000 => count.to_string(),
-        1000..1_000_000 => format!("{} тыс.", (count + 500) / 1000),
-        _ => format!("{:.1} млн", count as f64 / 1e6).replace(".0", ""),
+        1000..1_000_000 => trf!("{} тыс.", "{}K", (count + 500) / 1000),
+        _ => trf!("{:.1} млн", "{:.1}M", count as f64 / 1e6).replace(".0", ""),
     }
 }
 

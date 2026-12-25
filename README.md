@@ -24,7 +24,8 @@ StudioLite takes over that part: it builds and runs your app, shows its logs, ne
 and draws the git graph. It is a single file with no WebView and no background services.
 
 > [!NOTE]
-> The interface is currently in Russian only.
+> The interface is in English and Russian. It follows the language of your system; you can change it in the settings.
+> The screenshots below show the Russian version.
 
 ## Features
 
@@ -73,6 +74,7 @@ what it may do: read only, ask before every action, or act more freely. File cha
 | **Screen profiling** | Screenshot, requests, dropped frames and recomposition count for every Compose screen |
 | **Project search** | Press Shift twice to search file names and text at once; `mact` finds `MainActivity` |
 | **Customizable toolbar** | Buttons can be rearranged or hidden |
+| **Two languages** | English and Russian: same as the system, or your choice in the settings |
 
 ## Installation
 
@@ -101,7 +103,7 @@ These are usually found automatically. If not, set the paths in the settings (th
 ## Getting started
 
 1. Open your project folder.
-2. Click «Доверять проекту» (Trust project). Builds and chat execute code from the project, so they stay disabled until you do.
+2. Click **Trust project**. Builds and chat execute code from the project, so they stay disabled until you do.
 3. Pick a device and press **Run**.
 
 | Keys | Action |

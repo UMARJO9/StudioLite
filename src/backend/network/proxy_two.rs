@@ -11,7 +11,7 @@ use h2::server::SendResponse;
 use h2::{Reason, RecvStream, SendStream};
 use tokio::task::JoinSet;
 
-use super::{Action, Event, Headers, OFFLINE, Proxy, Recorder, Rule, Stream, Target};
+use super::{Action, Event, Headers, Proxy, Recorder, Rule, Stream, Target, offline};
 
 type Request = ::http::Request<RecvStream>;
 
@@ -32,7 +32,9 @@ async fn send_all(stream: &mut SendStream<Bytes>, mut data: Bytes) -> Result<(),
     while !data.is_empty() {
         stream.reserve_capacity(data.len());
         let granted = poll_fn(|cx| stream.poll_capacity(cx)).await;
-        let size = granted.ok_or("соединение закрыто")?.map_err(told)?;
+        let size = granted
+            .ok_or(tr!("соединение закрыто", "the connection is closed"))?
+            .map_err(told)?;
         let part = data.split_to(size.min(data.len()));
         stream.send_data(part, false).map_err(told)?;
     }
@@ -95,7 +97,7 @@ impl Proxy {
         let shaping = self.shaping();
         if shaping.offline {
             respond.send_reset(Reason::REFUSED_STREAM);
-            return self.finished(id, Some(OFFLINE.into()));
+            return self.finished(id, Some(offline().into()));
         }
         let url = format!("{}://{}{path}", target.scheme, target.shown_host());
         let rule = self.rule_for(&method, &url);
@@ -108,7 +110,16 @@ impl Proxy {
         let outcome = match &rule {
             Some(rule) if rule.action == Action::Fail => {
                 respond.send_reset(Reason::CANCEL);
-                return self.finished(id, Some("соединение оборвано правилом подмены".into()));
+                return self.finished(
+                    id,
+                    Some(
+                        tr!(
+                            "соединение оборвано правилом подмены",
+                            "the connection was cut off by a mock rule"
+                        )
+                        .into(),
+                    ),
+                );
             }
             Some(rule) if rule.action == Action::Respond => {
                 self.respond_two(id, &method, &mut respond, rule).await

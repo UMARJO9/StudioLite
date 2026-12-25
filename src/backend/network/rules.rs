@@ -73,7 +73,7 @@ impl Rule {
     pub fn title(&self) -> String {
         let method = self.method.trim().to_uppercase();
         let pattern = match self.pattern.trim() {
-            "" => "адрес не задан",
+            "" => tr!("адрес не задан", "no address given"),
             pattern => pattern,
         };
         format!("{method} {pattern}").trim().to_string()
@@ -94,25 +94,36 @@ pub struct Shaping {
 }
 
 impl Shaping {
-    pub const PRESETS: [(&'static str, &'static str, Self); 5] = [
-        ("Без ограничений", "как есть", Self::new(false, 0, 0, 0)),
-        (
-            "Wi‑Fi с помехами",
-            "5 Мбит/с, задержка 40 мс",
-            Self::new(false, 40, 625_000, 250_000),
-        ),
-        (
-            "Быстрый 3G",
-            "1,6 Мбит/с, задержка 150 мс",
-            Self::new(false, 150, 200_000, 93_750),
-        ),
-        (
-            "Медленный 3G",
-            "400 кбит/с, задержка 400 мс",
-            Self::new(false, 400, 50_000, 50_000),
-        ),
-        ("Нет сети", "запросы обрываются", Self::new(true, 0, 0, 0)),
-    ];
+    /// Names, descriptions and what they stand for.
+    pub fn presets() -> [(&'static str, &'static str, Self); 5] {
+        [
+            (
+                tr!("Без ограничений", "No limits"),
+                tr!("как есть", "as is"),
+                Self::new(false, 0, 0, 0),
+            ),
+            (
+                tr!("Wi‑Fi с помехами", "Poor Wi‑Fi"),
+                tr!("5 Мбит/с, задержка 40 мс", "5 Mbit/s, 40 ms delay"),
+                Self::new(false, 40, 625_000, 250_000),
+            ),
+            (
+                tr!("Быстрый 3G", "Fast 3G"),
+                tr!("1,6 Мбит/с, задержка 150 мс", "1.6 Mbit/s, 150 ms delay"),
+                Self::new(false, 150, 200_000, 93_750),
+            ),
+            (
+                tr!("Медленный 3G", "Slow 3G"),
+                tr!("400 кбит/с, задержка 400 мс", "400 kbit/s, 400 ms delay"),
+                Self::new(false, 400, 50_000, 50_000),
+            ),
+            (
+                tr!("Нет сети", "No network"),
+                tr!("запросы обрываются", "requests fail"),
+                Self::new(true, 0, 0, 0),
+            ),
+        ]
+    }
 
     const fn new(offline: bool, latency_ms: u32, down: u32, up: u32) -> Self {
         Self {
@@ -129,8 +140,10 @@ impl Shaping {
 
     /// The name of the preset, if it is one.
     pub fn name(&self) -> &'static str {
-        let preset = Self::PRESETS.iter().find(|preset| preset.2 == *self);
-        preset.map_or("Своя скорость", |preset| preset.0)
+        let preset = Self::presets().into_iter().find(|preset| preset.2 == *self);
+        preset.map_or(tr!("Своя скорость", "Custom speed"), |preset| {
+            preset.0
+        })
     }
 }
 
@@ -158,6 +171,6 @@ mod tests {
         assert!(!off.matches("GET", url));
         assert_eq!(rule("get", " /cart ").title(), "GET /cart");
         assert_eq!(Shaping::default().name(), "Без ограничений");
-        assert_eq!(Shaping::PRESETS[3].2.name(), "Медленный 3G");
+        assert_eq!(Shaping::presets()[3].2.name(), "Медленный 3G");
     }
 }

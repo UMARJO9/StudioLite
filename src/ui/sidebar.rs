@@ -8,17 +8,17 @@ use super::widgets::*;
 use crate::model::Model;
 
 pub const HEADER: f32 = 28.0;
-const TITLE: &str = "Проект";
 
 pub fn show(ui: &mut Ui, model: &mut Model) {
+    let name = tr!("Проект", "Project");
     let full = ui.max_rect();
     ui.painter().rect_filled(full, 0.0, BG_PANEL);
     let header = Rect::from_min_size(full.min, vec2(full.width(), HEADER));
     let response = ui.allocate_rect(header, Sense::hover());
-    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, TITLE));
+    response.widget_info(|| WidgetInfo::labeled(Role::Heading, true, name));
     let y = header.center().y;
     let font = theme::bold(11.0);
-    let title = line(ui, &TITLE.to_uppercase(), font, TEXT_DIM, 200.0);
+    let title = line(ui, &name.to_uppercase(), font, TEXT_DIM, 200.0);
     draw_line(ui.painter(), header.left() + 12.0, y, title);
     ui.painter()
         .hline(full.x_range(), header.bottom() - 0.5, (1.0, BORDER));

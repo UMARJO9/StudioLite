@@ -824,6 +824,8 @@ fn new_requests_come_at_the_top() {
 fn the_graph_shows_branches_and_changes() {
     let mut window = Window::open("ui-graph", true, true, None);
     let folder = window.files.dir.join("shop");
+    // Only there on Windows, and the changed files are counted.
+    let _ = std::fs::remove_file(folder.join("gradlew.bat"));
     let git = |args: &[&str]| {
         let mut command = std::process::Command::new("git");
         command.arg("-C").arg(&folder);
@@ -1222,6 +1224,8 @@ fn the_helper_for_screens_is_added_to_debug_builds() {
 fn what_was_put_aside_is_listed_with_its_files() {
     let mut window = Window::open("ui-stash", true, true, None);
     let folder = window.files.dir.join("shop");
+    // Only there on Windows, and the changed files are counted.
+    let _ = std::fs::remove_file(folder.join("gradlew.bat"));
     let git = |args: &[&str]| {
         let mut command = std::process::Command::new("git");
         command.arg("-C").arg(&folder);

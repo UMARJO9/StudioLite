@@ -1,8 +1,8 @@
 //! The bar at the top: project, device, tasks.
 
 use eframe::egui::{
-    Align, Color32, Key, Layout, Popup, PopupCloseBehavior, Rect, RichText, Role, ScrollArea,
-    Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
+    Align, Color32, CursorIcon, Id, Key, Layout, Popup, PopupCloseBehavior, Rect, RichText, Role,
+    ScrollArea, Sense, TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use std::time::Duration;
 
@@ -19,6 +19,8 @@ use crate::model::toolbar::Item;
 use crate::text::time;
 
 pub const HEIGHT: f32 = 40.0;
+/// A press has to move this far to drag a part of the bar. Less is a click.
+const DRAG_START: f32 = 6.0;
 
 /// `history` is whether the list of chats is shown.
 pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
@@ -29,7 +31,9 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     let inner = rect.shrink2(vec2(8.0, 0.0));
     area(ui, "toolbar-content", inner, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let mut places = Vec::new();
             for item in model.toolbar.shown() {
+                let left = ui.cursor().left();
                 match item {
                     Item::Project => project(ui, model),
                     Item::Git => git(ui, model),
@@ -49,12 +53,87 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
                         }
                     }
                 }
+                let right = ui.cursor().left() - ui.spacing().item_spacing.x;
+                // A part may have nothing to show, like git without a project.
+                if right > left {
+                    places.push((item, Rect::from_x_y_ranges(left..=right, rect.y_range())));
+                }
             }
+            rearrange(ui, model, &places);
             customize(ui, model);
             divider(ui);
             status(ui, model);
         });
     });
+}
+
+/// Lets the parts of the bar be dragged along it. A press that moves is not a click for the
+/// buttons, so they need not know of this.
+fn rearrange(ui: &mut Ui, model: &mut Model, places: &[(Item, Rect)]) {
+    let id = Id::unique("toolbar-drag");
+    let (origin, pointer, down) = ui.input(|i| {
+        let pointer = &i.pointer;
+        (
+            pointer.press_origin(),
+            pointer.latest_pos(),
+            pointer.primary_down(),
+        )
+    });
+    // None inside: this press was cancelled, and nothing is dragged until the next one.
+    let state: Option<Option<Item>> = ui.data(|data| data.get_temp(id));
+    if state == Some(None) {
+        if !down {
+            ui.data_mut(|data| data.remove::<Option<Item>>(id));
+        }
+        return;
+    }
+    let mut dragged = state.flatten();
+    if dragged.is_none()
+        && down
+        && let (Some(origin), Some(pointer)) = (origin, pointer)
+        && origin.distance(pointer) > DRAG_START
+        // Not what lies over the bar, such as an open menu.
+        && ui.ctx().layer_id_at(origin) == Some(ui.layer_id())
+    {
+        let grabbed = places.iter().find(|(_, rect)| rect.contains(origin));
+        dragged = grabbed.map(|(item, _)| *item);
+    }
+    let (Some(item), Some(pointer)) = (dragged, pointer) else {
+        return;
+    };
+    let slot = places
+        .iter()
+        .filter(|(_, rect)| rect.center().x < pointer.x)
+        .count();
+    let cancelled = ui.input(|i| i.key_pressed(Key::Escape));
+    if down && !cancelled {
+        ui.data_mut(|data| data.insert_temp(id, Some(item)));
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+        if let Some((_, rect)) = places.iter().find(|(other, _)| *other == item) {
+            let rect = rect.shrink2(vec2(0.0, 4.0));
+            ui.painter()
+                .rect_filled(rect, 5.0, BLUE.gamma_multiply(0.25));
+        }
+        let x = match places.get(slot) {
+            Some((_, rect)) => rect.left() - 3.0,
+            None => places.last().map_or(0.0, |(_, rect)| rect.right() + 3.0),
+        };
+        let y = ui.max_rect().y_range().shrink(5.0);
+        ui.painter().vline(x, y, (2.0, BLUE));
+        return;
+    }
+    if cancelled && down {
+        ui.data_mut(|data| data.insert_temp(id, None::<Item>));
+        return;
+    }
+    ui.data_mut(|data| data.remove::<Option<Item>>(id));
+    if !cancelled {
+        // Counted among all that are to be shown, those with nothing to show too.
+        let shown = model.toolbar.shown();
+        let next = places.get(slot).map(|(next, _)| next);
+        let slot = next.and_then(|next| shown.iter().position(|other| other == next));
+        model.move_shown_toolbar_item(item, slot.unwrap_or(shown.len()));
+    }
 }
 
 /// The button and the list for choosing what the bar holds and in which order.
@@ -64,12 +143,12 @@ fn customize(ui: &mut Ui, model: &mut Model) {
     let button = button.hint(ui, hint);
     // Under a name of its own: the button moves as parts come and go, the list stays open.
     let popup = Popup::menu(&button)
-        .id(eframe::egui::Id::unique("toolbar-customize"))
+        .id(Id::unique("toolbar-customize"))
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     popup.show(|ui| {
         ui.set_width(270.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let text = "Перетащите строку, чтобы изменить порядок. Галочка — показывать кнопку.";
+        let text = "Галочка — показывать кнопку. Порядок меняется перетаскиванием: строк здесь или самих кнопок на панели.";
         ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
         ui.add_space(6.0);
         let order = model.toolbar.order.clone();
@@ -131,7 +210,7 @@ fn customize(ui: &mut Ui, model: &mut Model) {
             }
         }
         if let (Some(_), Some(pointer)) = (dragged, pointer) {
-            ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Grabbing);
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             let slot = slot(pointer.y);
             let y = match rows.get(slot) {
                 Some((rect, ..)) => rect.top(),

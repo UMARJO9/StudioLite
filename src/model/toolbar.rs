@@ -162,6 +162,28 @@ impl Model {
         self.save_toolbar();
     }
 
+    /// Moves a part to before the one that is at `slot` among those shown; `slot` may be their
+    /// number, for the end.
+    pub fn move_shown_toolbar_item(&mut self, item: Item, slot: usize) {
+        let shown = self.toolbar.shown();
+        let Some(at) = shown.iter().position(|other| *other == item) else {
+            return;
+        };
+        // It is there already, whatever hidden parts are around it.
+        if slot == at || slot == at + 1 {
+            return;
+        }
+        let order = &self.toolbar.order;
+        let place = |item: &Item| order.iter().position(|other| other == item);
+        let to = match shown.get(slot) {
+            Some(next) => place(next),
+            None => shown.last().and_then(place).map(|last| last + 1),
+        };
+        if let (Some(from), Some(to)) = (place(&item), to) {
+            self.move_toolbar_item(from, to);
+        }
+    }
+
     pub fn show_toolbar_item(&mut self, item: Item, shown: bool) {
         self.toolbar.hidden.retain(|hidden| *hidden != item);
         if !shown {
@@ -225,6 +247,26 @@ mod tests {
         assert_eq!(bar.hidden, [Item::Chat]);
         assert_eq!(bar.shown().len(), 10);
         assert!(Toolbar::restore(Saved::default()).is_default());
+    }
+
+    #[test]
+    fn moves_among_the_shown_parts() {
+        let mut m = TestModel::new("toolbar-shown");
+        m.show_toolbar_item(Item::Git, false);
+        m.show_toolbar_item(Item::Settings, false);
+        // Next to itself is where it is, with a hidden part between or not.
+        m.move_shown_toolbar_item(Item::Project, 0);
+        m.move_shown_toolbar_item(Item::Project, 1);
+        m.move_shown_toolbar_item(Item::Git, 5);
+        assert_eq!(m.toolbar.order, ALL);
+        m.move_shown_toolbar_item(Item::Project, 2);
+        assert_eq!(m.toolbar.shown()[..2], [Item::Device, Item::Project]);
+        let count = m.toolbar.shown().len();
+        m.move_shown_toolbar_item(Item::Device, count);
+        assert_eq!(m.toolbar.shown().last(), Some(&Item::Device));
+        m.move_shown_toolbar_item(Item::Device, 0);
+        assert_eq!(m.toolbar.shown()[0], Item::Device);
+        assert_eq!(m.toolbar.order.len(), ALL.len());
     }
 
     #[test]

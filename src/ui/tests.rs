@@ -1281,6 +1281,56 @@ fn what_was_put_aside_is_listed_with_its_files() {
     assert!(window.model().git.history.selected.is_none());
 }
 
+/// The parts of the bar are dragged along the bar itself, and a drag is not a click.
+#[test]
+fn the_parts_of_the_bar_are_dragged_along_it() {
+    use crate::model::toolbar::{ALL, Item};
+
+    let mut window = Window::open("ui-toolbar-drag", true, true, None);
+    let rect = |window: &Window, label: &str| {
+        let button = window.harness.get_by_role_and_label(Role::Button, label);
+        button.rect()
+    };
+    let screens = rect(&window, "Экраны").center();
+    let project = rect(&window, "Открыть проект");
+    window.drag(screens, project.left_center() + vec2(2.0, 0.0));
+    assert_eq!(window.model().toolbar.order[0], Item::Screens);
+    assert!(!window.model().screens.open);
+    assert!(rect(&window, "Экраны").left() < rect(&window, "Открыть проект").left());
+
+    // Dropped where it was, nothing changes; past the last part it goes to the end.
+    let before = window.model().toolbar.order.clone();
+    let screens = rect(&window, "Экраны");
+    window.drag(screens.left_center() + vec2(4.0, 0.0), screens.center());
+    assert_eq!(window.model().toolbar.order, before);
+    let end = rect(&window, "Настроить панель").center();
+    window.drag(screens.center(), end);
+    assert_eq!(window.model().toolbar.order.last(), Some(&Item::Screens));
+    assert_eq!(window.model().toolbar.order.len(), ALL.len());
+
+    // Escape cancels for as long as the button is held; the next drag works again.
+    let before = window.model().toolbar.order.clone();
+    let from = rect(&window, "Сеть").center();
+    let to = rect(&window, "Открыть проект").left_center();
+    window.harness.drag_at(from);
+    window.harness.step();
+    window.harness.hover_at(from - vec2(200.0, 0.0));
+    window.harness.step();
+    window.harness.key_press(Key::Escape);
+    window.harness.step();
+    window.harness.hover_at(to);
+    window.harness.step();
+    window.harness.drop_at(to);
+    window.step();
+    assert_eq!(window.model().toolbar.order, before);
+    window.drag(from, to);
+    assert_eq!(window.model().toolbar.order[0], Item::Network);
+
+    // The button still works as a button.
+    window.click(Role::Button, "Экраны");
+    assert!(window.model().screens.open);
+}
+
 /// The bar at the top is arranged by the user: parts are hidden, brought back and moved.
 #[test]
 fn the_bar_at_the_top_is_arranged() {

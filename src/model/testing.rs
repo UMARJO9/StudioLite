@@ -546,6 +546,8 @@ done
         assert!(texts[2].contains("начат новый"));
         let session = m.chats.get("a").unwrap().session_id.clone();
         assert_eq!(session.as_deref(), Some(SESSION));
+        // Its tokens are still those of this chat.
+        assert_eq!(m.chats.get("a").unwrap().past_sessions[0], "00000000-0");
     }
 
     #[test]

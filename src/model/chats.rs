@@ -20,7 +20,7 @@ pub use crate::text::chat_protocol::ChatModel;
 use crate::text::chat_protocol::{
     self as protocol, Command, Decision, Item, ItemKind, Request, Update, interpret, shorten,
 };
-use crate::text::chat_tasks::{self, Kind, Outcome, TaskUpdate};
+use crate::text::chat_tasks::{self, ChatUsage, Kind, Outcome, TaskUpdate};
 use crate::text::diff::Diff;
 use crate::text::limits::{Limits, Memory};
 use crate::text::markdown::{self, Block};
@@ -43,6 +43,8 @@ const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 const FILES_AGE: Duration = Duration::from_secs(10);
 /// The tokens of an agent at work are counted again after this time.
 const COUNT_AGE: Duration = Duration::from_secs(2);
+/// The same for a whole chat, whose record may be long.
+const CHAT_COUNT_AGE: Duration = Duration::from_secs(5);
 const COUNT_WAIT: Duration = Duration::from_millis(500);
 /// So much of what a step of an agent has answered is kept.
 const MAX_STEP_CHARS: usize = 600;
@@ -86,6 +88,12 @@ pub struct Chat {
     /// Session reported by the program; passing it back continues the conversation.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// Sessions the chat had before this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub past_sessions: Vec<String>,
+    /// Tokens of all its requests. Kept, since the program deletes old records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ChatUsage>,
     #[serde(default = "default_access")]
     pub access: ChatAccess,
     /// Id from the local model list; None means the program's default model.
@@ -99,6 +107,15 @@ pub struct Chat {
     #[serde(default)]
     pub updated_at: i64,
     pub items: Vec<ChatItem>,
+}
+
+impl Chat {
+    fn change_session(&mut self, session: Option<String>) {
+        let past = std::mem::replace(&mut self.session_id, session);
+        if let Some(past) = past.filter(|past| !self.past_sessions.contains(past)) {
+            self.past_sessions.push(past);
+        }
+    }
 }
 
 /// The program is waiting for the user to decide something.
@@ -226,6 +243,9 @@ pub struct ChatRuntime {
     started_as: Option<ChatAccess>,
     /// How much of the conversation still fits.
     pub memory: Option<Memory>,
+    /// When the tokens of the chat were last counted. None: they have to be counted.
+    counted: Option<Instant>,
+    counting: bool,
     /// Counts answers, to tell whether a timer is still about the same one.
     turn: u64,
     /// The program has already been started for this draft.
@@ -501,6 +521,7 @@ impl Chats {
         let streamed = std::mem::take(&mut rt.streaming);
         (rt.running, rt.stopping, rt.started) = (false, false, None);
         rt.turn += 1;
+        rt.counted = None;
         rt.thinking.clear();
         rt.active_tools.clear();
         rt.requests.clear();
@@ -749,6 +770,8 @@ impl Model {
             id: new_id(),
             title: NEW_CHAT_TITLE.into(),
             session_id: None,
+            past_sessions: Vec::new(),
+            usage: None,
             access: default_access(),
             model,
             effort,
@@ -994,7 +1017,7 @@ impl Model {
                 if let Some(chat) = chats.find_mut(project, id)
                     && chat.session_id.as_ref() != Some(&session)
                 {
-                    chat.session_id = Some(session);
+                    chat.change_session(Some(session));
                     chats.save(project);
                 }
             }
@@ -1069,7 +1092,7 @@ impl Model {
                 // Its program ends now, see `session_ended`.
                 chats.runtime_mut(id).lost_session = true;
                 if let Some(chat) = chats.find_mut(project, id) {
-                    chat.session_id = None;
+                    chat.change_session(None);
                 }
                 chats.save(project);
             }
@@ -1165,6 +1188,7 @@ impl Model {
                     return;
                 };
                 let task = tasks.remove(index);
+                self.chats.runtime_mut(id).counted = None;
                 self.chats
                     .task_ended(project, id, &task, outcome, &summary, duration_ms);
                 self.chats.save(project);
@@ -1177,6 +1201,48 @@ impl Model {
                 self.refresh_after_chat(project);
             }
         }
+    }
+
+    /// Counts the tokens of the whole chat if that is due: called again and again while it is
+    /// shown.
+    pub fn count_chat_usage(&mut self, id: &str) {
+        let Some(project) = self.chats.current.clone() else {
+            return;
+        };
+        let busy = self.chats.is_busy(id);
+        let Some(chat) = self.chats.get(id) else {
+            return;
+        };
+        let sessions = chat.past_sessions.iter().chain(&chat.session_id);
+        let sessions: Vec<String> = sessions.cloned().collect();
+        let rt = self.chats.runtime_mut(id);
+        let fresh = (rt.counted).is_some_and(|at| !busy || at.elapsed() < CHAT_COUNT_AGE);
+        if fresh || rt.counting || sessions.is_empty() {
+            return;
+        }
+        (rt.counted, rt.counting) = (Some(Instant::now()), true);
+        let work = async move {
+            // The last lines of the record may still be on their way.
+            tokio::time::sleep(COUNT_WAIT).await;
+            let count = move || chat::chat_usage(&sessions);
+            tokio::task::spawn_blocking(count).await.ok().flatten()
+        };
+        let id = id.to_string();
+        self.jobs.spawn(work, move |model, usage| {
+            if let Some(rt) = model.chats.runtime.get_mut(&id) {
+                rt.counting = false;
+            }
+            let Some(usage) = usage else {
+                return;
+            };
+            // Less than before means that a part of the records is gone.
+            if let Some(chat) = model.chats.find_mut(&project, &id)
+                && (chat.usage).is_none_or(|known| known.all.total() < usage.all.total())
+            {
+                chat.usage = Some(usage);
+                model.chats.save(&project);
+            }
+        });
     }
 
     /// Finds out what an agent has used. What the program tells about it is only the size of the

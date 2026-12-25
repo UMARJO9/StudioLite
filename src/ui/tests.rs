@@ -1491,6 +1491,15 @@ fn the_chat_shows_what_is_left_of_the_plan() {
 }
 
 #[test]
+fn the_chat_shows_what_it_has_used() {
+    let used = r#""usage":{"all":{"input_tokens":200,"output_tokens":45000},"agents":0},"items":"#;
+    let chats = chat("a", MESSAGE).replacen(r#""items":"#, used, 1);
+    let mut window = Window::open("ui-usage", true, true, Some(&chats));
+    window.click(Role::ListItem, "a");
+    assert!(window.has(Role::Label, "Весь чат: 45 тыс. токенов"));
+}
+
+#[test]
 fn tabs_are_dragged_along_the_strip() {
     let mut window = Window::open("ui-tab-drag", true, true, Some(&chat("a", MESSAGE)));
     window.step();

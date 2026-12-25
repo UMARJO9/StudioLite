@@ -14,7 +14,7 @@ use crate::model::Model;
 use crate::model::chats::Task;
 use crate::text::chat_protocol::{Item, ItemKind};
 use crate::text::chat_steps::{plural, step};
-use crate::text::chat_tasks::{self, Kind, Usage};
+use crate::text::chat_tasks::{self, ChatUsage, Kind, Usage};
 use crate::text::limits::tokens;
 
 const ROW: f32 = 46.0;
@@ -42,7 +42,7 @@ pub fn notes(call: &Item) -> Vec<String> {
     steps.into_iter().chain(used).collect()
 }
 
-/// What the tokens of an agent consist of.
+/// What the tokens of an agent, or of a chat, consist of.
 pub fn explain(usage: &Usage) -> String {
     let count = |count: u64| with_spaces(count as usize);
     format!(
@@ -50,13 +50,22 @@ pub fn explain(usage: &Usage) -> String {
          Чтение из кеша: {} (стоит намного дешевле остальных)\n\
          Запись в кеш: {}\n\
          Новый ввод: {}\n\
-         Ответы агента: {}",
+         Ответы: {}",
         count(usage.total()),
         count(usage.read),
         count(usage.written),
         count(usage.input),
         count(usage.output),
     )
+}
+
+/// The same for a whole chat.
+pub fn explain_chat(usage: &ChatUsage) -> String {
+    let all = explain(&usage.all);
+    match usage.agents {
+        0 => all,
+        agents => format!("{all}\n\nИз них агенты: {}", with_spaces(agents as usize)),
+    }
 }
 
 /// The last thing an agent has done: `Чтение Cart.kt`.

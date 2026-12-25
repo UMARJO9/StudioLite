@@ -23,6 +23,7 @@ use crate::model::chats::Chat;
 use crate::model::images;
 use crate::text::chat_protocol::ItemKind;
 use crate::text::chat_steps;
+use crate::text::limits::tokens;
 
 /// Lines longer than this are hard to read.
 const MAX_WIDTH: f32 = 780.0;
@@ -365,23 +366,37 @@ impl ChatView {
             ui.horizontal(|ui| self.composer_bar(ui, model, id, blocked.is_some(), enter));
         });
         // How to write is said below the box, where it does not vanish with the first letter.
-        let below = if inner.width() > 560.0 { 24.0 } else { 12.0 };
-        if below > 20.0 {
+        model.count_chat_usage(id);
+        let usage = model.chats.get(id).and_then(|chat| chat.usage);
+        let wide = inner.width() > 560.0;
+        let below = if wide || usage.is_some() { 24.0 } else { 12.0 };
+        let y = child.min_rect().bottom() + 12.0;
+        let font = crate::ui::theme::sans(11.0);
+        let mut right = inner.right() - 6.0;
+        if let Some(usage) = &usage {
+            let text = format!("Весь чат: {} токенов", tokens(usage.all.total()));
+            let galley = line(&child, &text, font.clone(), TEXT_DIM, inner.width());
+            right -= galley.size().x;
+            let rect = Rect::from_min_size(pos2(right, y - 9.0), vec2(galley.size().x, 18.0));
+            let response = child.interact(rect, input_id.with("usage"), Sense::hover());
+            response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &text));
+            draw_line(child.painter(), right, y, galley);
+            response.on_hover_text(chat_tasks::explain_chat(usage));
+        }
+        if wide {
             let text = "Enter — отправить   ·   Shift+Enter — новая строка   ·   @ — файл   ·   / — команда";
-            let text = line(
-                &child,
-                text,
-                crate::ui::theme::sans(11.0),
-                TEXT_DIM,
-                inner.width(),
-            );
-            let left = inner.center().x - text.size().x / 2.0;
-            draw_line(
-                child.painter(),
-                left,
-                child.min_rect().bottom() + 12.0,
-                text,
-            );
+            let left = inner.left() + 6.0;
+            let room = if usage.is_some() {
+                right - 16.0 - left
+            } else {
+                inner.width()
+            };
+            let text = line(&child, text, font, TEXT_DIM, room);
+            let left = match usage {
+                Some(_) => left,
+                None => inner.center().x - text.size().x / 2.0,
+            };
+            draw_line(child.painter(), left, y, text);
         }
         let used = child.min_rect().bottom() - frame_rect.top() + below;
         ui.allocate_space(vec2(width, used));

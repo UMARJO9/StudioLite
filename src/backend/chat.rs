@@ -18,7 +18,7 @@ use crate::backend::fs::project_dir;
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, command as new_command, run_streaming_with_input,
 };
-use crate::text::chat_tasks::Usage;
+use crate::text::chat_tasks::{Answers, ChatUsage, Usage};
 
 /// The program that is looked for when none is configured.
 const DEFAULT_PROGRAM: &str = "claude";
@@ -423,6 +423,48 @@ fn usage_in(records: &Path, session: &str, agent: &str) -> Option<Usage> {
     Usage::sum(&String::from_utf8_lossy(&record))
 }
 
+/// What a chat has used in all its conversations, with its agents. None if there is no record.
+pub fn chat_usage(sessions: &[String]) -> Option<ChatUsage> {
+    chat_usage_in(&records()?, sessions)
+}
+
+fn chat_usage_in(records: &Path, sessions: &[String]) -> Option<ChatUsage> {
+    let projects = std::fs::read_dir(records).ok()?.flatten();
+    let projects: Vec<PathBuf> = projects.map(|project| project.path()).collect();
+    let mut answers = Answers::default();
+    let read = |answers: &mut Answers, path: &Path| {
+        let record = std::fs::read(path).ok()?;
+        answers.read(&String::from_utf8_lossy(&record));
+        Some(())
+    };
+    let mut found = false;
+    let mut folders = Vec::new();
+    for session in sessions.iter().filter(|id| is_valid_session_id(id)) {
+        for project in &projects {
+            found |= read(&mut answers, &project.join(format!("{session}.jsonl"))).is_some();
+            folders.push(project.join(session).join("subagents"));
+        }
+    }
+    let own = answers.sum().total();
+    // Some agents have folders of their own.
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            // Links are not followed: they could lead round in circles.
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                read(&mut answers, &path);
+            }
+        }
+    }
+    let all = answers.sum();
+    found.then(|| ChatUsage {
+        all,
+        agents: all.total().saturating_sub(own),
+    })
+}
+
 /// Checks that the program can be found and returns its full path.
 pub fn chat_check(command: &str) -> AppResult<String> {
     Ok(find_program(command)?.to_string_lossy().into_owned())
@@ -522,6 +564,20 @@ mod tests {
         for (session, agent) in [(session, "a2"), (session, "../a1"), ("../..", "a1")] {
             assert_eq!(usage_in(&dir, session, agent), None);
         }
+
+        // The whole chat: two conversations, the agent and one in a folder of its own.
+        let other = "db897ca0-bc28-4c28-8538-5bc7aad34eb8";
+        let project = dir.join("-home-shop");
+        let answer = |id: &str| line.replace("\"m\"", &format!("\"{id}\""));
+        let twice = [answer("1"), answer("1"), answer("2")].join("\n");
+        std::fs::write(project.join(format!("{session}.jsonl")), twice).unwrap();
+        std::fs::write(project.join(format!("{other}.jsonl")), answer("3")).unwrap();
+        std::fs::create_dir_all(folder.join("more")).unwrap();
+        std::fs::write(folder.join("more/agent-b.jsonl"), answer("4")).unwrap();
+        let usage = chat_usage_in(&dir, &[session.into(), other.into()]).unwrap();
+        assert_eq!((usage.all.total(), usage.agents), (35, 14));
+        let unknown = "00000000-17ac-4a73-89a9-50cf76f43d4c";
+        assert_eq!(chat_usage_in(&dir, &[unknown.into(), "../..".into()]), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -83,6 +83,18 @@ impl Usage {
 
     /// Sums up the record the program keeps of an agent, a line for each message.
     pub fn sum(record: &str) -> Option<Self> {
+        let mut answers = Answers::default();
+        answers.read(record);
+        (!answers.0.is_empty()).then(|| answers.sum())
+    }
+}
+
+/// What each answer has taken, by its id.
+#[derive(Default)]
+pub struct Answers(HashMap<String, Usage>);
+
+impl Answers {
+    pub fn read(&mut self, record: &str) {
         #[derive(Deserialize)]
         struct Line {
             message: Message,
@@ -95,17 +107,26 @@ impl Usage {
         let lines = record.lines().filter(|line| line.contains("\"usage\""));
         let lines = lines.filter_map(|line| serde_json::from_str::<Line>(line).ok());
         // An answer takes a line for each of its parts, all with the numbers of the whole.
-        let answers: HashMap<String, Usage> = lines
-            .map(|line| (line.message.id, line.message.usage))
-            .collect();
-        let sum = answers.values().fold(Self::default(), |sum, usage| Self {
+        self.0
+            .extend(lines.map(|line| (line.message.id, line.message.usage)));
+    }
+
+    pub fn sum(&self) -> Usage {
+        self.0.values().fold(Usage::default(), |sum, usage| Usage {
             input: sum.input + usage.input,
             written: sum.written + usage.written,
             read: sum.read + usage.read,
             output: sum.output + usage.output,
-        });
-        (!answers.is_empty()).then_some(sum)
+        })
     }
+}
+
+/// What a whole chat has used.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChatUsage {
+    pub all: Usage,
+    /// The part of it that went to agents.
+    pub agents: u64,
 }
 
 pub fn read(data: &Value) -> Option<TaskUpdate> {

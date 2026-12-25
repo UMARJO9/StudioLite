@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Model;
 use super::images::PreparedImage;
-use super::viewer::{Tab, remove_and_neighbour};
+use super::viewer::Tab;
 use crate::backend::chat::{self, ChatAccess, ChatEffort, ChatEnd, ChatOptions, ChatState};
 use crate::backend::error::AppResult;
 use crate::backend::fs;
@@ -209,7 +209,7 @@ pub struct Chats {
     by_project: HashMap<String, Vec<Chat>>,
     current: Option<String>,
     runtime: HashMap<String, ChatRuntime>,
-    /// Chats shown as tabs, in tab order.
+    /// Chats shown as tabs.
     pub open_ids: Vec<String>,
     next_item: u64,
     /// Projects whose stored chats have been read. Others must not be saved: it would erase them.
@@ -616,10 +616,8 @@ impl Model {
         let Some(index) = self.chats.open_ids.iter().position(|open| open == id) else {
             return;
         };
-        let next = remove_and_neighbour(&mut self.chats.open_ids, index).cloned();
-        if self.viewer.active == Tab::Chat(id.to_string()) {
-            self.viewer.active = next.map_or(Tab::None, Tab::Chat);
-        }
+        self.chats.open_ids.remove(index);
+        self.viewer.leave(&Tab::Chat(id.to_string()));
         if !self.chats.is_running(id) {
             self.close_session(id);
         }

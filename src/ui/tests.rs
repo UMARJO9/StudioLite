@@ -1489,3 +1489,63 @@ fn the_chat_shows_what_is_left_of_the_plan() {
     // It has started anew long ago.
     assert!(window.has(Role::ProgressIndicator, "Неделя: осталось 100 %"));
 }
+
+#[test]
+fn tabs_are_dragged_along_the_strip() {
+    let mut window = Window::open("ui-tab-drag", true, true, Some(&chat("a", MESSAGE)));
+    window.step();
+    for row in ["shop.kt", "gradlew"] {
+        let file = window.harness.get_by_role_and_label(Role::TreeItem, row);
+        file.click();
+        file.click();
+        window.step();
+    }
+    window.click(Role::ListItem, "a");
+    let names = |window: &mut Window| -> Vec<String> {
+        let tabs = window.model().open_tabs();
+        let name = |tab: &Tab| match tab {
+            Tab::File(path) => path.rsplit('/').next().unwrap().to_string(),
+            Tab::Chat(id) => id.clone(),
+            other => format!("{other:?}"),
+        };
+        tabs.iter().map(name).collect()
+    };
+    let rect = |window: &Window, label: &str| {
+        let tab = window.harness.get_by_role_and_label(Role::Tab, label);
+        tab.rect()
+    };
+    assert_eq!(names(&mut window), ["shop.kt", "gradlew", "a"]);
+
+    // A chat may stand before the files. The dragged tab is the selected one.
+    let (chat, shop) = (rect(&window, "a").center(), rect(&window, "shop.kt"));
+    window.click(Role::Tab, "gradlew");
+    window.drag(chat, shop.left_center() + vec2(2.0, 0.0));
+    assert_eq!(names(&mut window), ["a", "shop.kt", "gradlew"]);
+    assert!(window.model().viewer.active == Tab::Chat("a".into()));
+    assert!(rect(&window, "a").left() < rect(&window, "shop.kt").left());
+
+    // Moved a little, it stays where it was.
+    let from = rect(&window, "shop.kt").center();
+    window.drag(from, from + vec2(12.0, 0.0));
+    assert_eq!(names(&mut window), ["a", "shop.kt", "gradlew"]);
+
+    // Escape cancels.
+    let end = rect(&window, "gradlew").right_center();
+    window.harness.drag_at(from);
+    window.harness.step();
+    window.harness.hover_at(end);
+    window.harness.step();
+    window.harness.key_press(Key::Escape);
+    window.harness.step();
+    window.harness.drop_at(end);
+    window.step();
+    assert_eq!(names(&mut window), ["a", "shop.kt", "gradlew"]);
+    window.drag(from, end);
+    assert_eq!(names(&mut window), ["a", "gradlew", "shop.kt"]);
+
+    // The next one in the strip is selected after closing, whatever it is.
+    window.click(Role::Tab, "a");
+    window.click(Role::Button, "Закрыть a");
+    assert!(matches!(&window.model().viewer.active, Tab::File(path) if path.ends_with("gradlew")));
+    assert_eq!(names(&mut window), ["gradlew", "shop.kt"]);
+}

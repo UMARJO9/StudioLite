@@ -63,6 +63,8 @@ pub struct FileTab {
 pub struct Viewer {
     pub files: Vec<FileTab>,
     pub active: Tab,
+    /// All the tabs as the user has arranged them. Those just opened are not here yet.
+    order: Vec<Tab>,
     /// The build output appears when a task starts and can be closed like any other tab.
     pub build_open: bool,
     /// Who wrote each line is not shown.
@@ -70,7 +72,7 @@ pub struct Viewer {
 }
 
 /// Removes `list[index]` and returns what is now next to the gap.
-pub(super) fn remove_and_neighbour<T>(list: &mut Vec<T>, index: usize) -> Option<&T> {
+fn remove_and_neighbour<T>(list: &mut Vec<T>, index: usize) -> Option<&T> {
     list.remove(index);
     list.get(index).or(list.last())
 }
@@ -113,9 +115,19 @@ impl Viewer {
         let Some(index) = self.files.iter().position(|tab| tab.path == path) else {
             return;
         };
-        let next = remove_and_neighbour(&mut self.files, index).map(|tab| tab.path.clone());
-        if self.active == Tab::File(path.to_string()) {
-            self.active = next.map_or(Tab::None, Tab::File);
+        self.files.remove(index);
+        self.leave(&Tab::File(path.to_string()));
+    }
+
+    /// Takes a closed tab out of the order. If it was selected, the one next to it is now.
+    pub(super) fn leave(&mut self, tab: &Tab) {
+        let index = self.order.iter().position(|other| other == tab);
+        let next = match index {
+            Some(index) => remove_and_neighbour(&mut self.order, index),
+            None => self.order.last(),
+        };
+        if self.active == *tab {
+            self.active = next.cloned().unwrap_or_default();
         }
     }
 
@@ -126,6 +138,7 @@ impl Viewer {
 
     pub fn close_build(&mut self) {
         self.build_open = false;
+        self.leave(&Tab::Build);
     }
 
     pub(super) fn reset(&mut self) {
@@ -152,7 +165,7 @@ impl Model {
             .iter()
             .map(|tab| Tab::File(tab.path.clone()));
         let chats = self.chats.open_ids.iter().map(|id| Tab::Chat(id.clone()));
-        build
+        let mut tabs: Vec<Tab> = build
             .into_iter()
             .chain(network)
             .chain(screens)
@@ -160,15 +173,45 @@ impl Model {
             .chain(history)
             .chain(files)
             .chain(chats)
-            .collect()
+            .collect();
+        // What is not in the order yet comes last.
+        let order = &self.viewer.order;
+        let place = |tab: &Tab| order.iter().position(|other| other == tab);
+        tabs.sort_by_key(|tab| place(tab).unwrap_or(usize::MAX));
+        tabs
     }
 
-    /// When the selected tab goes away, falls back to any tab left.
+    /// Moves a tab so that `index` others are before it.
+    pub fn move_tab(&mut self, tab: &Tab, index: usize) {
+        let mut tabs = self.open_tabs();
+        let Some(from) = tabs.iter().position(|other| other == tab) else {
+            return;
+        };
+        let moved = tabs.remove(from);
+        tabs.insert(index.min(tabs.len()), moved);
+        self.viewer.order = tabs;
+        // A place chosen by hand must not go to the next file that is looked at.
+        if let Tab::File(path) = tab
+            && from != index
+        {
+            self.viewer.pin(path);
+        }
+    }
+
+    /// Takes note of the tabs opened and closed. When the selected one goes away, falls back to
+    /// one next to it.
     pub(super) fn keep_active_tab_valid(&mut self) {
         let tabs = self.open_tabs();
-        if !tabs.contains(&self.viewer.active) {
-            self.viewer.active = tabs.last().cloned().unwrap_or_default();
+        let viewer = &mut self.viewer;
+        if !tabs.contains(&viewer.active) {
+            let order = &viewer.order;
+            let at = order.iter().position(|tab| *tab == viewer.active);
+            let (before, after) = order.split_at(at.unwrap_or(order.len()));
+            let mut near = after.iter().chain(before.iter().rev());
+            let next = near.find(|tab| tabs.contains(tab)).or(tabs.last());
+            viewer.active = next.cloned().unwrap_or_default();
         }
+        viewer.order = tabs;
     }
 
     /// `pin: false` (single click) shows the file in the reusable preview tab.
@@ -198,7 +241,15 @@ impl Model {
             reveal: None,
         };
         match self.viewer.files.iter_mut().find(|tab| tab.preview && !pin) {
-            Some(preview) => *preview = tab,
+            Some(preview) => {
+                // The new file takes the place of the former one in the strip too.
+                let former = Tab::File(preview.path.clone());
+                let mut order = self.viewer.order.iter_mut();
+                if let Some(place) = order.find(|tab| **tab == former) {
+                    *place = Tab::File(tab.path.clone());
+                }
+                *preview = tab;
+            }
             None => self.viewer.files.push(tab),
         }
         self.load_file(entry.path.clone());

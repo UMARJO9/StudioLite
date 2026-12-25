@@ -1,10 +1,11 @@
 //! The middle of the window: a strip of tabs and what the selected one shows.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use eframe::egui::{
-    Color32, Id, PointerButton, Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2,
-    scroll_area::ScrollBarVisibility, vec2,
+    Color32, CursorIcon, Galley, Id, Key, PointerButton, Rect, RichText, Role, ScrollArea, Sense,
+    Ui, WidgetInfo, pos2, scroll_area::ScrollBarVisibility, vec2,
 };
 
 use super::chat::ChatView;
@@ -20,6 +21,29 @@ use crate::model::Model;
 use crate::model::viewer::Tab;
 
 const HEIGHT: f32 = 30.0;
+/// Seconds it takes the other tabs to make way for the dragged one.
+const SLIDE: f32 = 0.12;
+/// Closer to an end of the strip than this a dragged tab scrolls it.
+const EDGE: f32 = 28.0;
+
+/// A tab being dragged along the strip.
+struct Drag {
+    id: Id,
+    /// From the left side of the tab to the pointer.
+    grip: f32,
+    /// When it began: the others slide from where they were then.
+    since: f64,
+}
+
+/// Where the dragged tab is and where it would land.
+struct Floating {
+    index: usize,
+    left: f32,
+    width: f32,
+    /// How many others would be before it.
+    slot: usize,
+    since: f64,
+}
 
 #[derive(Default)]
 pub struct Center {
@@ -33,6 +57,7 @@ pub struct Center {
     files: HashMap<String, Selection>,
     /// The tab shown last; a newly selected one is scrolled into view.
     shown: Tab,
+    drag: Option<Drag>,
 }
 
 struct Label {
@@ -43,6 +68,12 @@ struct Label {
     color: Option<Color32>,
     busy: bool,
     preview: bool,
+}
+
+impl Label {
+    fn icon_width(&self) -> f32 {
+        if self.icon.is_some() { 19.0 } else { 0.0 }
+    }
 }
 
 fn labels(model: &Model) -> Vec<Label> {
@@ -193,106 +224,254 @@ impl Center {
             .auto_shrink(false)
             .scroll_bar_visibility(ScrollBarVisibility::AlwaysHidden)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for label in labels(model) {
-                        let active = label.tab == model.viewer.active;
-                        let rect = tab(ui, label, active, &mut todo);
-                        if active && scroll_to_active {
-                            ui.scroll_to_rect(rect, None);
+                let labels = labels(model).into_iter();
+                let tabs: Vec<Measured> = labels
+                    .map(|label| Measured::new(ui, label, &model.viewer.active))
+                    .collect();
+                let total = tabs.iter().map(|tab| tab.width).sum();
+                let (_, all) = ui.allocate_space(vec2(total, HEIGHT));
+                let place = |left: f32, width: f32| {
+                    Rect::from_min_size(pos2(left, all.top()), vec2(width, HEIGHT))
+                };
+                let floating = self.drag(ui, &tabs, all, &mut todo);
+                let mut lifted = None;
+                let mut left = all.left();
+                for (index, tab) in tabs.into_iter().enumerate() {
+                    let mut x = left;
+                    if let Some(floating) = &floating {
+                        if index == floating.index {
+                            lifted = Some((tab, floating.left));
+                            continue;
                         }
+                        // The others leave a gap where the dragged one would land.
+                        let before = index - usize::from(index > floating.index);
+                        if before >= floating.slot {
+                            x += floating.width;
+                        }
+                        let id = tab.id.with(("slide", floating.since.to_bits()));
+                        let shift = x - all.left();
+                        x = all.left() + ui.ctx().animate_value_with_time(id, shift, SLIDE);
                     }
-                });
+                    let rect = place(x, tab.width);
+                    if tab.active && scroll_to_active {
+                        ui.scroll_to_rect(rect, None);
+                    }
+                    left += tab.width;
+                    tab.show(ui, rect, false, &mut todo);
+                }
+                if let Some((tab, left)) = lifted {
+                    let rect = place(left, tab.width);
+                    tab.show(ui, rect, true, &mut todo);
+                }
             });
         if let Some(todo) = todo {
             todo(model);
         }
     }
+
+    /// Follows the tab being dragged. When it is let go, puts it where it was brought.
+    fn drag(
+        &mut self,
+        ui: &Ui,
+        tabs: &[Measured],
+        all: Rect,
+        todo: &mut Action,
+    ) -> Option<Floating> {
+        let ctx = ui.ctx();
+        let (origin, pointer, primary, escape, now) = ui.input(|i| {
+            let pointer = &i.pointer;
+            (
+                pointer.press_origin(),
+                pointer.latest_pos(),
+                pointer.primary_down(),
+                i.key_pressed(Key::Escape),
+                i.time,
+            )
+        });
+        if let (Some(started), Some(origin), true) = (ctx.drag_started_id(), origin, primary) {
+            let mut left = all.left();
+            for tab in tabs {
+                if tab.id == started {
+                    self.drag = Some(Drag {
+                        id: tab.id,
+                        grip: origin.x - left,
+                        since: now,
+                    });
+                    let target = tab.label.tab.clone();
+                    *todo = action(move |model| model.viewer.active = target);
+                }
+                left += tab.width;
+            }
+        }
+        let drag = self.drag.as_ref()?;
+        let index = tabs.iter().position(|tab| tab.id == drag.id);
+        let (Some(index), Some(pointer)) = (index, pointer) else {
+            self.drag = None;
+            return None;
+        };
+        let width = tabs[index].width;
+        let left = (pointer.x - drag.grip).clamp(all.left(), all.right() - width);
+        // It takes the place of a neighbour once it covers half of it.
+        let mut edge = all.left();
+        let others = tabs.iter().filter(|tab| tab.id != drag.id);
+        let slot = others
+            .take_while(|tab| {
+                edge += tab.width;
+                edge - tab.width / 2.0 < left
+            })
+            .count();
+        let floating = Floating {
+            index,
+            left,
+            width,
+            slot,
+            since: drag.since,
+        };
+        if ctx.is_being_dragged(drag.id) {
+            ctx.set_cursor_icon(CursorIcon::Grabbing);
+            let view = ui.clip_rect();
+            let scroll = if pointer.x < view.left() + EDGE {
+                8.0
+            } else if pointer.x > view.right() - EDGE {
+                -8.0
+            } else {
+                0.0
+            };
+            if scroll != 0.0 && all.width() > view.width() {
+                ui.scroll_with_delta(vec2(scroll, 0.0));
+                ctx.request_repaint();
+            }
+            return Some(floating);
+        }
+        let dropped = ctx.drag_stopped_id() == Some(drag.id) && !escape;
+        self.drag = None;
+        ctx.request_repaint();
+        if !dropped {
+            return None;
+        }
+        let tab = tabs[index].label.tab.clone();
+        if slot != index {
+            *todo = action(move |model| model.move_tab(&tab, slot));
+        }
+        Some(floating)
+    }
 }
 
-fn tab(ui: &mut Ui, label: Label, active: bool, todo: &mut Action) -> Rect {
-    let color = match label.color {
-        Some(color) => color,
-        None if active => TEXT_BRIGHT,
-        None => TEXT_DIM,
-    };
-    let mut job = eframe::egui::text::LayoutJob::default();
-    let format = eframe::egui::TextFormat {
-        font_id: theme::sans(12.0),
-        color,
-        // A slanted title marks a preview.
-        italics: label.preview,
-        ..Default::default()
-    };
-    job.append(&label.title, 0.0, format);
-    job.wrap.max_width = 180.0;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let title = ui.painter().layout_job(job);
+/// A tab with what is needed to find its place.
+struct Measured {
+    label: Label,
+    id: Id,
+    title: Arc<Galley>,
+    width: f32,
+    active: bool,
+}
 
-    let icon_width = if label.icon.is_some() { 19.0 } else { 0.0 };
-    let width = 14.0 + icon_width + title.size().x + 28.0;
-    let (_, rect) = ui.allocate_space(vec2(width, HEIGHT));
-    let id = Id::unique(("tab", format!("{:?}", label.tab)));
-    let response = ui.interact(rect, id, Sense::click());
-    response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, &label.title));
-    let hovered = response.contains_pointer();
-    if hovered && !active {
-        ui.painter().rect_filled(rect, 0.0, BG_HOVER);
-    }
-    if active {
-        ui.painter().rect_filled(rect, 0.0, BG);
-        let mark = rect.with_min_y(rect.bottom() - 2.0);
-        ui.painter().rect_filled(mark, 0.0, ACCENT);
-    }
-    ui.painter()
-        .vline(rect.right() - 0.5, rect.y_range(), (1.0, BORDER));
-    let y = rect.center().y;
-    if let Some(icon) = label.icon {
-        icon_or_spinner(
-            ui,
-            pos2(rect.left() + 18.0, y),
-            icon,
-            13.0,
-            TEXT_DIM,
-            label.busy,
-        );
-    }
-    draw_line(ui.painter(), rect.left() + 12.0 + icon_width, y, title);
-
-    let mut close_clicked = false;
-    if active || hovered {
-        let button = Rect::from_center_size(pos2(rect.right() - 14.0, y), vec2(16.0, 16.0));
-        let cross = ui.interact(button, id.with("close"), Sense::click());
-        let name = format!("Закрыть {}", label.title);
-        cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
-        if cross.hovered() {
-            ui.painter().rect_filled(button, 3.0, BG_INPUT);
-        }
-        draw_icon(ui.painter(), button.center(), icons::X, 12.0, TEXT_DIM);
-        let hint = match label.tab {
-            Tab::Build => "Закрыть (откроется снова при следующей сборке)",
-            Tab::Network => "Закрыть и остановить запись",
-            Tab::Screens => "Закрыть и остановить замер",
-            Tab::Mirror => "Закрыть и остановить показ экрана",
-            Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",
-            _ => "Закрыть",
+impl Measured {
+    fn new(ui: &Ui, label: Label, active: &Tab) -> Self {
+        let active = label.tab == *active;
+        let color = match label.color {
+            Some(color) => color,
+            None if active => TEXT_BRIGHT,
+            None => TEXT_DIM,
         };
-        close_clicked = cross.on_hover_text(hint).clicked();
+        let mut job = eframe::egui::text::LayoutJob::default();
+        let format = eframe::egui::TextFormat {
+            font_id: theme::sans(12.0),
+            color,
+            // A slanted title marks a preview.
+            italics: label.preview,
+            ..Default::default()
+        };
+        job.append(&label.title, 0.0, format);
+        job.wrap.max_width = 180.0;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        let title = ui.painter().layout_job(job);
+        Self {
+            id: Id::unique(("tab", format!("{:?}", label.tab))),
+            width: 14.0 + label.icon_width() + title.size().x + 28.0,
+            label,
+            title,
+            active,
+        }
     }
-    let target = label.tab;
-    if close_clicked || response.clicked_by(PointerButton::Middle) {
-        *todo = action(move |model| close(model, &target));
-    } else if response.clicked() {
-        let pin = response.double_clicked();
-        *todo = action(move |model| {
-            if let Tab::File(path) = &target
-                && pin
-            {
-                model.viewer.pin(path);
+
+    /// `lifted` is over the others, under the pointer that drags it.
+    fn show(self, ui: &mut Ui, rect: Rect, lifted: bool, todo: &mut Action) {
+        let Self {
+            label,
+            id,
+            title,
+            active,
+            ..
+        } = self;
+        let icon_width = label.icon_width();
+        let response = ui.interact(rect, id, Sense::click_and_drag());
+        response.widget_info(|| WidgetInfo::selected(Role::Tab, true, active, &label.title));
+        let hovered = response.contains_pointer();
+        if hovered && !active {
+            ui.painter().rect_filled(rect, 0.0, BG_HOVER);
+        }
+        if active {
+            ui.painter().rect_filled(rect, 0.0, BG);
+            let mark = rect.with_min_y(rect.bottom() - 2.0);
+            ui.painter().rect_filled(mark, 0.0, ACCENT);
+        }
+        if lifted {
+            ui.painter()
+                .vline(rect.left() + 0.5, rect.y_range(), (1.0, BORDER_STRONG));
+        }
+        ui.painter()
+            .vline(rect.right() - 0.5, rect.y_range(), (1.0, BORDER));
+        let y = rect.center().y;
+        if let Some(icon) = label.icon {
+            icon_or_spinner(
+                ui,
+                pos2(rect.left() + 18.0, y),
+                icon,
+                13.0,
+                TEXT_DIM,
+                label.busy,
+            );
+        }
+        draw_line(ui.painter(), rect.left() + 12.0 + icon_width, y, title);
+
+        let mut close_clicked = false;
+        if active || hovered {
+            let button = Rect::from_center_size(pos2(rect.right() - 14.0, y), vec2(16.0, 16.0));
+            let cross = ui.interact(button, id.with("close"), Sense::click());
+            let name = format!("Закрыть {}", label.title);
+            cross.widget_info(|| WidgetInfo::labeled(Role::Button, true, &name));
+            if cross.hovered() {
+                ui.painter().rect_filled(button, 3.0, BG_INPUT);
             }
-            model.viewer.active = target;
-        });
+            draw_icon(ui.painter(), button.center(), icons::X, 12.0, TEXT_DIM);
+            let hint = match label.tab {
+                Tab::Build => "Закрыть (откроется снова при следующей сборке)",
+                Tab::Network => "Закрыть и остановить запись",
+                Tab::Screens => "Закрыть и остановить замер",
+                Tab::Mirror => "Закрыть и остановить показ экрана",
+                Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",
+                _ => "Закрыть",
+            };
+            close_clicked = cross.on_hover_text(hint).clicked();
+        }
+        let target = label.tab;
+        if close_clicked || response.clicked_by(PointerButton::Middle) {
+            *todo = action(move |model| close(model, &target));
+        } else if response.clicked() {
+            let pin = response.double_clicked();
+            *todo = action(move |model| {
+                if let Tab::File(path) = &target
+                    && pin
+                {
+                    model.viewer.pin(path);
+                }
+                model.viewer.active = target;
+            });
+        }
+        if !lifted {
+            response.on_hover_text(label.hint);
+        }
     }
-    response.on_hover_text(label.hint);
-    rect
 }

@@ -1,4 +1,4 @@
-//! What is left of the plan and of the chat's memory: a small gauge under the text box and
+//! What is used of the plan and of the chat's memory: a small gauge under the text box and
 //! the details behind it.
 
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -20,29 +20,28 @@ use crate::text::time;
 /// Older numbers are asked for again when the details are opened.
 const FRESH: i64 = 30;
 
-fn color(left: u32) -> Color32 {
-    match left {
-        ..10 => RED,
-        10..25 => ORANGE,
-        _ => ACCENT,
+fn color(used: u32) -> Color32 {
+    match used {
+        ..=75 => ACCENT,
+        76..=90 => ORANGE,
+        _ => RED,
     }
 }
 
-/// A ring that empties as the limit is used up.
-fn ring(painter: &Painter, center: Pos2, left: u32) {
+/// A ring that fills up as the limit is used.
+fn ring(painter: &Painter, center: Pos2, used: u32) {
     const RADIUS: f32 = 6.0;
     const WIDTH: f32 = 2.5;
-    let track = if left == 0 { RED } else { BORDER_STRONG };
-    painter.circle_stroke(center, RADIUS, Stroke::new(WIDTH, track));
-    let steps = (left * 32).div_ceil(100);
+    painter.circle_stroke(center, RADIUS, Stroke::new(WIDTH, BORDER_STRONG));
+    let steps = (used * 32).div_ceil(100);
     if steps > 0 {
-        let end = TAU * left as f32 / 100.0;
+        let end = TAU * used as f32 / 100.0;
         let point = |step: u32| {
             let angle = end * step as f32 / steps as f32 - FRAC_PI_2;
             center + RADIUS * vec2(angle.cos(), angle.sin())
         };
         let points = (0..=steps).map(point).collect();
-        painter.add(Shape::line(points, Stroke::new(WIDTH, color(left))));
+        painter.add(Shape::line(points, Stroke::new(WIDTH, color(used))));
     }
 }
 
@@ -52,30 +51,30 @@ pub fn pill(ui: &mut Ui, model: &mut Model, id: &str, narrow: bool) {
     let memory = model.chats.runtime(id).and_then(|rt| rt.memory.clone());
     let limits = model.chats.limits.clone();
     let wanted = model.chats.get(id).and_then(|chat| chat.model.clone());
-    let used = memory.as_ref().map(|memory| memory.model.clone());
-    let used = wanted.or(used).unwrap_or_default();
-    let tightest = limits.as_ref().and_then(|(l, _)| l.tightest(&used, now));
-    let left = tightest.map(|window| window.left(now));
-    let text = match (tightest, left) {
+    let current = memory.as_ref().map(|memory| memory.model.clone());
+    let current = wanted.or(current).unwrap_or_default();
+    let tightest = limits.as_ref().and_then(|(l, _)| l.tightest(&current, now));
+    let used = tightest.map(|window| window.used(now));
+    let text = match (tightest, used) {
         (
             Some(Window {
                 resets_at: Some(at),
                 ..
             }),
-            Some(0),
+            Some(100),
         ) => {
             format!(
                 "Лимит до {}",
                 time::moment(*at, now).trim_start_matches("в ")
             )
         }
-        (_, Some(0)) => "Лимит исчерпан".to_string(),
-        (_, Some(left)) => format!("Осталось {left} %"),
+        (_, Some(100)) => "Лимит исчерпан".to_string(),
+        (_, Some(used)) => format!("Использовано {used} %"),
         _ => "Лимиты".to_string(),
     };
 
-    let color = match left {
-        Some(0) => RED,
+    let color = match used {
+        Some(100) => RED,
         _ => TEXT,
     };
     let galley = (!narrow).then(|| line(ui, &text, theme::sans(TEXT_SIZE), color, 180.0));
@@ -88,8 +87,8 @@ pub fn pill(ui: &mut Ui, model: &mut Model, id: &str, narrow: bool) {
         ui.painter().rect_filled(rect, 6.0, BG_HOVER);
     }
     let center = pos2(rect.left() + 13.0, rect.center().y);
-    match left {
-        Some(left) => ring(ui.painter(), center, left),
+    match used {
+        Some(used) => ring(ui.painter(), center, used),
         None => draw_icon(ui.painter(), center, icons::GAUGE, 14.0, TEXT_DIM),
     }
     if let Some(galley) = galley {
@@ -97,8 +96,8 @@ pub fn pill(ui: &mut Ui, model: &mut Model, id: &str, narrow: bool) {
     }
     let response = response
         .on_hover_cursor(CursorIcon::PointingHand)
-        .on_hover_text("Сколько осталось до лимитов");
-    if left.is_some() {
+        .on_hover_text("Сколько использовано из лимитов");
+    if used.is_some() {
         // The time goes on, and with it what is written here.
         ui.ctx().request_repaint_after(Duration::from_secs(30));
     }
@@ -153,7 +152,7 @@ fn details(
         ui.add_space(6.0);
     };
     match limits {
-        None if loading => note(ui, "Узнаю, сколько осталось…"),
+        None if loading => note(ui, "Узнаю, сколько использовано…"),
         None => note(
             ui,
             "Пока неизвестно. Нажмите «Обновить» или отправьте сообщение.",
@@ -182,7 +181,7 @@ fn details(
                     ),
                     None => String::new(),
                 };
-                gauge(ui, &window.title, window.left(now), &when);
+                gauge(ui, &window.title, window.used(now), &when);
             }
         }
     }
@@ -191,23 +190,23 @@ fn details(
         ui.add_space(8.0);
         let (used, total) = (tokens(memory.used), tokens(memory.total));
         let text = format!("Занято {used} из {total} токенов");
-        gauge(ui, "Память этого чата", memory.left(), &text);
+        gauge(ui, "Память этого чата", memory.percent(), &text);
     }
 }
 
-fn gauge(ui: &mut Ui, title: &str, left: u32, text: &str) {
+fn gauge(ui: &mut Ui, title: &str, used: u32, text: &str) {
     let height = if text.is_empty() { 36.0 } else { 56.0 };
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let value = match left {
-        0 => "исчерпан".to_string(),
-        left => format!("осталось {left} %"),
+    let value = match used {
+        100 => "исчерпан".to_string(),
+        used => format!("использовано {used} %"),
     };
     response.widget_info(|| {
         WidgetInfo::labeled(Role::ProgressIndicator, true, format!("{title}: {value}"))
     });
     let y = rect.top() + 8.0;
-    let strong = if left < 25 { color(left) } else { TEXT_BRIGHT };
+    let strong = if used > 75 { color(used) } else { TEXT_BRIGHT };
     let value = line(ui, &value, theme::bold(TEXT_SIZE), strong, 140.0);
     let right = rect.right() - value.size().x;
     draw_line(ui.painter(), right, y, value);
@@ -224,10 +223,10 @@ fn gauge(ui: &mut Ui, title: &str, left: u32, text: &str) {
         vec2(rect.width(), 6.0),
     );
     ui.painter().rect_filled(bar, 3.0, BG_INPUT);
-    if left > 0 {
-        let width = (bar.width() * left as f32 / 100.0).max(bar.height());
+    if used > 0 {
+        let width = (bar.width() * used as f32 / 100.0).max(bar.height());
         let full = bar.with_max_x(bar.left() + width);
-        ui.painter().rect_filled(full, 3.0, color(left));
+        ui.painter().rect_filled(full, 3.0, color(used));
     }
     let text = line(ui, text, theme::sans(11.5), TEXT_DIM, rect.width());
     draw_line(ui.painter(), rect.left(), rect.top() + 36.0, text);

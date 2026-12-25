@@ -1483,11 +1483,11 @@ fn the_chat_shows_what_is_left_of_the_plan() {
         "five_hour": {"utilization": 42, "resets_at": null},
         "seven_day": {"utilization": 100, "resets_at": "2020-01-01T00:00:00Z"},
     }}));
-    window.click(Role::Button, "Осталось 58 %");
+    window.click(Role::Button, "Использовано 42 %");
     window.step();
-    assert!(window.has(Role::ProgressIndicator, "5 часов: осталось 58 %"));
+    assert!(window.has(Role::ProgressIndicator, "5 часов: использовано 42 %"));
     // It has started anew long ago.
-    assert!(window.has(Role::ProgressIndicator, "Неделя: осталось 100 %"));
+    assert!(window.has(Role::ProgressIndicator, "Неделя: использовано 0 %"));
 }
 
 #[test]

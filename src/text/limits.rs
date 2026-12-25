@@ -1,4 +1,4 @@
-//! How much of the plan is left, as the chat program tells it.
+//! How much of the plan is used, as the chat program tells it.
 
 use serde_json::Value;
 
@@ -42,12 +42,12 @@ pub struct Memory {
     pub total: u64,
 }
 
-/// Whole percents that are left. `0` only when there is nothing.
-fn left(used: f64) -> u32 {
+/// Whole percents that are used. `100` only when there is nothing left.
+fn percent(used: f64) -> u32 {
     if used >= 100.0 {
-        return 0;
+        return 100;
     }
-    (100.0 - used.max(0.0)).round().max(1.0) as u32
+    used.max(0.0).round().min(99.0) as u32
 }
 
 impl Window {
@@ -68,8 +68,8 @@ impl Window {
         self.resets_at.is_some_and(|at| at <= now)
     }
 
-    pub fn left(&self, now: i64) -> u32 {
-        left(if self.is_over(now) { 0.0 } else { self.used })
+    pub fn used(&self, now: i64) -> u32 {
+        percent(if self.is_over(now) { 0.0 } else { self.used })
     }
 }
 
@@ -83,8 +83,8 @@ impl Memory {
         })
     }
 
-    pub fn left(&self) -> u32 {
-        left(self.used as f64 * 100.0 / self.total as f64)
+    pub fn percent(&self) -> u32 {
+        percent(self.used as f64 * 100.0 / self.total as f64)
     }
 }
 
@@ -144,9 +144,9 @@ impl Limits {
         };
         let windows = self.windows.iter().filter(concerns);
         windows.min_by_key(|w| {
-            let left = w.left(now);
+            let used = w.used(now);
             let later = std::cmp::Reverse(w.resets_at.unwrap_or(0));
-            (left, (left == 0).then_some(later))
+            (std::cmp::Reverse(used), (used == 100).then_some(later))
         })
     }
 }
@@ -169,7 +169,7 @@ mod tests {
     const NOW: i64 = 1_798_200_000;
 
     #[test]
-    fn reads_what_is_left() {
+    fn reads_what_is_used() {
         let window = |used: Value, at: &str| json!({"utilization": used, "resets_at": at});
         let limits = Limits::read(&json!({
             "session": {"total_cost_usd": 0.5},
@@ -192,12 +192,12 @@ mod tests {
         let shown = limits
             .windows
             .iter()
-            .map(|w| (w.title.as_str(), w.left(NOW)));
+            .map(|w| (w.title.as_str(), w.used(NOW)));
         let expected = [
-            ("5 часов", 58),
-            ("Неделя", 70),
-            ("Неделя, Opus", 1),
-            ("Сверх плана", 0),
+            ("5 часов", 42),
+            ("Неделя", 30),
+            ("Неделя, Opus", 99),
+            ("Сверх плана", 100),
         ];
         assert_eq!(shown.collect::<Vec<_>>(), expected);
         assert_eq!(limits.windows[0].resets_at, Some(NOW + 2 * 3600 + 13 * 60));
@@ -206,7 +206,7 @@ mod tests {
         assert_eq!(tightest("claude-sonnet-5", NOW), "5 часов");
         assert_eq!(tightest("claude-opus-5", NOW), "Неделя, Opus");
         // The first one has started anew by then.
-        assert_eq!(limits.windows[0].left(NOW + 3 * 3600), 100);
+        assert_eq!(limits.windows[0].used(NOW + 3 * 3600), 0);
         assert_eq!(tightest("", NOW + 3 * 3600), "Неделя");
     }
 
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn counts_tokens() {
         let answer = json!({"totalTokens": 35_400, "maxTokens": 200_000, "model": "m"});
-        assert_eq!(Memory::read(&answer).unwrap().left(), 82);
+        assert_eq!(Memory::read(&answer).unwrap().percent(), 18);
         let texts = [512, 35_400, 200_000, 1_000_000, 1_250_000].map(tokens);
         assert_eq!(texts, ["512", "35 тыс.", "200 тыс.", "1 млн", "1.2 млн"]);
     }

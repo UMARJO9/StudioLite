@@ -595,7 +595,7 @@ done
         m.wait("limits", |m| m.chats.limits.is_some());
         m.wait("memory", |m| m.chats.runtime("a").unwrap().memory.is_some());
         let (limits, _) = m.chats.limits.clone().unwrap();
-        assert_eq!(limits.windows[0].left(0), 60);
+        assert_eq!(limits.windows[0].used(0), 40);
         assert!(!m.chats.limits_loading());
         // A chat whose program is not running starts it for this.
         m.wait("answer", |m| !m.chats.is_running("a"));

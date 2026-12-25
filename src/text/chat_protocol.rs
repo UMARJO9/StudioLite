@@ -725,10 +725,10 @@ mod tests {
         let [Update::Limits(limits)] = &limits[..] else {
             panic!("{limits:?}");
         };
-        assert_eq!(limits.windows[0].left(0), 60);
+        assert_eq!(limits.windows[0].used(0), 40);
         let memory = json!({"totalTokens": 50, "maxTokens": 200, "model": "m"});
         let memory = answer("memory", "success", memory);
-        assert!(matches!(&memory[..], [Update::Memory(m)] if m.left() == 75));
+        assert!(matches!(&memory[..], [Update::Memory(m)] if m.percent() == 25));
         // An older program does not know these questions.
         assert!(answer("limits", "error", json!(null)).is_empty());
         assert!(answer("memory", "error", json!(null)).is_empty());

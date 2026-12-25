@@ -1748,7 +1748,7 @@ fn the_bar_at_the_top_fits_the_window() {
     window.step();
     let full = ["Экраны", "Чат"].map(|label| width(&window, label));
     let mut compact = 0;
-    for size in [1280.0, 1200.0, 1100.0, 2000.0] {
+    for size in [1280.0, 1200.0, 1100.0, 1000.0, 900.0, 800.0, 2000.0] {
         window.harness.set_size(vec2(size, 800.0));
         window.step();
         let last = window
@@ -1761,4 +1761,39 @@ fn the_bar_at_the_top_fits_the_window() {
     // All the text is back where there is room again.
     assert_eq!(["Экраны", "Чат"].map(|label| width(&window, label)), full);
     assert!(compact > 0);
+
+    // The narrowest window with the most in the bar: long names, every dot, a finished task.
+    let info = window.model().project.info.as_mut().unwrap();
+    info.has_gradlew = true;
+    info.name = "A project with a very long name indeed".into();
+    let model = window.model();
+    model.tasks.target.module = ":application".into();
+    model.tasks.target.flavor = "production".into();
+    model.network.state = crate::model::network::State::On;
+    model.screens.state = crate::model::screens::State::On;
+    let crash = "12-25 10:14:00.123  1  1 E AndroidRuntime: FATAL EXCEPTION: main";
+    model.log_lines(vec![crate::text::logcat::parse(crash).unwrap()]);
+    model.logcat.scope = crate::model::logcat::Scope::All;
+    model.logcat.state = crate::model::logcat::State::On;
+    model.tasks.last = Some(crate::model::tasks::FinishedTask {
+        kind: crate::model::tasks::TaskKind::Build,
+        outcome: crate::model::tasks::Outcome::Success,
+        duration_ms: 754_000,
+    });
+    for size in [1280.0, 1000.0, theme::MIN_WINDOW_SIZE.x] {
+        window.harness.set_size(vec2(size, 800.0));
+        window.step();
+        for (role, label) in [
+            (Role::Button, "Настроить панель"),
+            (Role::Status, "Build: успешно"),
+        ] {
+            let rect = window.harness.get_by_role_and_label(role, label).rect();
+            assert!(rect.right() <= size, "{size} {label}: {rect}");
+        }
+    }
+    // What has gone from the bar is in the menu.
+    assert!(!window.has(Role::Button, "Clean"));
+    window.click(Role::Button, "Выбрать действие");
+    assert!(window.has(Role::MenuItem, "Clean"));
+    assert!(window.has(Role::MenuItem, "Stop Gradle"));
 }

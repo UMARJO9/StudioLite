@@ -22,32 +22,60 @@ pub const HEIGHT: f32 = 40.0;
 /// A press has to move this far to drag a part of the bar. Less is a click.
 const DRAG_START: f32 = 6.0;
 
-/// Parts that lose their text when there is no room for all, in this order.
-const COMPACT: [(Item, &str); 5] = [
-    (Item::Screens, "Экраны"),
-    (Item::Logcat, "Logcat"),
-    (Item::Network, "Сеть"),
-    (Item::Chat, "Чат"),
-    (Item::Project, "Открыть проект"),
-];
-/// Room for what is said of a build.
+/// What is given up, one after another, when there is no room for the whole bar.
+#[derive(Clone, Copy)]
+enum Fold {
+    /// Texts of buttons.
+    Screens,
+    Logcat,
+    Network,
+    Chat,
+    Open,
+    Package,
+    /// Rare tasks move to the menu of the main one.
+    Tasks,
+    Build,
+    /// The name of the project.
+    Name,
+    Target,
+    Device,
+    /// A part of the space between the buttons.
+    Gaps,
+}
+
+const FOLDS: usize = Fold::Gaps as usize + 1;
+const NARROW_GAP: f32 = 3.0;
+/// Room for what is said of a build, when it is there.
 const STATUS: f32 = 150.0;
 
-/// How many of `COMPACT` are to go without text. `used` is the room the parts have taken with
-/// `now` of them so.
-fn fit(ui: &Ui, model: &Model, used: f32, room: f32, now: usize) -> usize {
-    let saved = COMPACT.map(|(item, text)| match model.toolbar.is_shown(item) {
-        true => Button::text_room(ui, text),
-        false => 0.0,
-    });
-    let mut needed = used + saved[..now].iter().sum::<f32>();
-    for (count, saved) in saved.iter().enumerate() {
-        if needed <= room {
-            return count;
-        }
-        needed -= saved;
+/// Makes the bar fit: how much is folded, and what each step saves.
+struct Folds {
+    count: usize,
+    saves: [f32; FOLDS],
+}
+
+impl Folds {
+    /// Whether a part is to be folded. It tells what this saves in either case.
+    fn is(&mut self, fold: Fold, saves: f32) -> bool {
+        self.saves[fold as usize] = saves;
+        self.count > fold as usize
     }
-    COMPACT.len()
+
+    fn text(&mut self, ui: &Ui, fold: Fold, text: &str) -> bool {
+        self.is(fold, Button::text_room(ui, text, f32::INFINITY))
+    }
+
+    /// How much has to be folded, when what is drawn now takes `used`.
+    fn needed(&self, used: f32, room: f32) -> usize {
+        let mut width = used + self.saves[..self.count].iter().sum::<f32>();
+        for (count, saves) in self.saves.iter().enumerate() {
+            if width <= room {
+                return count;
+            }
+            width -= saves;
+        }
+        FOLDS
+    }
 }
 
 /// `history` is whether the list of chats is shown.
@@ -61,23 +89,30 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             let start = ui.cursor().left();
             let fitting = Id::unique("toolbar-compact");
-            let compact: usize = ui.data(|data| data.get_temp(fitting)).unwrap_or(0);
-            let is_compact = |item: Item| COMPACT[..compact].iter().any(|(i, _)| *i == item);
+            let count: usize = ui.data(|data| data.get_temp(fitting)).unwrap_or(0);
+            let mut folds = Folds {
+                count,
+                saves: [0.0; FOLDS],
+            };
+            let gap = ui.spacing().item_spacing.x;
+            if count > Fold::Gaps as usize {
+                ui.spacing_mut().item_spacing.x = NARROW_GAP;
+            }
             let mut places = Vec::new();
             for item in model.toolbar.shown() {
                 let left = ui.cursor().left();
                 match item {
-                    Item::Project => project(ui, model, is_compact(item)),
+                    Item::Project => project(ui, model, &mut folds),
                     Item::Git => git(ui, model),
-                    Item::Device => device_selector(ui, model),
+                    Item::Device => device_selector(ui, model, &mut folds),
                     Item::Mirror => mirror(ui, model),
-                    Item::Target => target(ui, model),
-                    Item::Build => build(ui, model),
-                    Item::Package => package(ui, model),
-                    Item::Chat => chat(ui, model, history, is_compact(item)),
-                    Item::Network => network(ui, model, is_compact(item)),
-                    Item::Logcat => logcat(ui, model, is_compact(item)),
-                    Item::Screens => screens(ui, model, is_compact(item)),
+                    Item::Target => target(ui, model, &mut folds),
+                    Item::Build => build(ui, model, &mut folds),
+                    Item::Package => package(ui, model, &mut folds),
+                    Item::Chat => chat(ui, model, history, &mut folds),
+                    Item::Network => network(ui, model, &mut folds),
+                    Item::Logcat => logcat(ui, model, &mut folds),
+                    Item::Screens => screens(ui, model, &mut folds),
                     Item::Settings => {
                         let settings = Button::icon(icons::SETTINGS, "Настройки путей");
                         let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
@@ -95,12 +130,17 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             rearrange(ui, model, &places);
             customize(ui, model);
             let used = ui.cursor().left() - start;
+            // One after each part and after the button of the bar itself, and one more within
+            // the tasks: everything else is folded by then.
+            let gaps = places.len() + 1 + usize::from(model.toolbar.is_shown(Item::Build));
+            folds.is(Fold::Gaps, gaps as f32 * (gap - NARROW_GAP));
             let has_status = model.tasks.running.is_some() || model.tasks.last.is_some();
             let room = inner.width() - if has_status { STATUS } else { 0.0 };
-            let fits = fit(ui, model, used, room, compact);
-            if fits != compact {
-                ui.data_mut(|data| data.insert_temp(fitting, fits));
+            let needed = folds.needed(used, room);
+            if needed != count {
+                ui.data_mut(|data| data.insert_temp(fitting, needed));
                 ui.ctx().request_discard("the bar has to fit");
+                ui.ctx().request_repaint();
             }
             divider(ui);
             status(ui, model);
@@ -275,16 +315,28 @@ fn divider(ui: &mut Ui) {
         .vline(rect.center().x, rect.y_range(), (1.0, BORDER_STRONG));
 }
 
-fn project(ui: &mut Ui, model: &mut Model, compact: bool) {
-    let open = Button::text("Открыть проект")
-        .compact(compact)
+fn project(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
+    const TITLE: &str = "Открыть проект";
+    let name = model.project.info.as_ref().map(|info| {
+        let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
+        let saves = name.size().x + ui.spacing().item_spacing.x;
+        (name, folds.is(Fold::Name, saves))
+    });
+    let open = Button::text(TITLE)
+        .compact(folds.text(ui, Fold::Open, TITLE))
         .with_icon(icons::FOLDER_OPEN)
         .enabled(!model.project.opening);
-    if open.hint(ui, "Открыть папку Android-проекта").clicked() {
+    let hint = match (&model.project.info, &name) {
+        // Otherwise nothing would tell which one is open.
+        (Some(info), Some((_, true))) => {
+            format!("Открыть папку Android-проекта. Сейчас открыт {}", info.name)
+        }
+        _ => "Открыть папку Android-проекта".into(),
+    };
+    if open.hint(ui, &hint).clicked() {
         model.pick_project();
     }
-    if let Some(info) = &model.project.info {
-        let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
+    if let (Some(info), Some((name, false))) = (&model.project.info, name) {
         ui.label(name).on_hover_text(&info.path);
     }
 }
@@ -385,21 +437,24 @@ fn selector_label(devices: &Devices) -> String {
     }
 }
 
-fn device_selector(ui: &mut Ui, model: &mut Model) {
+fn device_selector(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
+    const MAX: f32 = 190.0;
     let devices = &model.devices;
     let label = selector_label(devices);
     let selected = devices.selected();
+    let compact = folds.is(Fold::Device, Button::text_room(ui, &label, MAX));
     let button = Button::text(&label)
+        .compact(compact)
         .with_icon(selected.map_or(icons::MONITOR_SMARTPHONE, device_icon))
         .busy(selected.is_some_and(|device| devices.is_booting(device)))
         .dot(selected.map(|device| state_color(device.state)))
         .tail(icons::CHEVRON_DOWN)
-        .max_text(190.0)
+        .max_text(MAX)
         .outlined();
-    let hint = devices
-        .error
-        .clone()
-        .unwrap_or("Устройство для запуска".into());
+    let hint = devices.error.clone().unwrap_or(match compact {
+        true => format!("Устройство для запуска: {label}"),
+        false => "Устройство для запуска".into(),
+    });
     let response = button.hint(ui, &hint);
     Popup::from_toggle_button_response(&response)
         .width(330.0)
@@ -558,7 +613,8 @@ fn device_row(ui: &mut Ui, devices: &Devices, device: &Device, todo: &mut Action
 // --- tasks ------------------------------------------------------------------------------------
 
 /// Which module and flavour are built and run.
-fn target(ui: &mut Ui, model: &mut Model) {
+fn target(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
+    const MAX: f32 = 150.0;
     let has_gradle = model.project.info.as_ref().is_some_and(|i| i.has_gradlew);
     if !has_gradle {
         return;
@@ -571,9 +627,10 @@ fn target(ui: &mut Ui, model: &mut Model) {
     };
     let running = model.tasks.running.is_some();
     let button = Button::text(&label)
+        .compact(folds.is(Fold::Target, Button::text_room(ui, &label, MAX)))
         .with_icon(icons::PACKAGE)
         .tail(icons::CHEVRON_DOWN)
-        .max_text(150.0)
+        .max_text(MAX)
         .outlined()
         .enabled(!running);
     let config = model.build_config();
@@ -682,16 +739,32 @@ const MAIN_ACTIONS: [(MainAction, char, &str); 2] = [
     ),
 ];
 
-fn build(ui: &mut Ui, model: &mut Model) {
+const RARE_TASKS: [(TaskKind, char, &str); 2] = [
+    (
+        TaskKind::Clean,
+        icons::ERASER,
+        "Clean — удалить папки build (gradlew clean)",
+    ),
+    (
+        TaskKind::StopDaemon,
+        icons::POWER,
+        "Остановить Gradle daemon и освободить память (gradlew --stop)",
+    ),
+];
+
+fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let current = MAIN_ACTIONS.iter().find(|a| a.0 == model.tasks.main_action);
     let (main_action, icon, hint) = *current.unwrap_or(&MAIN_ACTIONS[1]);
     let kind = main_action.kind();
     let running = model.tasks.running.is_some();
     let mut start = None;
 
-    let gap = std::mem::replace(&mut ui.spacing_mut().item_spacing.x, 1.0);
+    let gap = ui.spacing().item_spacing.x;
+    let aside = folds.is(Fold::Tasks, RARE_TASKS.len() as f32 * (28.0 + gap));
+    ui.spacing_mut().item_spacing.x = 1.0;
     let blocked = model.task_blocked(kind);
     let main = Button::text(kind.title())
+        .compact(folds.text(ui, Fold::Build, kind.title()))
         .with_icon(icon)
         .primary()
         .enabled(blocked.is_none());
@@ -718,6 +791,22 @@ fn build(ui: &mut Ui, model: &mut Model) {
                 start = Some(action.kind());
             }
         }
+        if !aside {
+            return;
+        }
+        ui.separator();
+        for (kind, icon, hint) in RARE_TASKS {
+            let blocked = model.task_blocked(kind);
+            let row = MenuRow {
+                icon: Some(icon),
+                hint: blocked.as_deref().unwrap_or(hint),
+                enabled: blocked.is_none(),
+                ..MenuRow::new(kind.title())
+            };
+            if row.show(ui).clicked() {
+                start = Some(kind);
+            }
+        }
     });
 
     let stopping = model
@@ -735,19 +824,7 @@ fn build(ui: &mut Ui, model: &mut Model) {
     if stop.hint(ui, hint).clicked() {
         model.stop_task();
     }
-    let others = [
-        (
-            TaskKind::Clean,
-            icons::ERASER,
-            "Clean — удалить папки build (gradlew clean)",
-        ),
-        (
-            TaskKind::StopDaemon,
-            icons::POWER,
-            "Остановить Gradle daemon и освободить память (gradlew --stop)",
-        ),
-    ];
-    for (kind, icon, hint) in others {
+    for (kind, icon, hint) in RARE_TASKS.into_iter().filter(|_| !aside) {
         let blocked = model.task_blocked(kind);
         let button = Button::icon(icon, kind.title()).enabled(blocked.is_none());
         if button
@@ -762,10 +839,11 @@ fn build(ui: &mut Ui, model: &mut Model) {
     }
 }
 
-fn package(ui: &mut Ui, model: &mut Model) {
+fn package(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let blocked = model.task_blocked(TaskKind::PackageDebug);
     let button = Button::text("Сборка APK")
-        .with_icon(icons::PACKAGE)
+        .compact(folds.text(ui, Fold::Package, "Сборка APK"))
+        .with_icon(icons::ARROW_DOWN_TO_LINE)
         .tail(icons::CHEVRON_DOWN)
         .outlined()
         .enabled(blocked.is_none());
@@ -801,7 +879,7 @@ fn package(ui: &mut Ui, model: &mut Model) {
     });
 }
 
-fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, compact: bool) {
+fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
     let has_project = model.project.info.is_some();
     let hint = if has_project {
         "Новый чат и история чатов"
@@ -810,7 +888,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, compact: bool) {
     };
     let waiting = model.chats.any_waiting();
     let button = Button::text("Чат")
-        .compact(compact)
+        .compact(folds.text(ui, Fold::Chat, "Чат"))
         .with_icon(icons::ASTERISK)
         .icon_size(18.0)
         .busy(model.chats.any_running() && !waiting)
@@ -841,10 +919,10 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, compact: bool) {
     });
 }
 
-fn network(ui: &mut Ui, model: &mut Model, compact: bool) {
+fn network(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let recording = model.network.state == State::On;
     let button = Button::text("Сеть")
-        .compact(compact)
+        .compact(folds.text(ui, Fold::Network, "Сеть"))
         .with_icon(icons::ACTIVITY)
         .busy(matches!(
             model.network.state,
@@ -876,7 +954,7 @@ fn mirror(ui: &mut Ui, model: &mut Model) {
     }
 }
 
-fn logcat(ui: &mut Ui, model: &mut Model, compact: bool) {
+fn logcat(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let log = &model.logcat;
     let crashed = log.crash().is_some();
     let dot = match log.state {
@@ -886,7 +964,7 @@ fn logcat(ui: &mut Ui, model: &mut Model, compact: bool) {
         _ => Some(YELLOW),
     };
     let button = Button::text("Logcat")
-        .compact(compact)
+        .compact(folds.text(ui, Fold::Logcat, "Logcat"))
         .with_icon(icons::SQUARE_TERMINAL)
         .dot(dot)
         .outlined()
@@ -901,11 +979,11 @@ fn logcat(ui: &mut Ui, model: &mut Model, compact: bool) {
     }
 }
 
-fn screens(ui: &mut Ui, model: &mut Model, compact: bool) {
+fn screens(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     let measuring = model.screens.state != crate::model::screens::State::Off;
     let connected = model.screens.app.is_some();
     let button = Button::text("Экраны")
-        .compact(compact)
+        .compact(folds.text(ui, Fold::Screens, "Экраны"))
         .with_icon(icons::SMARTPHONE)
         .dot(measuring.then_some(if connected { GREEN } else { YELLOW }))
         .outlined()
@@ -948,7 +1026,9 @@ fn status(ui: &mut Ui, model: &mut Model) {
     };
     let time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
     let max_width = ui.available_width() - time.size().x - 32.0;
-    let label = line(ui, &text, theme::sans(12.0), color, max_width);
+    // A letter or two tell nothing; the icon and the time do.
+    let label = if max_width < 30.0 { "" } else { &text };
+    let label = line(ui, label, theme::sans(12.0), color, max_width.max(0.0));
     let size = vec2(label.size().x + time.size().x + 32.0, 28.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Status, true, &text));
@@ -959,7 +1039,10 @@ fn status(ui: &mut Ui, model: &mut Model) {
     }
     let x = draw_line(ui.painter(), rect.left() + 22.0, center.y, label);
     draw_line(ui.painter(), x + 8.0, center.y, time);
-    if response.on_hover_text("Показать вывод сборки").clicked() {
+    if response
+        .on_hover_text(format!("{text}. Показать вывод сборки"))
+        .clicked()
+    {
         model.viewer.show_build();
     }
 }

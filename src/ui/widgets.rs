@@ -136,8 +136,8 @@ impl<'a> Button<'a> {
     }
 
     /// The room a text takes in a button, with the gap after it.
-    pub fn text_room(ui: &Ui, text: &str) -> f32 {
-        let text = line(ui, text, theme::sans(TEXT_SIZE), TEXT, f32::INFINITY);
+    pub fn text_room(ui: &Ui, text: &str, max: f32) -> f32 {
+        let text = line(ui, text, theme::sans(TEXT_SIZE), TEXT, max);
         text.size().x + Self::GAP
     }
 

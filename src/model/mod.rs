@@ -17,6 +17,7 @@ pub mod search;
 pub mod settings;
 pub mod tasks;
 pub mod toasts;
+pub mod toolbar;
 pub mod tree;
 pub mod viewer;
 pub mod wireless;
@@ -107,6 +108,7 @@ pub struct Model {
     pub network: network::Network,
     pub screens: screens::Screens,
     pub mirror: mirror::Mirror,
+    pub toolbar: toolbar::Toolbar,
     pub search: search::Search,
     pub settings_window: settings::Settings,
     pub wireless: wireless::Wireless,
@@ -141,6 +143,7 @@ impl Model {
             network: Default::default(),
             screens: Default::default(),
             mirror: Default::default(),
+            toolbar: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
             wireless: Default::default(),
@@ -152,6 +155,7 @@ impl Model {
     /// Restores the last session.
     pub fn start(&mut self) {
         self.restore_paths();
+        self.restore_toolbar();
         self.restore_device();
         self.restore_main_action();
         self.restore_chat_settings();

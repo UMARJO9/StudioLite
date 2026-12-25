@@ -1280,3 +1280,49 @@ fn what_was_put_aside_is_listed_with_its_files() {
     window.wait("list", |m| m.git.history_log().commits.is_empty());
     assert!(window.model().git.history.selected.is_none());
 }
+
+/// The bar at the top is arranged by the user: parts are hidden, brought back and moved.
+#[test]
+fn the_bar_at_the_top_is_arranged() {
+    use crate::model::toolbar::{ALL, Item};
+
+    let mut window = Window::open("ui-toolbar", true, true, None);
+    assert!(window.has(Role::Button, "Экраны"));
+    window.click(Role::Button, "Настроить панель");
+    window.step();
+    window.click(Role::CheckBox, "Экраны");
+    assert!(!window.has(Role::Button, "Экраны"));
+    assert_eq!(window.model().toolbar.hidden, [Item::Screens]);
+    // The list stays open, and the part is still in it.
+    window.click(Role::CheckBox, "Экраны");
+    assert!(window.has(Role::Button, "Экраны"));
+
+    let centre = |window: &Window, label: &str| {
+        let row = window.harness.get_by_role_and_label(Role::CheckBox, label);
+        row.rect().center()
+    };
+    // The chat goes to the very beginning.
+    let from = centre(&window, "Чат");
+    let to = centre(&window, "Открыть проект и его имя") - vec2(0.0, 10.0);
+    window.drag(from, to);
+    assert_eq!(
+        window.model().toolbar.order[..2],
+        [Item::Chat, Item::Project]
+    );
+    let chat = window.harness.get_by_role_and_label(Role::Button, "Чат");
+    let project = window
+        .harness
+        .get_by_role_and_label(Role::Button, "Открыть проект");
+    assert!(chat.rect().left() < project.rect().left());
+    // And below the last one.
+    let from = centre(&window, "Чат");
+    let to = centre(&window, "Настройки путей") + vec2(0.0, 10.0);
+    window.drag(from, to);
+    assert_eq!(window.model().toolbar.order.last(), Some(&Item::Chat));
+    // A press without a move is not a move.
+    assert!(window.model().toolbar.is_shown(Item::Chat));
+
+    window.click(Role::Button, "Вернуть как было");
+    assert_eq!(window.model().toolbar.order, ALL);
+    assert!(window.model().toolbar.is_default());
+}

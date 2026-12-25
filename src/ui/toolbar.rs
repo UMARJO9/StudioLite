@@ -15,6 +15,7 @@ use crate::model::Model;
 use crate::model::devices::{Devices, boot_stage_text};
 use crate::model::network::State;
 use crate::model::tasks::{MainAction, Outcome, TaskKind};
+use crate::model::toolbar::Item;
 use crate::text::time;
 
 pub const HEIGHT: f32 = 40.0;
@@ -28,24 +29,123 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     let inner = rect.shrink2(vec2(8.0, 0.0));
     area(ui, "toolbar-content", inner, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-            project(ui, model);
-            divider(ui);
-            device_selector(ui, model);
-            mirror(ui, model);
-            target(ui, model);
-            build(ui, model);
-            package(ui, model);
-            chat(ui, model, history);
-            network(ui, model);
-            screens(ui, model);
-            let settings = Button::icon(icons::SETTINGS, "Настройки путей");
-            let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
-            if settings.hint(ui, hint).clicked() {
-                model.open_settings();
+            for item in model.toolbar.shown() {
+                match item {
+                    Item::Project => project(ui, model),
+                    Item::Git => git(ui, model),
+                    Item::Device => device_selector(ui, model),
+                    Item::Mirror => mirror(ui, model),
+                    Item::Target => target(ui, model),
+                    Item::Build => build(ui, model),
+                    Item::Package => package(ui, model),
+                    Item::Chat => chat(ui, model, history),
+                    Item::Network => network(ui, model),
+                    Item::Screens => screens(ui, model),
+                    Item::Settings => {
+                        let settings = Button::icon(icons::SETTINGS, "Настройки путей");
+                        let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
+                        if settings.hint(ui, hint).clicked() {
+                            model.open_settings();
+                        }
+                    }
+                }
             }
+            customize(ui, model);
             divider(ui);
             status(ui, model);
         });
+    });
+}
+
+/// The button and the list for choosing what the bar holds and in which order.
+fn customize(ui: &mut Ui, model: &mut Model) {
+    let button = Button::icon(icons::SLIDERS_HORIZONTAL, "Настроить панель");
+    let hint = "Настроить панель: порядок кнопок и какие из них показывать";
+    let button = button.hint(ui, hint);
+    // Under a name of its own: the button moves as parts come and go, the list stays open.
+    let popup = Popup::menu(&button)
+        .id(eframe::egui::Id::unique("toolbar-customize"))
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    popup.show(|ui| {
+        ui.set_width(270.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let text = "Перетащите строку, чтобы изменить порядок. Галочка — показывать кнопку.";
+        ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
+        ui.add_space(6.0);
+        let order = model.toolbar.order.clone();
+        let mut rows = Vec::new();
+        for item in &order {
+            let size = vec2(ui.available_width(), 28.0);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+            let shown = model.toolbar.is_shown(*item);
+            response
+                .widget_info(|| WidgetInfo::selected(Role::CheckBox, true, shown, item.title()));
+            rows.push((rect, response, shown));
+        }
+        let pointer = ui.input(|i| i.pointer.latest_pos());
+        // Before which row the dragged one would land.
+        let slot = |y: f32| rows.iter().filter(|(rect, ..)| rect.center().y < y).count();
+        let dragged = rows.iter().position(|(_, response, _)| response.dragged());
+        for (index, (rect, response, shown)) in rows.iter().enumerate() {
+            let item = order[index];
+            let painter = ui.painter();
+            if dragged == Some(index) {
+                painter.rect_filled(*rect, 5.0, BG_ACTIVE);
+            } else if dragged.is_none() && response.hovered() {
+                painter.rect_filled(*rect, 5.0, BG_INPUT);
+            }
+            let y = rect.center().y;
+            draw_icon(
+                painter,
+                pos2(rect.left() + 10.0, y),
+                icons::GRIP_VERTICAL,
+                14.0,
+                TEXT_DIM,
+            );
+            let check = Rect::from_center_size(pos2(rect.left() + 32.0, y), vec2(15.0, 15.0));
+            let fill = if *shown { BLUE } else { BG_INPUT };
+            painter.rect_filled(check, 3.0, fill);
+            if *shown {
+                draw_icon(painter, check.center(), icons::CHECK, 12.0, Color32::WHITE);
+            } else {
+                let kind = eframe::egui::StrokeKind::Inside;
+                painter.rect_stroke(check, 3.0, (1.0, BORDER_STRONG), kind);
+            }
+            let color = if *shown { TEXT_BRIGHT } else { TEXT_DIM };
+            let title = line(
+                ui,
+                item.title(),
+                theme::sans(TEXT_SIZE),
+                color,
+                rect.width() - 56.0,
+            );
+            let at = pos2(rect.left() + 48.0, y - title.size().y / 2.0);
+            painter.galley(at, title, color);
+            if response.clicked() {
+                model.show_toolbar_item(item, !shown);
+            }
+            if response.drag_stopped()
+                && let Some(pointer) = pointer
+            {
+                model.move_toolbar_item(index, slot(pointer.y));
+            }
+        }
+        if let (Some(_), Some(pointer)) = (dragged, pointer) {
+            ui.ctx().set_cursor_icon(eframe::egui::CursorIcon::Grabbing);
+            let slot = slot(pointer.y);
+            let y = match rows.get(slot) {
+                Some((rect, ..)) => rect.top(),
+                None => rows.last().map_or(0.0, |(rect, ..)| rect.bottom()),
+            };
+            let across = rows[0].0.x_range();
+            ui.painter().hline(across, y, (2.0, BLUE));
+        }
+        ui.add_space(6.0);
+        let reset = Button::text("Вернуть как было").small().outlined();
+        let reset = reset.enabled(!model.toolbar.is_default());
+        if reset.hint(ui, "Все кнопки в исходном порядке").clicked() {
+            model.reset_toolbar();
+        }
     });
 }
 
@@ -66,7 +166,6 @@ fn project(ui: &mut Ui, model: &mut Model) {
         let name = line(ui, &info.name, theme::bold(TEXT_SIZE), TEXT_BRIGHT, 200.0);
         ui.label(name).on_hover_text(&info.path);
     }
-    git(ui, model);
 }
 
 /// The branches and the way to the graph.

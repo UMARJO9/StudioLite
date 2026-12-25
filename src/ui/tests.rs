@@ -25,6 +25,9 @@ impl Window {
     fn open(name: &str, project: bool, trusted: bool, chats: Option<&str>) -> Self {
         let files = TestModel::new(name);
         let path = files.project("shop");
+        if cfg!(windows) {
+            std::fs::write(files.dir.join("shop").join("gradlew.bat"), "").unwrap();
+        }
         if let Some(chats) = chats {
             files.stored("chats.json", &format!("{{{path:?}: [{chats}]}}"));
         }
@@ -580,7 +583,7 @@ fn the_network_inspector_shows_requests() {
 fn shift_twice_searches_the_project() {
     let mut window = Window::open("ui-search", true, true, None);
     let text = "package shop\n\nclass Basket {\n    val total = 0\n}\n";
-    let folder = window.files.dir.join("shop/src");
+    let folder = window.files.dir.join("shop").join("src");
     std::fs::write(folder.join("Basket.kt"), text).unwrap();
     for i in 0..30 {
         let text = "// see the basket\n".repeat(2);
@@ -1227,6 +1230,8 @@ fn what_was_put_aside_is_listed_with_its_files() {
         assert!(command.status().unwrap().success());
     };
     git(&["init", "-q", "-b", "main"]);
+    // Git for Windows changes the ends of lines otherwise.
+    git(&["config", "core.autocrlf", "false"]);
     git(&["add", "shop.kt"]);
     git(&["commit", "-qm", "First"]);
     std::fs::write(folder.join("shop.kt"), "changed\n").unwrap();
@@ -1513,7 +1518,7 @@ fn tabs_are_dragged_along_the_strip() {
     let names = |window: &mut Window| -> Vec<String> {
         let tabs = window.model().open_tabs();
         let name = |tab: &Tab| match tab {
-            Tab::File(path) => path.rsplit('/').next().unwrap().to_string(),
+            Tab::File(path) => path.rsplit(['/', '\\']).next().unwrap().to_string(),
             Tab::Chat(id) => id.clone(),
             other => format!("{other:?}"),
         };

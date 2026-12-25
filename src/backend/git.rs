@@ -563,6 +563,8 @@ mod tests {
             run_git(&dir, &args).await.unwrap()
         };
         run(&["init", "-q", "-b", "main"]).await;
+        // Git for Windows changes the ends of lines otherwise.
+        run(&["config", "core.autocrlf", "false"]).await;
         std::fs::write(dir.join("a.kt"), "one\n").unwrap();
         run(&["add", "."]).await;
         run(&["commit", "-qm", "first"]).await;

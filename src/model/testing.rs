@@ -1077,22 +1077,28 @@ fn tabs_come_back_after_a_restart() {
     let (a, b) = (m.project("a"), m.project("b"));
     m.stored(
         "chats.json",
-        &format!(r#"{{"{a}": [{}]}}"#, chat_json("c", "null")),
+        &format!("{{{a:?}: [{}]}}", chat_json("c", "null")),
     );
+    let inside = |root: &str, path: &str| {
+        let parts = path
+            .split('/')
+            .fold(PathBuf::from(root), |all, part| all.join(part));
+        parts.to_string_lossy().into_owned()
+    };
     let file = |path: String| FileEntry {
-        name: path.rsplit('/').next().unwrap().into(),
+        name: path.rsplit(['/', '\\']).next().unwrap().into(),
         path,
         is_dir: false,
     };
     std::fs::write(m.dir.join("a/src/gone.kt"), "").unwrap();
     m.open_project(a.clone());
     m.wait("chats", |m| !m.chats.list().is_empty());
-    m.open_file(&file(format!("{a}/a.kt")), true);
-    m.open_file(&file(format!("{a}/src/gone.kt")), true);
+    m.open_file(&file(inside(&a, "a.kt")), true);
+    m.open_file(&file(inside(&a, "src/gone.kt")), true);
     m.open_chat("c");
-    m.open_file(&file(format!("{a}/gradlew")), false);
+    m.open_file(&file(inside(&a, "gradlew")), false);
     m.viewer.show_build();
-    m.viewer.active = Tab::File(format!("{a}/a.kt"));
+    m.viewer.active = Tab::File(inside(&a, "a.kt"));
     m.move_tab(&Tab::Chat("c".into()), 0);
     m.update();
     m.settings.flush();
@@ -1100,8 +1106,8 @@ fn tabs_come_back_after_a_restart() {
 
     let expected = [
         Tab::Chat("c".into()),
-        Tab::File(format!("{a}/a.kt")),
-        Tab::File(format!("{a}/gradlew")),
+        Tab::File(inside(&a, "a.kt")),
+        Tab::File(inside(&a, "gradlew")),
     ];
     // The build is over, and one file is no more.
     m.model = m.another();
@@ -1118,17 +1124,17 @@ fn tabs_come_back_after_a_restart() {
     m.open_project(b.clone());
     m.wait("b", |m| m.project.path() == Some(&b));
     assert_eq!(m.open_tabs(), []);
-    m.open_file(&file(format!("{b}/b.kt")), true);
+    m.open_file(&file(inside(&b, "b.kt")), true);
     m.open_project(a.clone());
     m.wait("a again", |m| m.open_tabs() == expected);
     assert_eq!(m.viewer.active, expected[2]);
     m.open_project(b.clone());
     m.wait("b again", |m| {
-        m.open_tabs() == [Tab::File(format!("{b}/b.kt"))]
+        m.open_tabs() == [Tab::File(inside(&b, "b.kt"))]
     });
 
     // Closed ones do not come back.
-    m.viewer.close_file(&format!("{b}/b.kt"));
+    m.viewer.close_file(&inside(&b, "b.kt"));
     m.update();
     let saved: serde_json::Value = m.setting("openTabs").unwrap();
     assert!(saved.get(&b).is_none() && saved.get(&a).is_some());

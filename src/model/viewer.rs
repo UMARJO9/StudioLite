@@ -55,8 +55,31 @@ pub struct FileTab {
     /// Git has to be asked about the authors, again or for the first time.
     ask_authors: bool,
     asking: bool,
+    /// Brought back from the last session and not read until it is looked at.
+    unread: bool,
     /// Where to go once the file is there: a line and characters in it.
     reveal: Option<(usize, Range<usize>)>,
+}
+
+impl FileTab {
+    pub(super) fn new(path: &str, name: &str, preview: bool) -> Self {
+        Self {
+            path: path.into(),
+            name: name.into(),
+            preview,
+            loading: true,
+            error: None,
+            document: Default::default(),
+            binary: false,
+            truncated: false,
+            size: 0,
+            authors: Authors::Unknown,
+            ask_authors: true,
+            asking: false,
+            unread: false,
+            reveal: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -103,6 +126,28 @@ impl Viewer {
             return Some((line, 0..text.map(|(text, _)| text.chars().count()).sum()));
         }
         Some((line, range))
+    }
+
+    /// Adds a tab whose file will be read when it is selected.
+    pub(super) fn add_unread(&mut self, mut tab: FileTab) {
+        if self.file_mut(&tab.path).is_some() {
+            return;
+        }
+        // There is only one preview.
+        tab.preview &= !self.files.iter().any(|other| other.preview);
+        tab.unread = true;
+        self.files.push(tab);
+    }
+
+    pub(super) fn is_preview(&self, path: &str) -> bool {
+        let mut files = self.files.iter();
+        files.any(|tab| tab.path == path && tab.preview)
+    }
+
+    pub(super) fn arrange_first(&mut self, mut tabs: Vec<Tab>) {
+        self.order.retain(|tab| !tabs.contains(tab));
+        tabs.append(&mut self.order);
+        self.order = tabs;
     }
 
     pub fn pin(&mut self, path: &str) {
@@ -212,6 +257,11 @@ impl Model {
             viewer.active = next.cloned().unwrap_or_default();
         }
         viewer.order = tabs;
+        if let Tab::File(path) = viewer.active.clone()
+            && viewer.file_mut(&path).is_some_and(|tab| tab.unread)
+        {
+            self.load_file(path);
+        }
     }
 
     /// `pin: false` (single click) shows the file in the reusable preview tab.
@@ -225,21 +275,7 @@ impl Model {
             tab.preview &= !pin;
             return;
         }
-        let tab = FileTab {
-            path: entry.path.clone(),
-            name: entry.name.clone(),
-            preview: !pin,
-            loading: true,
-            error: None,
-            document: Default::default(),
-            binary: false,
-            truncated: false,
-            size: 0,
-            authors: Authors::Unknown,
-            ask_authors: true,
-            asking: false,
-            reveal: None,
-        };
+        let tab = FileTab::new(&entry.path, &entry.name, !pin);
         match self.viewer.files.iter_mut().find(|tab| tab.preview && !pin) {
             Some(preview) => {
                 // The new file takes the place of the former one in the strip too.
@@ -337,6 +373,9 @@ impl Model {
         let Some(root) = self.project.path().map(String::from) else {
             return;
         };
+        if let Some(tab) = self.viewer.file_mut(&path) {
+            tab.unread = false;
+        }
         let requested = path.clone();
         let work = async move {
             let file = fs::read_file(root, path).await?;

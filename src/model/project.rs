@@ -119,6 +119,10 @@ impl Model {
 
     pub(super) fn project_opened(&mut self, info: ProjectInfo) {
         let switched = self.project.path() != Some(&info.path);
+        if switched {
+            // Of the project that is being left.
+            self.save_tabs();
+        }
         self.save_setting("lastProject", &info.path);
         self.project.info = Some(info);
         if switched {
@@ -132,6 +136,7 @@ impl Model {
             self.reset_screens();
             self.network.retry_https();
             self.load_chats();
+            self.restore_tabs();
             self.refresh_devices(false);
         }
         self.refresh_project_data();

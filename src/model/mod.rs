@@ -14,6 +14,7 @@ pub mod network;
 pub mod project;
 pub mod screens;
 pub mod search;
+pub mod session;
 pub mod settings;
 pub mod tasks;
 pub mod toasts;
@@ -104,6 +105,7 @@ pub struct Model {
     pub tasks: tasks::Tasks,
     pub console: console::Console,
     pub viewer: viewer::Viewer,
+    session: session::Session,
     pub chats: chats::Chats,
     pub network: network::Network,
     pub screens: screens::Screens,
@@ -139,6 +141,7 @@ impl Model {
             tasks: Default::default(),
             console: Default::default(),
             viewer: Default::default(),
+            session: Default::default(),
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
             screens: Default::default(),
@@ -170,7 +173,9 @@ impl Model {
             apply(self);
         }
         self.toasts.expire(Instant::now());
+        self.finish_restoring();
         self.keep_active_tab_valid();
+        self.save_tabs();
     }
 
     // No timers: data is reloaded when a project opens, when the window regains focus, after a

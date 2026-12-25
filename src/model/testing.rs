@@ -1021,3 +1021,67 @@ esac
     assert_eq!(m.mirror.error.as_deref(), Some("screenrecord: not found"));
     assert!(m.mirror.open);
 }
+
+#[test]
+fn tabs_come_back_after_a_restart() {
+    let mut m = TestModel::new("session");
+    let (a, b) = (m.project("a"), m.project("b"));
+    m.stored(
+        "chats.json",
+        &format!(r#"{{"{a}": [{}]}}"#, chat_json("c", "null")),
+    );
+    let file = |path: String| FileEntry {
+        name: path.rsplit('/').next().unwrap().into(),
+        path,
+        is_dir: false,
+    };
+    std::fs::write(m.dir.join("a/src/gone.kt"), "").unwrap();
+    m.open_project(a.clone());
+    m.wait("chats", |m| !m.chats.list().is_empty());
+    m.open_file(&file(format!("{a}/a.kt")), true);
+    m.open_file(&file(format!("{a}/src/gone.kt")), true);
+    m.open_chat("c");
+    m.open_file(&file(format!("{a}/gradlew")), false);
+    m.viewer.show_build();
+    m.viewer.active = Tab::File(format!("{a}/a.kt"));
+    m.move_tab(&Tab::Chat("c".into()), 0);
+    m.update();
+    m.settings.flush();
+    std::fs::remove_file(m.dir.join("a/src/gone.kt")).unwrap();
+
+    let expected = [
+        Tab::Chat("c".into()),
+        Tab::File(format!("{a}/a.kt")),
+        Tab::File(format!("{a}/gradlew")),
+    ];
+    // The build is over, and one file is no more.
+    m.model = m.another();
+    m.wait("tabs", |m| m.open_tabs() == expected);
+    assert_eq!(m.viewer.active, expected[1]);
+    m.wait("the file", |m| !m.viewer.files[0].loading);
+    assert_eq!(m.viewer.files[0].document.lines.len(), 2);
+    // The other one is read when it is looked at, and is still a preview.
+    assert!(m.viewer.files[1].loading && m.viewer.files[1].preview);
+    m.viewer.active = expected[2].clone();
+    m.wait("the other", |m| !m.viewer.files[1].loading);
+
+    // Every project has its own.
+    m.open_project(b.clone());
+    m.wait("b", |m| m.project.path() == Some(&b));
+    assert_eq!(m.open_tabs(), []);
+    m.open_file(&file(format!("{b}/b.kt")), true);
+    m.open_project(a.clone());
+    m.wait("a again", |m| m.open_tabs() == expected);
+    assert_eq!(m.viewer.active, expected[2]);
+    m.open_project(b.clone());
+    m.wait("b again", |m| {
+        m.open_tabs() == [Tab::File(format!("{b}/b.kt"))]
+    });
+
+    // Closed ones do not come back.
+    m.viewer.close_file(&format!("{b}/b.kt"));
+    m.update();
+    let saved: serde_json::Value = m.setting("openTabs").unwrap();
+    assert!(saved.get(&b).is_none() && saved.get(&a).is_some());
+    assert_eq!(m.toasts(), "");
+}

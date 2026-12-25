@@ -304,6 +304,12 @@ impl Chats {
         self.limits_wanted && recent
     }
 
+    /// Whether the stored chats of the project are still being read.
+    pub(super) fn is_loading(&self) -> bool {
+        let current = self.current.as_ref();
+        current.is_some_and(|project| self.loading.contains(project))
+    }
+
     pub fn is_configured(&self) -> bool {
         self.command_path.is_some()
     }

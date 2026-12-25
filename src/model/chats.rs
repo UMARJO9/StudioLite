@@ -41,6 +41,9 @@ const LIMITS_WAIT: Duration = Duration::from_secs(15);
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// The list of files to mention is read again after this time.
 const FILES_AGE: Duration = Duration::from_secs(10);
+/// The tokens of an agent at work are counted again after this time.
+const COUNT_AGE: Duration = Duration::from_secs(2);
+const COUNT_WAIT: Duration = Duration::from_millis(500);
 /// So much of what a step of an agent has answered is kept.
 const MAX_STEP_CHARS: usize = 600;
 /// So much of the output of a background command is shown, in bytes.
@@ -177,6 +180,8 @@ pub struct Task {
     /// What it does now.
     pub doing: String,
     pub stopping: bool,
+    /// When its tokens were last counted.
+    counted: Option<Instant>,
 }
 
 impl Task {
@@ -1117,25 +1122,23 @@ impl Model {
                     started: Instant::now(),
                     doing: String::new(),
                     stopping: false,
+                    counted: None,
                 });
                 if agent.is_some() {
                     self.chats
                         .tool_result(project, id, &call, |call| call.agent = agent);
                 }
             }
-            TaskUpdate::Progress {
-                id: task,
-                doing,
-                tokens,
-            } => {
-                if let Some(task) = tasks.iter_mut().find(|t| t.id == task) {
-                    task.doing = doing;
-                    if task.kind == Kind::Agent {
-                        let call = task.call.clone();
-                        self.chats.tool_result(project, id, &call, |call| {
-                            chat_tasks::count_tokens(call, tokens);
-                        });
-                    }
+            TaskUpdate::Progress { id: task, doing } => {
+                let Some(task) = tasks.iter_mut().find(|t| t.id == task) else {
+                    return;
+                };
+                task.doing = doing;
+                let recent = task.counted.is_some_and(|at| at.elapsed() < COUNT_AGE);
+                if task.kind == Kind::Agent && !recent {
+                    task.counted = Some(Instant::now());
+                    let (agent, call) = (task.id.clone(), task.call.clone());
+                    self.count_usage(project, id, agent, call, Duration::ZERO);
                 }
             }
             TaskUpdate::Moved(id) => {
@@ -1157,26 +1160,53 @@ impl Model {
                 summary,
                 output,
                 duration_ms,
-                tokens,
             } => {
                 let Some(index) = tasks.iter().position(|task| task.id == ended) else {
                     return;
                 };
                 let task = tasks.remove(index);
-                if task.kind == Kind::Agent {
-                    self.chats.tool_result(project, id, &task.call, |call| {
-                        chat_tasks::count_tokens(call, tokens);
-                    });
-                }
                 self.chats
                     .task_ended(project, id, &task, outcome, &summary, duration_ms);
                 self.chats.save(project);
-                if task.kind == Kind::Command && task.background {
+                if task.kind == Kind::Agent {
+                    // The last lines of the record may still be on their way.
+                    self.count_usage(project, id, ended, task.call, COUNT_WAIT);
+                } else if task.kind == Kind::Command && task.background {
                     self.read_output(project, id, task.call, output);
                 }
                 self.refresh_after_chat(project);
             }
         }
+    }
+
+    /// Finds out what an agent has used. What the program tells about it is only the size of the
+    /// agent's conversation, but it keeps a record of every request.
+    fn count_usage(
+        &mut self,
+        project: &str,
+        id: &str,
+        agent: String,
+        call: String,
+        wait: Duration,
+    ) {
+        let chat = self.chats.find_mut(project, id);
+        let Some(session) = chat.and_then(|chat| chat.session_id.clone()) else {
+            return;
+        };
+        let work = async move {
+            tokio::time::sleep(wait).await;
+            let count = move || chat::agent_usage(&session, &agent);
+            tokio::task::spawn_blocking(count).await.ok().flatten()
+        };
+        let (project, id) = (project.to_string(), id.to_string());
+        self.jobs.spawn(work, move |model, usage| {
+            if usage.is_some() {
+                model
+                    .chats
+                    .tool_result(&project, &id, &call, |call| call.usage = usage);
+                model.chats.save(&project);
+            }
+        });
     }
 
     /// Shows the end of what a command in the background has written.

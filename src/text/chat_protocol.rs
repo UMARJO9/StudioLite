@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::chat_tasks::{self, TaskUpdate};
+use super::chat_tasks::{self, TaskUpdate, Usage};
 use super::diff::Diff;
 use super::limits::{Limits, Memory};
 
@@ -54,9 +54,9 @@ pub struct Item {
     /// Which agent it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
-    /// How many tokens the agent has used.
+    /// What the agent has used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tokens: Option<u64>,
+    pub usage: Option<Usage>,
 }
 
 impl Item {
@@ -74,7 +74,7 @@ impl Item {
             images: Vec::new(),
             steps: Vec::new(),
             agent: None,
-            tokens: None,
+            usage: None,
         }
     }
 }

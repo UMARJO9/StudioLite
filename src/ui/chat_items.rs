@@ -361,6 +361,9 @@ impl ChatView {
         if foldable {
             response = response.on_hover_cursor(CursorIcon::PointingHand);
         }
+        if let Some(usage) = &call.usage {
+            response = response.on_hover_text(chat_tasks::explain(usage));
+        }
         if response.clicked() {
             self.toggle(item.id);
         }

@@ -1854,9 +1854,6 @@ fn agents_and_background_commands_are_seen() {
     window.harness.key_press(Key::Escape);
     window.step();
 
-    let progress = json!({"type": "system", "subtype": "task_progress", "task_id": "a1",
-        "description": "Reading", "usage": {"total_tokens": 45_200}});
-    tell(&mut window, progress);
     // The steps are in the call, and the report after them.
     window.click(Role::DisclosureTriangle, "Агент · reviewer Check the cart");
     assert!(window.has(Role::ListItem, "Чтение Cart.kt"));
@@ -1868,10 +1865,7 @@ fn agents_and_background_commands_are_seen() {
     let agent = window.model().chats.call("a", "t1").unwrap();
     assert_eq!(agent.result.as_deref(), Some("All is well in the cart"));
     assert_eq!(agent.steps.len(), 1);
-    assert_eq!(
-        (agent.tokens, agent.duration_ms),
-        (Some(45_200), Some(9000))
-    );
+    assert_eq!(agent.duration_ms, Some(9000));
 
     // The end of the output of a command is read from its file.
     let output = window.files.dir.join("output");

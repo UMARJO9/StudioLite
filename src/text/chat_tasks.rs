@@ -1,5 +1,8 @@
 //! What the chat's program does aside: agents it has sent and commands left running.
 
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::chat_protocol::{Item, ItemKind};
@@ -43,7 +46,6 @@ pub enum TaskUpdate {
     Progress {
         id: String,
         doing: String,
-        tokens: Option<u64>,
     },
     /// The answer goes on without waiting for it any more.
     Moved(String),
@@ -55,16 +57,60 @@ pub enum TaskUpdate {
         /// Where a command has written to.
         output: String,
         duration_ms: Option<u64>,
-        tokens: Option<u64>,
     },
     /// All that run in the background now.
     Alive(Vec<String>),
 }
 
+/// Tokens of all requests an agent has made. Every request sends the whole conversation, most of
+/// it from the cache.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct Usage {
+    #[serde(default, rename = "input_tokens")]
+    pub input: u64,
+    #[serde(default, rename = "cache_creation_input_tokens")]
+    pub written: u64,
+    #[serde(default, rename = "cache_read_input_tokens")]
+    pub read: u64,
+    #[serde(default, rename = "output_tokens")]
+    pub output: u64,
+}
+
+impl Usage {
+    pub fn total(&self) -> u64 {
+        self.input + self.written + self.read + self.output
+    }
+
+    /// Sums up the record the program keeps of an agent, a line for each message.
+    pub fn sum(record: &str) -> Option<Self> {
+        #[derive(Deserialize)]
+        struct Line {
+            message: Message,
+        }
+        #[derive(Deserialize)]
+        struct Message {
+            id: String,
+            usage: Usage,
+        }
+        let lines = record.lines().filter(|line| line.contains("\"usage\""));
+        let lines = lines.filter_map(|line| serde_json::from_str::<Line>(line).ok());
+        // An answer takes a line for each of its parts, all with the numbers of the whole.
+        let answers: HashMap<String, Usage> = lines
+            .map(|line| (line.message.id, line.message.usage))
+            .collect();
+        let sum = answers.values().fold(Self::default(), |sum, usage| Self {
+            input: sum.input + usage.input,
+            written: sum.written + usage.written,
+            read: sum.read + usage.read,
+            output: sum.output + usage.output,
+        });
+        (!answers.is_empty()).then_some(sum)
+    }
+}
+
 pub fn read(data: &Value) -> Option<TaskUpdate> {
     let text = |key: &str| data[key].as_str().unwrap_or("").to_string();
     let id = text("task_id");
-    let tokens = data["usage"]["total_tokens"].as_u64();
     // The program's own housekeeping is of no interest.
     if data["ambient"] == true || data["skip_transcript"] == true {
         return None;
@@ -90,7 +136,6 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
                 summary if summary.is_empty() => text("description"),
                 summary => summary,
             },
-            tokens,
         },
         "task_updated" if data["patch"]["is_backgrounded"] == true => TaskUpdate::Moved(id),
         "task_notification" => TaskUpdate::Ended {
@@ -105,7 +150,6 @@ pub fn read(data: &Value) -> Option<TaskUpdate> {
             duration_ms: data["duration_ms"]
                 .as_u64()
                 .or(data["usage"]["duration_ms"].as_u64()),
-            tokens,
         },
         "background_tasks_changed" => {
             let tasks = data["tasks"].as_array()?.iter();
@@ -170,11 +214,6 @@ pub fn add_step(call: &mut Item, step: Item) {
     call.steps.drain(..extra);
 }
 
-/// The number at the end may leave out what was counted before, and it must not go down.
-pub fn count_tokens(call: &mut Item, tokens: Option<u64>) {
-    call.tokens = call.tokens.max(tokens);
-}
-
 /// Writes down how the task of a call ended.
 pub fn finish(call: &mut Item, kind: Kind, outcome: Outcome, summary: &str, ms: Option<u64>) {
     call.failed = outcome == Outcome::Failed;
@@ -220,11 +259,10 @@ mod tests {
         own["ambient"] = json!(true);
         assert_eq!(read(&own), None);
         let progress = json!({"subtype": "task_progress", "task_id": "a1",
-            "description": "Reading a.kt", "usage": {"total_tokens": 1200}});
+            "description": "Reading a.kt", "usage": {}});
         let doing = TaskUpdate::Progress {
             id: "a1".into(),
             doing: "Reading a.kt".into(),
-            tokens: Some(1200),
         };
         assert_eq!(read(&progress), Some(doing));
         let ended = json!({"subtype": "task_notification", "task_id": "b1", "status": "failed",
@@ -235,7 +273,6 @@ mod tests {
             summary: "exit code 1".into(),
             output: "/x".into(),
             duration_ms: Some(9012),
-            tokens: None,
         };
         assert_eq!(read(&ended), Some(end));
         let alive = json!({"subtype": "background_tasks_changed", "tasks": [{"task_id": "b1"}]});
@@ -282,6 +319,34 @@ mod tests {
                 .unwrap()
                 .starts_with("Завершено с ошибкой за 9")
         );
+    }
+
+    #[test]
+    fn sums_up_all_requests_of_an_agent() {
+        let line = |id: &str, read: u64| {
+            json!({"type": "assistant", "message": {"id": id, "content": [], "usage": {
+                "input_tokens": 3, "cache_creation_input_tokens": 300, "service_tier": "x",
+                "cache_read_input_tokens": read, "output_tokens": 500}}})
+            .to_string()
+        };
+        let asked = json!({"type": "user", "message": {"content": "about \"usage\""}});
+        let record = [
+            asked.to_string(),
+            line("1", 1000),
+            line("1", 1000),
+            line("2", 2000),
+            "{\"usage\" cut".into(),
+        ];
+        let usage = Usage::sum(&record.join("\n")).unwrap();
+        let expected = Usage {
+            input: 6,
+            written: 600,
+            read: 3000,
+            output: 1000,
+        };
+        assert_eq!(usage, expected);
+        assert_eq!(usage.total(), 4606);
+        assert_eq!(Usage::sum(""), None);
     }
 
     #[test]

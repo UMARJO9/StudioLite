@@ -18,6 +18,7 @@ use crate::backend::fs::project_dir;
 use crate::backend::process::{
     TaskEvent, TaskHandle, TaskOutput, command as new_command, run_streaming_with_input,
 };
+use crate::text::chat_tasks::Usage;
 
 /// The program that is looked for when none is configured.
 const DEFAULT_PROGRAM: &str = "claude";
@@ -390,6 +391,38 @@ fn find_program(configured: &str) -> AppResult<PathBuf> {
     })
 }
 
+/// Where the program keeps its records, with a folder for each project.
+fn records() -> Option<PathBuf> {
+    let own = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
+    let config = own.map(PathBuf::from);
+    let config = config.or_else(|| Some(std::env::home_dir()?.join(".claude")))?;
+    Some(config.join("projects"))
+}
+
+/// What an agent has used so far, by the record of it. None if there is none.
+pub fn agent_usage(session: &str, agent: &str) -> Option<Usage> {
+    usage_in(&records()?, session, agent)
+}
+
+fn usage_in(records: &Path, session: &str, agent: &str) -> Option<Usage> {
+    let plain = agent
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !plain || agent.is_empty() || !is_valid_session_id(session) {
+        return None;
+    }
+    let file = Path::new(session)
+        .join("subagents")
+        .join(format!("agent-{agent}.jsonl"));
+    let projects = std::fs::read_dir(records).ok()?.flatten();
+    let path = projects
+        .map(|project| project.path().join(&file))
+        .find(|path| path.is_file())?;
+    // It may be written right now, in the middle of a letter.
+    let record = std::fs::read(path).ok()?;
+    Usage::sum(&String::from_utf8_lossy(&record))
+}
+
 /// Checks that the program can be found and returns its full path.
 pub fn chat_check(command: &str) -> AppResult<String> {
     Ok(find_program(command)?.to_string_lossy().into_owned())
@@ -475,6 +508,22 @@ pub async fn chat_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_the_record_of_an_agent() {
+        let dir = std::env::temp_dir().join(format!("studiolite-usage-{}", std::process::id()));
+        let session = "bbfff874-17ac-4a73-89a9-50cf76f43d4c";
+        let folder = dir.join("-home-shop").join(session).join("subagents");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(dir.join("-home-other")).unwrap();
+        let line = r#"{"message":{"id":"m","usage":{"input_tokens":3,"output_tokens":4}}}"#;
+        std::fs::write(folder.join("agent-a1.jsonl"), line).unwrap();
+        assert_eq!(usage_in(&dir, session, "a1").unwrap().total(), 7);
+        for (session, agent) in [(session, "a2"), (session, "../a1"), ("../..", "a1")] {
+            assert_eq!(usage_in(&dir, session, agent), None);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn rejects_commands_with_arguments_or_shell_syntax() {

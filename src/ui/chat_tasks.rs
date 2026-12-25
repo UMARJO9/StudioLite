@@ -7,13 +7,14 @@ use super::chat::pill_popup;
 use super::chat_ask::relative;
 use super::chat_items::{seconds, step_icon};
 use super::theme::{self, *};
+use super::viewer::with_spaces;
 use super::widgets::*;
 use super::{diff, icons, markdown};
 use crate::model::Model;
 use crate::model::chats::Task;
 use crate::text::chat_protocol::{Item, ItemKind};
 use crate::text::chat_steps::{plural, step};
-use crate::text::chat_tasks::{self, Kind};
+use crate::text::chat_tasks::{self, Kind, Usage};
 use crate::text::limits::tokens;
 
 const ROW: f32 = 46.0;
@@ -36,9 +37,26 @@ pub fn notes(call: &Item) -> Vec<String> {
     let steps = call.steps.iter();
     let steps = steps.filter(|step| step.kind == ItemKind::Tool).count();
     let steps = (steps > 0).then(|| plural(steps, "шаг", "шага", "шагов"));
-    let used = call.tokens.filter(|count| *count > 0);
+    let used = call.usage.map(|usage| usage.total());
     let used = used.map(|count| format!("{} токенов", tokens(count)));
     steps.into_iter().chain(used).collect()
+}
+
+/// What the tokens of an agent consist of.
+pub fn explain(usage: &Usage) -> String {
+    let count = |count: u64| with_spaces(count as usize);
+    format!(
+        "Потрачено токенов: {}\n\n\
+         Чтение из кеша: {} (стоит намного дешевле остальных)\n\
+         Запись в кеш: {}\n\
+         Новый ввод: {}\n\
+         Ответы агента: {}",
+        count(usage.total()),
+        count(usage.read),
+        count(usage.written),
+        count(usage.input),
+        count(usage.output),
+    )
 }
 
 /// The last thing an agent has done: `Чтение Cart.kt`.
@@ -122,8 +140,8 @@ fn row(ui: &mut Ui, model: &Model, id: &str, task: &Task) -> bool {
     if let Some(call) = call.filter(|_| task.kind == Kind::Agent) {
         about.extend(call.agent.clone());
         about.extend(
-            call.tokens
-                .map(|count| format!("{} токенов", tokens(count))),
+            call.usage
+                .map(|usage| format!("{} токенов", tokens(usage.total()))),
         );
     }
     let title = if task.title.is_empty() {

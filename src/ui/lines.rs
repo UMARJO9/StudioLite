@@ -36,6 +36,16 @@ pub struct Side<'a> {
     pub draw: &'a dyn Fn(&mut Ui, usize, Rect, bool),
 }
 
+/// What can be done with lines besides copying.
+pub struct Actions<'a> {
+    /// The part of a line, in characters, that leads somewhere when clicked.
+    pub link: &'a dyn Fn(usize) -> Option<std::ops::Range<usize>>,
+    /// Follows the link of a line.
+    pub follow: &'a dyn Fn(usize),
+    /// Adds rows to the menu of a line.
+    pub menu: &'a dyn Fn(&mut Ui, usize),
+}
+
 /// Line number and character in it.
 type Position = (usize, usize);
 
@@ -102,6 +112,7 @@ pub struct LineView<'a> {
     /// A line and a character in it to bring into the middle.
     pub scroll_to: Option<(usize, usize)>,
     pub side: Option<Side<'a>>,
+    pub actions: Option<Actions<'a>>,
 }
 
 /// The word around a character, or the single character if it is not part of one.
@@ -169,11 +180,21 @@ impl LineView<'_> {
         let mut scroll = ScrollArea::both()
             .id_salt(self.id)
             .auto_shrink(false)
-            .stick_to_bottom(self.follow)
+            // Staying at the end would undo going to a line.
+            .stick_to_bottom(self.follow && self.scroll_to.is_none())
             .scroll_source(ScrollSource {
                 drag: DragScroll::Never,
                 ..ScrollSource::ALL
             });
+        // What is being read stays in place when lines before it are dropped.
+        let seen = self.id.with("seen");
+        let before: Option<(usize, f32)> = ui.data(|data| data.get_temp(seen));
+        if let Some((first, offset)) = before
+            && lines.first() > first
+        {
+            let gone = (lines.first() - first) as f32 * self.row_height;
+            scroll = scroll.vertical_scroll_offset((offset - gone).max(0.0));
+        }
         if self.scroll_to_end {
             scroll = scroll.vertical_scroll_offset(height);
         }
@@ -204,7 +225,7 @@ impl LineView<'_> {
                 row_height: self.row_height,
             };
             self.handle_input(ui, &geometry, &response, selection);
-            self.menu(&response, lines, selection);
+            self.menu(ui, &geometry, &response, selection);
 
             let first = (viewport.top() / self.row_height).floor().max(0.0) as usize;
             let end = (viewport.bottom() / self.row_height).ceil().max(0.0) as usize;
@@ -231,8 +252,16 @@ impl LineView<'_> {
                 }
             }
         });
-        let bottom = output.state.clamped_offset().y + output.inner_rect.height();
-        bottom >= height - self.row_height
+        let offset = output.state.clamped_offset().y;
+        let at_end = offset + output.inner_rect.height() >= height - self.row_height;
+        ui.data_mut(|data| {
+            if at_end {
+                data.remove::<(usize, f32)>(seen);
+            } else {
+                data.insert_temp(seen, (lines.first(), offset));
+            }
+        });
+        at_end
     }
 
     fn draw_row(
@@ -297,8 +326,12 @@ impl LineView<'_> {
         selection: &mut Selection,
     ) {
         let lines = geometry.lines;
+        let link = self.link_at(ui, geometry, response);
         if response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Text);
+            ui.ctx().set_cursor_icon(match link {
+                Some(_) => CursorIcon::PointingHand,
+                None => CursorIcon::Text,
+            });
         }
         let pointer = response.interact_pointer_pos();
         if response.drag_started_by(PointerButton::Primary) {
@@ -316,7 +349,11 @@ impl LineView<'_> {
             *head = geometry.position(ui, pointer);
             self.scroll_towards(ui, pointer);
         }
-        if response.clicked() {
+        if response.clicked()
+            && let (Some(line), Some(actions)) = (link, &self.actions)
+        {
+            (actions.follow)(line);
+        } else if response.clicked() {
             response.request_focus();
             let at = pointer.map(|pointer| geometry.position(ui, pointer));
             let shift = ui.input(|i| i.modifiers.shift);
@@ -370,6 +407,19 @@ impl LineView<'_> {
         }
     }
 
+    /// The line whose link is under the pointer.
+    fn link_at(&self, ui: &Ui, geometry: &Geometry, response: &Response) -> Option<usize> {
+        let actions = self.actions.as_ref()?;
+        let pointer = response.hover_pos()?;
+        let row = (pointer.y - geometry.rect.top()) / self.row_height;
+        let line = Some(row as usize).filter(|line| *line < geometry.lines.count())?;
+        let link = (actions.link)(line)?;
+        let galley = geometry.galley(ui, line);
+        let x = |at: usize| galley.pos_from_cursor(CCursor::new(at)).left();
+        let at = pointer.x - geometry.text_left;
+        (x(link.start)..x(link.end)).contains(&at).then_some(line)
+    }
+
     /// Scrolls while the pointer is held outside the view.
     fn scroll_towards(&self, ui: &mut Ui, pointer: Pos2) {
         let view = ui.clip_rect();
@@ -384,9 +434,18 @@ impl LineView<'_> {
         }
     }
 
-    fn menu(&self, response: &Response, lines: &dyn Lines, selection: &mut Selection) {
+    fn menu(&self, ui: &Ui, geometry: &Geometry, response: &Response, selection: &mut Selection) {
+        let lines = geometry.lines;
+        // The menu is about the line it was opened on, wherever the pointer goes then.
+        let opened = self.id.with("menu-line");
+        if response.secondary_clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            let line = geometry.position(ui, pointer).0;
+            ui.data_mut(|data| data.insert_temp(opened, line));
+        }
         response.context_menu(|ui| {
-            ui.set_width(170.0);
+            ui.set_width(if self.actions.is_some() { 280.0 } else { 170.0 });
             let copy = MenuRow {
                 enabled: selection.ordered().is_some(),
                 ..MenuRow::new("Копировать")
@@ -400,6 +459,15 @@ impl LineView<'_> {
             if MenuRow::new("Выделить всё").show(ui).clicked() {
                 *selection = Selection::all(lines);
                 ui.close();
+            }
+            let line: Option<usize> = ui.data(|data| data.get_temp(opened));
+            // It may have been dropped from the start by now.
+            let line = line.and_then(|line| line.checked_sub(lines.first()));
+            if let (Some(actions), Some(line)) = (&self.actions, line)
+                && line < lines.count()
+            {
+                ui.separator();
+                (actions.menu)(ui, line);
             }
         });
     }

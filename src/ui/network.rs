@@ -846,6 +846,7 @@ impl NetworkView {
                     scroll_to_end: false,
                     scroll_to: None,
                     side: None,
+                    actions: None,
                 };
                 view.show(ui, document, &mut self.selection);
             }

@@ -22,7 +22,6 @@ const ROW: f32 = 34.0;
 const ROWS: usize = 10;
 /// Files shown before the lines when everything is searched.
 const NAMES_FIRST: usize = 5;
-const MARK: Color32 = Color32::from_rgb(0x6b, 0x55, 0x1c);
 
 /// Notices Shift pressed and released twice in a row with nothing in between.
 #[derive(Default)]

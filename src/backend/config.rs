@@ -98,13 +98,17 @@ impl BuildConfig {
         format!(":{}:{}{}", self.module.trim_matches(':'), action, variant)
     }
 
-    /// `<project>/app/build/outputs`
-    pub fn outputs_dir(&self, project: &Path) -> PathBuf {
-        let folder = self.folder.clone().unwrap_or_else(|| {
+    /// `<project>/app`
+    pub fn module_dir(&self, project: &Path) -> PathBuf {
+        self.folder.clone().unwrap_or_else(|| {
             let parts = self.module.split(':').filter(|s| !s.is_empty());
             parts.fold(project.to_path_buf(), |path, part| path.join(part))
-        });
-        folder.join("build").join("outputs")
+        })
+    }
+
+    /// `<project>/app/build/outputs`
+    pub fn outputs_dir(&self, project: &Path) -> PathBuf {
+        self.module_dir(project).join("build").join("outputs")
     }
 
     /// `…/outputs/apk/demo/debug`

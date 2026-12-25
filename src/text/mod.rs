@@ -20,6 +20,7 @@ pub mod highlight;
 pub mod http;
 pub mod jwt;
 pub mod limits;
+pub mod logcat;
 pub mod markdown;
 pub mod screens;
 pub mod search;

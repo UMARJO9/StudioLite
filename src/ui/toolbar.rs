@@ -22,6 +22,34 @@ pub const HEIGHT: f32 = 40.0;
 /// A press has to move this far to drag a part of the bar. Less is a click.
 const DRAG_START: f32 = 6.0;
 
+/// Parts that lose their text when there is no room for all, in this order.
+const COMPACT: [(Item, &str); 5] = [
+    (Item::Screens, "Экраны"),
+    (Item::Logcat, "Logcat"),
+    (Item::Network, "Сеть"),
+    (Item::Chat, "Чат"),
+    (Item::Project, "Открыть проект"),
+];
+/// Room for what is said of a build.
+const STATUS: f32 = 150.0;
+
+/// How many of `COMPACT` are to go without text. `used` is the room the parts have taken with
+/// `now` of them so.
+fn fit(ui: &Ui, model: &Model, used: f32, room: f32, now: usize) -> usize {
+    let saved = COMPACT.map(|(item, text)| match model.toolbar.is_shown(item) {
+        true => Button::text_room(ui, text),
+        false => 0.0,
+    });
+    let mut needed = used + saved[..now].iter().sum::<f32>();
+    for (count, saved) in saved.iter().enumerate() {
+        if needed <= room {
+            return count;
+        }
+        needed -= saved;
+    }
+    COMPACT.len()
+}
+
 /// `history` is whether the list of chats is shown.
 pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     let rect = ui.max_rect();
@@ -31,20 +59,25 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     let inner = rect.shrink2(vec2(8.0, 0.0));
     area(ui, "toolbar-content", inner, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            let start = ui.cursor().left();
+            let fitting = Id::unique("toolbar-compact");
+            let compact: usize = ui.data(|data| data.get_temp(fitting)).unwrap_or(0);
+            let is_compact = |item: Item| COMPACT[..compact].iter().any(|(i, _)| *i == item);
             let mut places = Vec::new();
             for item in model.toolbar.shown() {
                 let left = ui.cursor().left();
                 match item {
-                    Item::Project => project(ui, model),
+                    Item::Project => project(ui, model, is_compact(item)),
                     Item::Git => git(ui, model),
                     Item::Device => device_selector(ui, model),
                     Item::Mirror => mirror(ui, model),
                     Item::Target => target(ui, model),
                     Item::Build => build(ui, model),
                     Item::Package => package(ui, model),
-                    Item::Chat => chat(ui, model, history),
-                    Item::Network => network(ui, model),
-                    Item::Screens => screens(ui, model),
+                    Item::Chat => chat(ui, model, history, is_compact(item)),
+                    Item::Network => network(ui, model, is_compact(item)),
+                    Item::Logcat => logcat(ui, model, is_compact(item)),
+                    Item::Screens => screens(ui, model, is_compact(item)),
                     Item::Settings => {
                         let settings = Button::icon(icons::SETTINGS, "Настройки путей");
                         let hint = "Настройки: пути к SDK, Java, git (⌘, / Ctrl+,)";
@@ -61,6 +94,14 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             }
             rearrange(ui, model, &places);
             customize(ui, model);
+            let used = ui.cursor().left() - start;
+            let has_status = model.tasks.running.is_some() || model.tasks.last.is_some();
+            let room = inner.width() - if has_status { STATUS } else { 0.0 };
+            let fits = fit(ui, model, used, room, compact);
+            if fits != compact {
+                ui.data_mut(|data| data.insert_temp(fitting, fits));
+                ui.ctx().request_discard("the bar has to fit");
+            }
             divider(ui);
             status(ui, model);
         });
@@ -234,8 +275,9 @@ fn divider(ui: &mut Ui) {
         .vline(rect.center().x, rect.y_range(), (1.0, BORDER_STRONG));
 }
 
-fn project(ui: &mut Ui, model: &mut Model) {
+fn project(ui: &mut Ui, model: &mut Model, compact: bool) {
     let open = Button::text("Открыть проект")
+        .compact(compact)
         .with_icon(icons::FOLDER_OPEN)
         .enabled(!model.project.opening);
     if open.hint(ui, "Открыть папку Android-проекта").clicked() {
@@ -759,7 +801,7 @@ fn package(ui: &mut Ui, model: &mut Model) {
     });
 }
 
-fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
+fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, compact: bool) {
     let has_project = model.project.info.is_some();
     let hint = if has_project {
         "Новый чат и история чатов"
@@ -768,6 +810,7 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     };
     let waiting = model.chats.any_waiting();
     let button = Button::text("Чат")
+        .compact(compact)
         .with_icon(icons::ASTERISK)
         .icon_size(18.0)
         .busy(model.chats.any_running() && !waiting)
@@ -798,9 +841,10 @@ fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool) {
     });
 }
 
-fn network(ui: &mut Ui, model: &mut Model) {
+fn network(ui: &mut Ui, model: &mut Model, compact: bool) {
     let recording = model.network.state == State::On;
     let button = Button::text("Сеть")
+        .compact(compact)
         .with_icon(icons::ACTIVITY)
         .busy(matches!(
             model.network.state,
@@ -832,10 +876,36 @@ fn mirror(ui: &mut Ui, model: &mut Model) {
     }
 }
 
-fn screens(ui: &mut Ui, model: &mut Model) {
+fn logcat(ui: &mut Ui, model: &mut Model, compact: bool) {
+    let log = &model.logcat;
+    let crashed = log.crash().is_some();
+    let dot = match log.state {
+        _ if crashed => Some(RED),
+        crate::model::logcat::State::Off => None,
+        _ if log.connected => Some(GREEN),
+        _ => Some(YELLOW),
+    };
+    let button = Button::text("Logcat")
+        .compact(compact)
+        .with_icon(icons::SQUARE_TERMINAL)
+        .dot(dot)
+        .outlined()
+        .enabled(model.project.info.is_some());
+    let hint = match (model.project.info.is_some(), crashed) {
+        (false, _) => "Сначала откройте проект",
+        (true, true) => "Приложение упало — открыть лог",
+        (true, false) => "Лог приложения с устройства: сообщения, ошибки, падения",
+    };
+    if button.hint(ui, hint).clicked() {
+        model.open_logcat();
+    }
+}
+
+fn screens(ui: &mut Ui, model: &mut Model, compact: bool) {
     let measuring = model.screens.state != crate::model::screens::State::Off;
     let connected = model.screens.app.is_some();
     let button = Button::text("Экраны")
+        .compact(compact)
         .with_icon(icons::SMARTPHONE)
         .dot(measuring.then_some(if connected { GREEN } else { YELLOW }))
         .outlined()

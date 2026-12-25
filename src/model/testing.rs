@@ -1130,3 +1130,187 @@ echo "> Task :app:assembleDebug"
     assert!(m.tasks.progress.known.is_none());
     m.wait("the third", over);
 }
+
+/// A phone whose log is what is written to the file `log`. It goes away while `gone` exists.
+#[cfg(unix)]
+pub fn phone_with_a_log(m: &TestModel, project: &str) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    // These come before the project's own SDK, and a real one must not be touched.
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty());
+    if set("ANDROID_HOME") || set("ANDROID_SDK_ROOT") {
+        return false;
+    }
+    let tools = m.dir.join("sdk/platform-tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let script = r#"#!/bin/sh
+dir="$(dirname "$0")/../.."
+if [ "$1" = devices ]; then echo "PHONE device model:Pixel"; exit; fi
+case "$3" in
+  shell) cat "$dir/processes" ;;
+  logcat)
+    echo "$7" >> "$dir/asked"
+    [ -e "$dir/gone" ] && { echo "device 'PHONE' not found" >&2; exit 1; }
+    tail -n +1 -f "$dir/log" & pid=$!
+    trap "kill $pid" EXIT TERM
+    while [ ! -e "$dir/gone" ] && kill -0 $PPID; do sleep 0.02; done ;;
+esac
+"#;
+    std::fs::write(tools.join("adb"), script).unwrap();
+    std::fs::set_permissions(tools.join("adb"), PermissionsExt::from_mode(0o755)).unwrap();
+    let sdk = format!("sdk.dir={}", m.dir.join("sdk").display());
+    std::fs::write(m.dir.join(project).join("local.properties"), sdk).unwrap();
+    true
+}
+
+#[cfg(unix)]
+#[test]
+fn the_log_of_the_own_application_is_read() {
+    use super::logcat::{Scope, State};
+    use crate::text::logcat::Level;
+    use std::io::Write;
+
+    let mut m = TestModel::new("logcat");
+    let a = m.project("a");
+    if !phone_with_a_log(&m, "a") {
+        return;
+    }
+    std::fs::create_dir_all(m.dir.join("a/app")).unwrap();
+    let script = "applicationId = \"com.shop\"";
+    std::fs::write(m.dir.join("a/app/build.gradle.kts"), script).unwrap();
+    std::fs::write(
+        m.dir.join("processes"),
+        "PID NAME\n10 com.shop.debug\n20 com.other.app\n",
+    )
+    .unwrap();
+    let path = m.dir.join("log");
+    let write = |lines: &[&str]| {
+        let mut file = std::fs::File::options()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .unwrap();
+        for line in lines {
+            writeln!(file, "12-25 10:00:0{line}").unwrap();
+        }
+    };
+    write(&[
+        "0.000  10  10 D Cart: opened",
+        "0.001  20  20 D Other: noise",
+        "0.002   5   5 I ActivityManager: Start proc 30:com.shop.debug:sync/u0a1 for service",
+        "0.003  30  31 W Sync: slow",
+    ]);
+    let rows = |m: &Model| -> Vec<String> {
+        let rows = m.logcat.rows.iter();
+        rows.map(|row| row.text[row.message..].to_string())
+            .collect()
+    };
+
+    m.switch_to(&a);
+    m.trust_project();
+    m.wait("phone", |m| m.devices.selected().is_some());
+    m.open_logcat();
+    m.wait("own lines", |m| {
+        rows(m)
+            == [
+                "opened",
+                "Start proc 30:com.shop.debug:sync/u0a1 for service",
+                "slow",
+            ]
+    });
+    assert_eq!(m.logcat.package, Some(("com.shop".into(), false)));
+    assert!(m.logcat.connected && m.logcat.crash().is_none());
+    assert!(m.logcat.rows[0].text.starts_with("10:00:00.000 D Cart "));
+
+    m.set_log_scope(Scope::All);
+    assert_eq!(m.logcat.rows.len(), 4);
+    assert_eq!(m.logcat.process_of(1), Some("com.other.app"));
+    assert_eq!(m.logcat.applications().len(), 2);
+    m.set_log_scope(Scope::Of("com.other.app".into()));
+    assert_eq!(rows(&m), ["noise"]);
+    m.set_log_scope(Scope::Own);
+    m.set_log_level(Level::Warning);
+    assert_eq!(rows(&m), ["slow"]);
+    m.logcat.query = "nothing".into();
+    m.logcat.apply_query();
+    assert!(m.logcat.rows.is_empty());
+
+    // A crash is noticed whatever is shown, and only of the own application.
+    write(&[
+        "1.000  20  20 E AndroidRuntime: FATAL EXCEPTION: main",
+        "1.000  20  20 E AndroidRuntime: Process: com.other.app, PID: 20",
+        "2.000  10  10 E AndroidRuntime: FATAL EXCEPTION: main",
+        "2.000  10  10 E AndroidRuntime: Process: com.shop.debug, PID: 10",
+        "2.000  10  10 E AndroidRuntime: java.lang.IllegalStateException: empty cart",
+        "2.000  10  10 E AndroidRuntime: \tat com.shop.A.run(a.kt:1)",
+        "3.000  20  20 E AndroidRuntime: FATAL EXCEPTION: main",
+    ]);
+    m.wait("crash", |m| {
+        m.logcat.crash().is_some_and(|crash| crash.lines.len() == 4)
+    });
+    let crash = m.logcat.crash().unwrap();
+    assert_eq!(crash.cause(), "java.lang.IllegalStateException: empty cart");
+    let row = m.logcat.row_of_crash().unwrap();
+    assert_eq!(rows(&m)[row], "FATAL EXCEPTION: main");
+    assert!(m.logcat.rows[row].is_head() && !m.logcat.rows[row + 1].is_head());
+    // Any line of a message brings all of it.
+    m.logcat.query = "tag:androidruntime cart".into();
+    m.logcat.apply_query();
+    assert_eq!(m.logcat.rows.len(), 4);
+    m.logcat.dismiss_crash();
+    assert!(m.logcat.crash().is_none());
+    m.logcat.query.clear();
+    m.logcat.apply_query();
+
+    // The cable is pulled out and put back: nothing is lost or repeated.
+    let before = rows(&m).len();
+    std::fs::write(m.dir.join("gone"), "").unwrap();
+    m.wait("lost", |m| !m.logcat.connected);
+    write(&["3.000  10  10 I Cart: back"]);
+    std::fs::remove_file(m.dir.join("gone")).unwrap();
+    // Unlike a phone, this one writes everything again.
+    let time = "12-25 10:00:03.000";
+    m.wait("back", |m| rows(m).last().is_some_and(|row| row == "back"));
+    let asked = std::fs::read_to_string(m.dir.join("asked")).unwrap();
+    assert_eq!(asked.lines().next(), Some("5000"));
+    assert_eq!(asked.lines().last(), Some(time));
+    assert!(rows(&m).len() > before);
+
+    m.logcat.clear();
+    assert!(m.logcat.is_empty());
+    m.stop_logcat();
+    m.refresh_devices(false);
+    m.wait("devices", |m| !m.devices.loading);
+    assert_eq!(m.logcat.state, State::Off);
+    m.resume_logcat();
+    m.wait("again", |m| m.logcat.connected);
+    m.close_logcat();
+    assert!(!m.logcat.open && m.logcat.state == State::Off);
+    assert_eq!(m.toasts(), "");
+    // The level chosen by hand, not the one a crash was shown with.
+    let saved = m.another();
+    assert_eq!(saved.logcat.level, Level::Warning);
+}
+
+#[test]
+fn old_messages_of_the_log_are_forgotten() {
+    use super::logcat::Scope;
+    let mut m = TestModel::new("logcat-old");
+    m.logcat.scope = Scope::All;
+    let line = |number: usize| crate::text::logcat::Line {
+        time: format!("12-25 10:00:00.{number:06}"),
+        pid: 1,
+        tid: 1,
+        level: Default::default(),
+        tag: "Tag".into(),
+        text: format!("message {number}"),
+    };
+    let started = Instant::now();
+    m.log_lines((0..60_000).map(line).collect());
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!((m.logcat.rows.len(), m.logcat.dropped), (50_000, 10_000));
+    assert!(m.logcat.rows[0].text.ends_with("message 10000"));
+    assert_eq!(m.logcat.tag_of(0), Some("Tag"));
+    m.logcat.query = "59999".into();
+    m.logcat.apply_query();
+    assert_eq!((m.logcat.rows.len(), m.logcat.dropped), (1, 0));
+}

@@ -250,6 +250,7 @@ impl HistoryView {
                         width: columns[0] + columns[1] + 18.0,
                         draw: &draw,
                     }),
+                    actions: None,
                 };
                 view.show(ui, patch, &mut self.selection);
             }

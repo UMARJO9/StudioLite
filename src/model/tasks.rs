@@ -182,6 +182,7 @@ impl Model {
         }
         // Not saved: it is a guess, and the user has not chosen anything.
         self.tasks.target = target;
+        self.find_package();
     }
 
     pub fn select_target(&mut self, module: &str, flavor: &str) {
@@ -208,6 +209,7 @@ impl Model {
         // HTTPS is made readable in the module that is run, and the helper is added to it.
         self.check_trust();
         self.check_helper();
+        self.find_package();
     }
 
     /// What Gradle is asked to build.
@@ -438,6 +440,7 @@ impl Model {
         // The build may have changed generated or tracked files, and Run may have booted a device.
         self.refresh_git_status();
         self.refresh_tree();
+        self.find_package();
         self.refresh_devices(false);
     }
 

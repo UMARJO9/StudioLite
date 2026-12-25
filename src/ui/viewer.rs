@@ -282,6 +282,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, selection: &mut Selection) {
                 scroll_to_end: false,
                 scroll_to: reveal.map(|(line, range)| (line, range.end)),
                 side,
+                actions: None,
             };
             view.show(ui, tab.document.as_ref(), selection);
         }

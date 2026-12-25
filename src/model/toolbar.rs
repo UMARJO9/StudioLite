@@ -18,12 +18,13 @@ pub enum Item {
     Package,
     Chat,
     Network,
+    Logcat,
     Screens,
     Settings,
 }
 
 /// In the order they have until the user changes it.
-pub const ALL: [Item; 11] = [
+pub const ALL: [Item; 12] = [
     Item::Project,
     Item::Git,
     Item::Device,
@@ -33,6 +34,7 @@ pub const ALL: [Item; 11] = [
     Item::Package,
     Item::Chat,
     Item::Network,
+    Item::Logcat,
     Item::Screens,
     Item::Settings,
 ];
@@ -49,6 +51,7 @@ impl Item {
             Self::Package => "Сборка APK и AAB",
             Self::Chat => "Чат",
             Self::Network => "Сеть",
+            Self::Logcat => "Logcat",
             Self::Screens => "Экраны",
             Self::Settings => "Настройки путей",
         }
@@ -233,6 +236,7 @@ mod tests {
         let expected = [
             Item::Chat,
             Item::Network,
+            Item::Logcat,
             Item::Screens,
             Item::Settings,
             Item::Device,
@@ -245,7 +249,7 @@ mod tests {
         ];
         assert_eq!(bar.order, expected);
         assert_eq!(bar.hidden, [Item::Chat]);
-        assert_eq!(bar.shown().len(), 10);
+        assert_eq!(bar.shown().len(), 11);
         assert!(Toolbar::restore(Saved::default()).is_default());
     }
 
@@ -274,7 +278,7 @@ mod tests {
         let mut m = TestModel::new("toolbar");
         m.show_toolbar_item(Item::Screens, false);
         m.show_toolbar_item(Item::Screens, false);
-        m.move_toolbar_item(10, 0);
+        m.move_toolbar_item(ALL.len() - 1, 0);
         m.settings.flush();
         let mut again = m.another();
         again.start();

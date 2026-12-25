@@ -21,7 +21,7 @@ pub struct Module {
 }
 
 /// The module's build script. It may be called differently, for example `app.gradle.kts`.
-fn build_script(folder: &Path) -> Option<String> {
+pub(super) fn build_script(folder: &Path) -> Option<String> {
     let usual = ["build.gradle.kts", "build.gradle"];
     let usual = usual.iter().map(|name| folder.join(name));
     let name = folder.file_name()?.to_string_lossy();

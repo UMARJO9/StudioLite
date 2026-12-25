@@ -11,6 +11,7 @@ mod graph;
 mod history;
 mod icons;
 mod lines;
+mod logcat;
 mod markdown;
 mod mirror;
 mod network;

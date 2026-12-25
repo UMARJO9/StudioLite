@@ -9,6 +9,7 @@ pub mod devices;
 pub mod git;
 mod har;
 pub mod images;
+pub mod logcat;
 pub mod mirror;
 pub mod network;
 pub mod project;
@@ -109,6 +110,7 @@ pub struct Model {
     pub chats: chats::Chats,
     pub network: network::Network,
     pub screens: screens::Screens,
+    pub logcat: logcat::Logcat,
     pub mirror: mirror::Mirror,
     pub toolbar: toolbar::Toolbar,
     pub search: search::Search,
@@ -145,6 +147,7 @@ impl Model {
             chats: chats::Chats::new(JsonFile::new(data_dir.join("chats.json"))),
             network: Default::default(),
             screens: Default::default(),
+            logcat: Default::default(),
             mirror: Default::default(),
             toolbar: Default::default(),
             search: Default::default(),
@@ -160,6 +163,7 @@ impl Model {
         self.restore_paths();
         self.restore_toolbar();
         self.restore_network();
+        self.restore_logcat();
         self.restore_device();
         self.restore_main_action();
         self.restore_chat_settings();
@@ -207,6 +211,7 @@ impl Model {
         self.shutdown_network();
         self.stop_screens();
         self.stop_mirror();
+        self.end_logcat();
         self.close_wireless();
         self.save_interrupted_answers();
         self.settings.flush();

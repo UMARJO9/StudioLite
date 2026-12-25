@@ -18,6 +18,8 @@ pub enum Tab {
     Build,
     /// The network inspector.
     Network,
+    /// The log of the device.
+    Logcat,
     /// The screens of the application being measured.
     Screens,
     /// The screen of the device, live.
@@ -201,6 +203,7 @@ impl Model {
     pub fn open_tabs(&self) -> Vec<Tab> {
         let build = self.viewer.build_open.then_some(Tab::Build);
         let network = self.network.open.then_some(Tab::Network);
+        let logcat = self.logcat.open.then_some(Tab::Logcat);
         let screens = self.screens.open.then_some(Tab::Screens);
         let mirror = self.mirror.open.then_some(Tab::Mirror);
         let history = self.git.history.open.then_some(Tab::History);
@@ -213,6 +216,7 @@ impl Model {
         let mut tabs: Vec<Tab> = build
             .into_iter()
             .chain(network)
+            .chain(logcat)
             .chain(screens)
             .chain(mirror)
             .chain(history)

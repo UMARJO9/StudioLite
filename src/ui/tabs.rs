@@ -11,6 +11,7 @@ use eframe::egui::{
 use super::chat::ChatView;
 use super::history::HistoryView;
 use super::lines::Selection;
+use super::logcat::LogcatView;
 use super::mirror::MirrorView;
 use super::network::NetworkView;
 use super::screens::ScreensView;
@@ -52,6 +53,7 @@ pub struct Center {
     network: NetworkView,
     history: HistoryView,
     screens: ScreensView,
+    logcat: LogcatView,
     mirror: MirrorView,
     /// Selected text by file path.
     files: HashMap<String, Selection>,
@@ -99,6 +101,15 @@ fn labels(model: &Model) -> Vec<Label> {
                 icon: Some(icons::ACTIVITY),
                 color: None,
                 busy: false,
+                preview: false,
+                tab,
+            },
+            Tab::Logcat => Label {
+                title: "Logcat".into(),
+                hint: "Лог устройства".into(),
+                icon: Some(icons::SQUARE_TERMINAL),
+                color: model.logcat.crash().map(|_| RED),
+                busy: model.logcat.state == crate::model::logcat::State::Starting,
                 preview: false,
                 tab,
             },
@@ -179,6 +190,7 @@ fn close(model: &mut Model, tab: &Tab) {
         Tab::Build => model.viewer.close_build(),
         Tab::Network => model.close_network(),
         Tab::History => model.close_history(),
+        Tab::Logcat => model.close_logcat(),
         Tab::Screens => model.close_screens(),
         Tab::Mirror => model.close_mirror(),
         Tab::File(path) => model.viewer.close_file(path),
@@ -207,6 +219,7 @@ impl Center {
             Tab::Build => self.console.show(ui, model),
             Tab::Network => self.network.show(ui, model),
             Tab::History => self.history.show(ui, model),
+            Tab::Logcat => self.logcat.show(ui, model),
             Tab::Screens => self.screens.show(ui, model),
             Tab::Mirror => self.mirror.show(ui, model),
             Tab::File(path) => {
@@ -452,6 +465,7 @@ impl Measured {
             let hint = match label.tab {
                 Tab::Build => "Закрыть (откроется снова при следующей сборке)",
                 Tab::Network => "Закрыть и остановить запись",
+                Tab::Logcat => "Закрыть и остановить чтение",
                 Tab::Screens => "Закрыть и остановить замер",
                 Tab::Mirror => "Закрыть и остановить показ экрана",
                 Tab::Chat(_) => "Закрыть вкладку (чат останется в списке)",

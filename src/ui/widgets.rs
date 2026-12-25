@@ -89,9 +89,12 @@ pub struct Button<'a> {
     color: Option<Color32>,
     max_text: f32,
     dot: Option<Color32>,
+    compact: bool,
 }
 
 impl<'a> Button<'a> {
+    const GAP: f32 = 6.0;
+
     pub fn text(text: &'a str) -> Self {
         Self {
             icon: None,
@@ -108,6 +111,7 @@ impl<'a> Button<'a> {
             color: None,
             max_text: f32::INFINITY,
             dot: None,
+            compact: false,
         }
     }
 
@@ -123,6 +127,18 @@ impl<'a> Button<'a> {
     pub fn with_icon(mut self, icon: char) -> Self {
         self.icon = Some(icon);
         self
+    }
+
+    /// Leaves the text out, all but its meaning for a screen reader. Saves `text_room`.
+    pub fn compact(mut self, compact: bool) -> Self {
+        self.compact = compact;
+        self
+    }
+
+    /// The room a text takes in a button, with the gap after it.
+    pub fn text_room(ui: &Ui, text: &str) -> f32 {
+        let text = line(ui, text, theme::sans(TEXT_SIZE), TEXT, f32::INFINITY);
+        text.size().x + Self::GAP
     }
 
     pub fn icon_size(mut self, size: f32) -> Self {
@@ -202,10 +218,11 @@ impl<'a> Button<'a> {
             (!text.is_empty()).then(|| line(ui, text, theme::sans(font_size), color, self.max_text))
         };
         // Laid out in a placeholder colour: the real one depends on hovering.
-        let text = galley(self.text, Color32::PLACEHOLDER);
+        let text = if self.compact { "" } else { self.text };
+        let text = galley(text, Color32::PLACEHOLDER);
         let detail = galley(self.detail, TEXT_DIM);
 
-        const GAP: f32 = 6.0;
+        const GAP: f32 = Button::GAP;
         let parts = [
             self.icon.map(|_| self.icon_size),
             text.as_ref().map(|g| g.size().x),

@@ -502,7 +502,7 @@ fn is_valid_application_id(id: &str) -> bool {
 }
 
 /// Reads `applicationId` from the metadata AGP writes next to the APK.
-fn read_application_id(project: &Path, config: &BuildConfig) -> AppResult<String> {
+pub(super) fn read_application_id(project: &Path, config: &BuildConfig) -> AppResult<String> {
     let path = config.output_metadata_path(project);
     let text = std::fs::read_to_string(&path).map_err(|e| {
         AppError::Gradle(format!(

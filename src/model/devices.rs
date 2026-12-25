@@ -100,6 +100,7 @@ impl Model {
         self.save_setting("selectedDevice", &selection);
         self.devices.selection = Some(selection);
         self.devices.chosen = true;
+        self.follow_logcat();
     }
 
     /// The SDK a project points at is run to list devices, so only a trusted project has a say.
@@ -131,6 +132,7 @@ impl Model {
                         model.devices.error = None;
                         model.devices.show(list);
                         model.restore_redirected();
+                        model.follow_logcat();
                     }
                     Err(e) => {
                         model.devices.list.clear();

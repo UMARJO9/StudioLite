@@ -134,6 +134,7 @@ impl Model {
             self.network.trust = None;
             self.load_rules();
             self.reset_screens();
+            self.reset_logcat();
             self.network.retry_https();
             self.load_chats();
             self.restore_tabs();

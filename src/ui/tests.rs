@@ -1621,3 +1621,144 @@ fn a_long_list_of_models_scrolls() {
     assert!(effort.top() - title.bottom() < 340.0);
     assert!(title.bottom() < chosen.top() && chosen.bottom() < effort.top());
 }
+
+#[test]
+fn the_log_leads_to_the_code_and_to_the_chat() {
+    let mut window = Window::open("ui-logcat", true, true, Some(&chat("a", MESSAGE)));
+    window.click(Role::Button, "Logcat");
+    assert!(window.has(Role::Tab, "Logcat"));
+    window.wait("files", |m| !m.chats.files.is_empty());
+    let lines = [
+        ("D Cart", "opened"),
+        ("E AndroidRuntime", "FATAL EXCEPTION: main"),
+        ("E AndroidRuntime", "Process: com.shop, PID: 1"),
+        ("E AndroidRuntime", "java.lang.IllegalStateException: empty"),
+        ("E AndroidRuntime", "    at com.shop.Shop.run(shop.kt:1)"),
+    ];
+    let lines = lines.map(|(tag, text)| {
+        let raw = format!("12-25 10:14:00.123  1  1 {tag}: {text}");
+        crate::text::logcat::parse(&raw).unwrap()
+    });
+    window.model().log_lines(lines.to_vec());
+    window.step();
+    assert!(window.has(Role::Document, "Лог"));
+    assert!(window.has(Role::Alert, "com.shop упало в 10:14:00"));
+
+    window.click(Role::Button, "shop.kt:1");
+    window.wait("file", |m| m.viewer.active_file().is_some());
+    window.click(Role::Tab, "Logcat");
+
+    // The place in the trace is a link of its own.
+    let list = window
+        .harness
+        .get_by_role_and_label(Role::Document, "Лог")
+        .rect();
+    let trace = "    at com.shop.Shop.run(".len() as f32;
+    let x = list.left() + crate::ui::logcat::PROCESS + 10.0 + (37.0 + trace + 3.0) * 7.2;
+    let at = eframe::egui::pos2(x, list.top() + 4.5 * 18.0);
+    window.harness.hover_at(at);
+    window.step();
+    window.harness.drag_at(at);
+    window.harness.drop_at(at);
+    window.step();
+    assert!(window.model().viewer.active_file().is_some());
+    window.click(Role::Tab, "Logcat");
+
+    window.click(Role::Button, "Verbose");
+    window.click(Role::MenuItem, "Error");
+    assert!(window.has(Role::Button, "Error"));
+    assert_eq!(window.model().logcat.rows.len(), 4);
+
+    window.click(Role::Button, "Спросить в чате");
+    let Tab::Chat(id) = window.model().viewer.active.clone() else {
+        panic!("no chat");
+    };
+    let draft = &window.model().chats.runtime(&id).unwrap().draft;
+    assert!(draft.starts_with("Приложение упало."));
+    assert!(
+        draft.contains("IllegalStateException: empty\n    at com.shop.Shop.run(shop.kt:1)\n```")
+    );
+    // It is for the user to send it.
+    assert!(!window.model().chats.is_running(&id));
+
+    window.click(Role::Tab, "Logcat");
+    window.click(Role::Button, "Скрыть сообщение о падении");
+    assert!(!window.has(Role::Alert, "com.shop упало в 10:14:00"));
+    window.click(Role::Button, "Закрыть Logcat");
+    assert!(!window.has(Role::Tab, "Logcat"));
+}
+
+#[test]
+fn a_crash_stays_in_place_while_the_log_goes_on() {
+    let mut window = Window::open("ui-logcat-place", true, true, None);
+    window.click(Role::Button, "Logcat");
+    window.wait("files", |m| !m.chats.files.is_empty());
+    let line = |number: usize, tag: &str, text: &str| {
+        let raw = format!("12-25 10:14:00.{number:06}  1  1 {tag}: {text}");
+        crate::text::logcat::parse(&raw).unwrap()
+    };
+    let noise = |range: std::ops::Range<usize>| -> Vec<_> {
+        // Every one of another moment, or they would be parts of one message.
+        range
+            .map(|n| line(n, ["D A", "D B"][n % 2], "text"))
+            .collect()
+    };
+    let mut lines = noise(0..30_000);
+    for text in [
+        "FATAL EXCEPTION: main",
+        "Process: com.shop, PID: 1",
+        "    at com.shop.Shop.run(shop.kt:1)",
+    ] {
+        lines.push(line(30_000, "E AndroidRuntime", text));
+    }
+    lines.extend(noise(30_001..50_000));
+    window.model().log_lines(lines);
+    window.step();
+    window.click(Role::Button, "Показать");
+    // Three hundred old lines give way to new ones.
+    window.model().log_lines(noise(50_000..50_300));
+    window.step();
+    assert_eq!(window.model().logcat.dropped, 300);
+
+    let list = window
+        .harness
+        .get_by_role_and_label(Role::Document, "Лог")
+        .rect();
+    let head = list.top() + (30_000.0 - 300.0) * 18.0;
+    let trace = "    at com.shop.Shop.run(".len() as f32;
+    let left = list.left() + crate::ui::logcat::PROCESS + 10.0;
+    let at = eframe::egui::pos2(left + (37.0 + trace + 3.0) * 7.2, head + 2.5 * 18.0);
+    // Otherwise it is out of view, and the click goes nowhere.
+    window.harness.hover_at(at);
+    window.step();
+    window.harness.drag_at(at);
+    window.harness.drop_at(at);
+    window.step();
+    assert!(window.model().viewer.active_file().is_some());
+}
+
+#[test]
+fn the_bar_at_the_top_fits_the_window() {
+    let mut window = Window::open("ui-toolbar-fit", true, true, None);
+    let width = |window: &Window, label: &str| {
+        let button = window.harness.get_by_role_and_label(Role::Button, label);
+        button.rect().width()
+    };
+    window.harness.set_size(vec2(2000.0, 800.0));
+    window.step();
+    let full = ["Экраны", "Чат"].map(|label| width(&window, label));
+    let mut compact = 0;
+    for size in [1280.0, 1200.0, 1100.0, 2000.0] {
+        window.harness.set_size(vec2(size, 800.0));
+        window.step();
+        let last = window
+            .harness
+            .get_by_role_and_label(Role::Button, "Настроить панель")
+            .rect();
+        assert!(last.right() <= size, "{size}: {last}");
+        compact += usize::from(width(&window, "Экраны") < full[0]);
+    }
+    // All the text is back where there is room again.
+    assert_eq!(["Экраны", "Чат"].map(|label| width(&window, label)), full);
+    assert!(compact > 0);
+}

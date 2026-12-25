@@ -43,6 +43,8 @@ pub const GIT: Color32 = rgb(0xf05033);
 pub const ORANGE: Color32 = rgb(0xe08855);
 pub const BLUE: Color32 = rgb(0x56a8f5);
 pub const SELECTION: Color32 = rgb(0x214283);
+/// Behind words that were looked for.
+pub const MARK: Color32 = rgb(0x6b551c);
 
 /// Colours of the lanes in the commit graph.
 pub const LANES: [Color32; 8] = [

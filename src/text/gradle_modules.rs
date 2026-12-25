@@ -237,6 +237,20 @@ fn flavor_name(line: &str, has_block: bool) -> Option<&str> {
     (is_name && !name.is_empty() && !other.contains(&name)).then_some(name)
 }
 
+/// The name of the application as the script writes it. A variant may add to it.
+pub fn application_id(script: &str) -> Option<String> {
+    let script = without_comments(script);
+    // Without a name of its own, it is called by its namespace.
+    ["applicationId", "namespace"].iter().find_map(|word| {
+        uses(&script, word).find_map(|rest| {
+            let rest = rest.trim_start().trim_start_matches(['=', '(']);
+            let (name, _) = literal(rest.trim_start())?;
+            let is_name = |c: char| c.is_ascii_alphanumeric() || c == '.' || c == '_';
+            (name.contains('.') && name.chars().all(is_name)).then(|| name.to_string())
+        })
+    })
+}
+
 /// Product flavours of a build script as they are in the names of variants: `demo`, or
 /// `demoFree` when there are several dimensions. Those added by plugins are not seen.
 pub fn flavors(script: &str) -> Vec<String> {
@@ -323,6 +337,25 @@ mod tests {
     fn modules(settings: &str) -> Vec<String> {
         let found = included(settings).modules.into_iter();
         found.map(|(name, dir)| format!("{name}={dir}")).collect()
+    }
+
+    #[test]
+    fn reads_the_name_of_the_application() {
+        let name = |script| application_id(script);
+        let shop = Some("com.shop".to_string());
+        assert_eq!(
+            name("namespace = \"com.other\"\n applicationId = \"com.shop\""),
+            shop
+        );
+        assert_eq!(name("applicationId 'com.shop'"), shop);
+        assert_eq!(
+            name("applicationId = Config.id\nnamespace 'com.shop'"),
+            shop
+        );
+        assert_eq!(
+            name("// applicationId = \"com.old\"\napplicationIdSuffix = \".a\""),
+            None
+        );
     }
 
     #[test]

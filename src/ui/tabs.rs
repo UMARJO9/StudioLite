@@ -82,7 +82,10 @@ fn labels(model: &Model) -> Vec<Label> {
         let label = match &tab {
             Tab::None => continue,
             Tab::Build => Label {
-                title: "Сборка".into(),
+                title: match (&model.tasks.running, model.tasks.progress.percent()) {
+                    (Some(_), Some(percent)) => format!("Сборка {percent} %"),
+                    _ => "Сборка".into(),
+                },
                 hint: "Вывод сборки".into(),
                 icon: Some(icons::HAMMER),
                 color: None,

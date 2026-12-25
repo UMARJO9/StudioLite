@@ -276,6 +276,9 @@ pub async fn stop_gradle_daemons(
 // Packaging: build distributable files and collect them in one folder
 // ---------------------------------------------------------------------------
 
+/// The stage of a run after the build.
+pub const LAUNCHING: &str = "Запуск приложения";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum PackageVariant {
@@ -673,7 +676,7 @@ async fn run_steps(
     }
 
     handle.check()?;
-    out.stage("Запуск приложения");
+    out.stage(LAUNCHING);
     let application_id = read_application_id(project, config)?;
     launch_app(&sdk, &serial, &application_id, out).await?;
     out.info(format!("Приложение {application_id} запущено на {serial}"));

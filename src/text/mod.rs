@@ -2,6 +2,7 @@
 
 pub mod android_xml;
 pub mod binary;
+pub mod build_progress;
 pub mod chat_protocol;
 pub mod chat_steps;
 pub mod completion;

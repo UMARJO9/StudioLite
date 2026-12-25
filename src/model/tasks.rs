@@ -13,6 +13,7 @@ use crate::backend::error::AppResult;
 use crate::backend::gradle::{self, PackageVariant, RunTarget, TaskResult};
 use crate::backend::modules::Module;
 use crate::backend::process::{self, TaskEvent, TaskState};
+use crate::text::build_progress::{Known, Progress};
 use crate::text::console_level::Level;
 use crate::text::gradle_modules::ModuleKind;
 use crate::text::time;
@@ -84,6 +85,8 @@ pub struct FinishedTask {
 pub struct Tasks {
     pub running: Option<RunningTask>,
     pub last: Option<FinishedTask>,
+    /// Of the running task or, after it, of the last one.
+    pub progress: Progress,
     /// Remembered between sessions.
     pub main_action: MainAction,
     /// What is built and run in this project.
@@ -111,6 +114,9 @@ impl Default for Target {
         }
     }
 }
+
+/// How long a build is, by project and by what is built.
+const KNOWN: &str = "buildSizes";
 
 /// Targets by project.
 const TARGETS: &str = "buildTargets";
@@ -273,6 +279,34 @@ impl Model {
         }
     }
 
+    /// What to compare a build of this kind with.
+    fn known_build(&self, kind: TaskKind) -> Option<Known> {
+        let all: HashMap<String, Known> = self.setting(KNOWN)?;
+        let known = |kind| all.get(&self.build_key(kind)?).copied();
+        // Running is building with one task more.
+        known(kind).or_else(|| match kind {
+            TaskKind::Build => known(TaskKind::Run),
+            TaskKind::Run => known(TaskKind::Build),
+            _ => None,
+        })
+    }
+
+    fn build_key(&self, kind: TaskKind) -> Option<String> {
+        let (project, target) = (self.project.path()?, &self.tasks.target);
+        let (module, flavor) = (&target.module, &target.flavor);
+        Some(format!("{project}|{}|{module}|{flavor}", kind.title()))
+    }
+
+    fn remember_build(&self, key: Option<String>, duration_ms: u64) {
+        let tasks = self.tasks.progress.done();
+        let Some(key) = key.filter(|_| tasks > 0) else {
+            return;
+        };
+        let mut all: HashMap<String, Known> = self.setting(KNOWN).unwrap_or_default();
+        all.insert(key, Known { tasks, duration_ms });
+        self.save_setting(KNOWN, &all);
+    }
+
     pub fn start_task(&mut self, kind: TaskKind) {
         if let Some(reason) = self.task_blocked(kind) {
             self.toasts.warning(reason);
@@ -294,6 +328,9 @@ impl Model {
         }
 
         self.tasks.last = None;
+        self.tasks.progress = Progress::new(self.known_build(kind));
+        // The target may be changed while it is being built.
+        let key = self.build_key(kind);
         self.tasks.running = Some(RunningTask {
             kind,
             started: Instant::now(),
@@ -305,7 +342,12 @@ impl Model {
         self.viewer.show_build();
 
         let events = self.jobs.channel(|model, event| match event {
-            TaskEvent::Lines { lines } => model.console.append(lines),
+            TaskEvent::Lines { lines } => {
+                for line in &lines {
+                    model.tasks.progress.read(&line.text);
+                }
+                model.console.append(lines);
+            }
             TaskEvent::Stage { label } => {
                 if let Some(running) = &mut model.tasks.running {
                     running.stage = label;
@@ -339,6 +381,11 @@ impl Model {
             }
         };
         self.jobs.spawn(work, move |model, result| {
+            if let Ok(result) = &result
+                && result.success
+            {
+                model.remember_build(key, result.duration_ms);
+            }
             model.task_finished(kind, project, result)
         });
     }

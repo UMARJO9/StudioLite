@@ -1085,3 +1085,48 @@ fn tabs_come_back_after_a_restart() {
     assert!(saved.get(&b).is_none() && saved.get(&a).is_some());
     assert_eq!(m.toasts(), "");
 }
+
+#[test]
+#[cfg(unix)]
+fn a_build_is_measured_by_the_former_one() {
+    let mut m = TestModel::new("progress");
+    let a = m.project("a");
+    let script = r#"#!/bin/sh
+echo "> Configure project :app"
+echo "> Task :app:preBuild UP-TO-DATE"
+echo "> Task :app:compileDebugKotlin"
+while [ ! -e go ]; do sleep 0.05; done
+echo "> Task :app:packageDebug"
+echo "> Task :app:assembleDebug"
+[ ! -e fail ]
+"#;
+    std::fs::write(m.dir.join("a/gradlew"), script).unwrap();
+    let (go, fail) = (m.dir.join("a/go"), m.dir.join("a/fail"));
+    m.switch_to(&a);
+    m.trust_project();
+    let half = |m: &Model| m.tasks.progress.done() == 2;
+    let over = |m: &Model| m.tasks.running.is_none();
+
+    m.start_task(TaskKind::Build);
+    m.wait("half of the first", half);
+    assert_eq!(m.tasks.progress.percent(), None);
+    std::fs::write(&go, "").unwrap();
+    m.wait("the first", over);
+    std::fs::remove_file(&go).unwrap();
+
+    // A failed one says nothing of how long a build is.
+    std::fs::write(&fail, "").unwrap();
+    m.start_task(TaskKind::Build);
+    m.wait("half of the second", half);
+    assert_eq!(m.tasks.progress.percent(), Some(50));
+    assert_eq!(m.tasks.progress.skipped, 1);
+    std::fs::write(&go, "").unwrap();
+    m.wait("the second", over);
+    let saved: serde_json::Value = m.setting("buildSizes").unwrap();
+    assert_eq!(saved[format!("{a}|Build|:app|")]["tasks"], 4);
+    // Another module is another build.
+    m.select_target(":other", "");
+    m.start_task(TaskKind::Build);
+    assert!(m.tasks.progress.known.is_none());
+    m.wait("the third", over);
+}

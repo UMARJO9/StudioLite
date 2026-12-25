@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::diff::Diff;
+use super::limits::{Limits, Memory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +120,10 @@ pub enum Update {
     RequestGone(String),
     /// The conversation starts from an empty context.
     Cleared,
+    Limits(Limits),
+    /// The limits are not what they were.
+    LimitsChanged,
+    Memory(Memory),
     /// A change of settings was refused.
     Refused(String),
     Done {
@@ -132,6 +137,8 @@ pub enum Update {
 
 /// Id of the request that starts the conversation; its answer lists commands and models.
 const START: &str = "start";
+const LIMITS: &str = "limits";
+const MEMORY: &str = "memory";
 
 const DECLINED: &str = "The user declined this action";
 const DECLINED_COMMENT: &str = " and said: ";
@@ -364,7 +371,14 @@ pub fn interpret(line: &str) -> Vec<Update> {
         }
         "control_response" => {
             let response = &data["response"];
-            if response["subtype"] == "error" {
+            if response["request_id"] == LIMITS {
+                // Older programs do not know the question, which is no trouble of the user's.
+                if response["subtype"] == "success" {
+                    updates.push(Update::Limits(Limits::read(&response["response"])));
+                }
+            } else if response["request_id"] == MEMORY {
+                updates.extend(Memory::read(&response["response"]).map(Update::Memory));
+            } else if response["subtype"] == "error" {
                 updates.push(Update::Refused(string(&response["error"])));
             } else if response["request_id"] == START {
                 updates.push(ready(&response["response"]));
@@ -377,6 +391,7 @@ pub fn interpret(line: &str) -> Vec<Update> {
             updates.extend(mode);
         }
         "system" if data["subtype"] == "status" => updates.extend(mode),
+        "rate_limit_event" => updates.push(Update::LimitsChanged),
         "conversation_reset" => updates.push(Update::Cleared),
         "stream_event" => {
             let event = &data["event"];
@@ -418,6 +433,18 @@ fn control(id: &str, request: Value) -> Value {
 
 pub fn start() -> Value {
     control(START, json!({ "subtype": "initialize", "hooks": null }))
+}
+
+pub fn ask_limits() -> Value {
+    // Without a look through all the former conversations, which takes long.
+    let request = json!({ "subtype": "get_usage", "skip_behaviors": true });
+    control(LIMITS, request)
+}
+
+pub fn ask_memory() -> Value {
+    // Estimated by the program itself, without asking the server.
+    let request = json!({ "subtype": "get_context_usage", "detail": "summary" });
+    control(MEMORY, request)
 }
 
 pub fn interrupt() -> Value {
@@ -542,7 +569,6 @@ mod tests {
     fn ignores_lines_of_no_interest() {
         assert!(interpret("warning: something").is_empty());
         assert!(interpret("[1,2]").is_empty());
-        assert!(run(json!({"type": "rate_limit_event", "session_id": "s"})).is_empty());
         assert!(run(json!({"type": "system", "subtype": "status"})).is_empty());
         let internal = json!({"type": "assistant", "parent_tool_use_id": "t",
             "message": {"content": [{"type": "text", "text": "internal"}]}});
@@ -682,6 +708,32 @@ mod tests {
         assert_eq!(finished(stopped), (String::new(), None, true));
         let session = run(json!({"type": "result", "session_id": "s1"}));
         assert_eq!(session[0], Update::Session("s1".into()));
+    }
+
+    #[test]
+    fn learns_the_limits() {
+        let answer = |id: &str, kind: &str, response: Value| {
+            let response = json!({"subtype": kind, "request_id": id, "response": response});
+            run(json!({"type": "control_response", "response": response}))
+        };
+        let window = json!({"utilization": 40, "resets_at": null});
+        let limits = answer(
+            "limits",
+            "success",
+            json!({"rate_limits": {"five_hour": window}}),
+        );
+        let [Update::Limits(limits)] = &limits[..] else {
+            panic!("{limits:?}");
+        };
+        assert_eq!(limits.windows[0].left(0), 60);
+        let memory = json!({"totalTokens": 50, "maxTokens": 200, "model": "m"});
+        let memory = answer("memory", "success", memory);
+        assert!(matches!(&memory[..], [Update::Memory(m)] if m.left() == 75));
+        // An older program does not know these questions.
+        assert!(answer("limits", "error", json!(null)).is_empty());
+        assert!(answer("memory", "error", json!(null)).is_empty());
+        let event = json!({"type": "rate_limit_event", "session_id": "s"});
+        assert_eq!(run(event), [Update::LimitsChanged]);
     }
 
     #[test]

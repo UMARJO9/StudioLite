@@ -1466,3 +1466,26 @@ fn chats_are_searched_by_what_was_said() {
     field(&mut window, "нет такого");
     assert!(!window.has(Role::ListItem, "a"));
 }
+
+#[test]
+fn the_chat_shows_what_is_left_of_the_plan() {
+    let mut window = Window::open("ui-limits", true, true, Some(&chat("a", MESSAGE)));
+    window.wait("chat program", |m| m.chats.is_configured());
+    window.click(Role::ListItem, "a");
+    assert!(window.has(Role::Button, "Лимиты"));
+    let now = crate::text::time::now_ms() / 1000;
+    let mut show = |answer: serde_json::Value| {
+        let limits = crate::text::limits::Limits::read(&answer);
+        window.model().chats.limits = Some((limits, now));
+        window.step();
+    };
+    show(serde_json::json!({"rate_limits": {
+        "five_hour": {"utilization": 42, "resets_at": null},
+        "seven_day": {"utilization": 100, "resets_at": "2020-01-01T00:00:00Z"},
+    }}));
+    window.click(Role::Button, "Осталось 58 %");
+    window.step();
+    assert!(window.has(Role::ProgressIndicator, "5 часов: осталось 58 %"));
+    // It has started anew long ago.
+    assert!(window.has(Role::ProgressIndicator, "Неделя: осталось 100 %"));
+}

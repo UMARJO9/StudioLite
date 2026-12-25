@@ -351,6 +351,10 @@ while read -r line; do
   *'"initialize"'*)
     say '{"type":"control_response","response":{"subtype":"success","request_id":"start","response":{"commands":[{"name":"compact","description":"d"}],"models":[{"value":"m2","displayName":"Two"}]}}}'
     say '{"type":"system","subtype":"init","session_id":"SESSION"}';;
+  *'"get_usage"'*)
+    say '{"type":"control_response","response":{"subtype":"success","request_id":"limits","response":{"subscription_type":"pro","rate_limits":{"five_hour":{"utilization":40,"resets_at":null}}}}}';;
+  *'"get_context_usage"'*)
+    say '{"type":"control_response","response":{"subtype":"success","request_id":"memory","response":{"model":"m","totalTokens":50,"maxTokens":200}}}';;
   *'"interrupt"'*) say '{"type":"result","is_error":true,"terminal_reason":"aborted_streaming"}';;
   *'"control_response"'*)
     say '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]},"tool_use_result":{"structuredPatch":[{"oldStart":1,"newStart":1,"lines":["-a","+b"]}]}}'
@@ -583,6 +587,23 @@ done
         let text = std::fs::read_to_string(m.dir.join("data/chats.json")).unwrap();
         assert!(text.contains("partial"), "{text}");
         assert_eq!(stored_texts(&m, &a).len(), 4);
+    }
+
+    #[test]
+    fn the_limits_are_learnt_from_the_program() {
+        let (mut m, ..) = start_chat("chat-limits", "null", "quick");
+        m.wait("limits", |m| m.chats.limits.is_some());
+        m.wait("memory", |m| m.chats.runtime("a").unwrap().memory.is_some());
+        let (limits, _) = m.chats.limits.clone().unwrap();
+        assert_eq!(limits.windows[0].left(0), 60);
+        assert!(!m.chats.limits_loading());
+        // A chat whose program is not running starts it for this.
+        m.wait("answer", |m| !m.chats.is_running("a"));
+        m.close_session_now("a");
+        m.chats.limits = None;
+        m.refresh_limits("a");
+        m.wait("limits again", |m| m.chats.limits.is_some());
+        assert!(!m.chats.is_running("a"));
     }
 
     #[test]

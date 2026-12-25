@@ -3,6 +3,7 @@
 mod chat;
 mod chat_ask;
 mod chat_items;
+mod chat_limits;
 mod chat_list;
 mod console;
 mod diff;

@@ -21,6 +21,7 @@ use crate::text::chat_protocol::{
     self as protocol, Command, Decision, Item, ItemKind, Request, Update, interpret, shorten,
 };
 use crate::text::diff::Diff;
+use crate::text::limits::{Limits, Memory};
 use crate::text::markdown::{self, Block};
 use crate::text::time::now_ms;
 
@@ -33,6 +34,8 @@ const MAX_ATTACHMENTS: usize = 10;
 const MAX_ERROR_LINES: usize = 8;
 /// How long the program has to react to Stop before it is killed.
 const STOP_GRACE: Duration = Duration::from_secs(5);
+/// The answer about the limits is not waited for longer.
+const LIMITS_WAIT: Duration = Duration::from_secs(15);
 /// A conversation nobody continues does not keep its program running.
 const IDLE_LIMIT: Duration = Duration::from_secs(15 * 60);
 /// The list of files to mention is read again after this time.
@@ -188,6 +191,8 @@ pub struct ChatRuntime {
     process: Option<u64>,
     /// Access the program was started with.
     started_as: Option<ChatAccess>,
+    /// How much of the conversation still fits.
+    pub memory: Option<Memory>,
     /// Counts answers, to tell whether a timer is still about the same one.
     turn: u64,
     /// The program has already been started for this draft.
@@ -220,6 +225,11 @@ pub struct Chats {
     known_models: Vec<ChatModel>,
     /// What can follow `/` in a message.
     pub commands: Vec<Command>,
+    /// What is left of the plan and when it was learnt, in unix seconds.
+    pub limits: Option<(Limits, i64)>,
+    /// When it was last asked for, and whether the answer is still to come.
+    limits_asked: Option<Instant>,
+    limits_wanted: bool,
     /// The project's files, for mentioning them, and when the list was last asked for.
     pub files: Arc<Vec<String>>,
     files_read: Option<Instant>,
@@ -245,6 +255,9 @@ impl Chats {
             models: Vec::new(),
             known_models: Vec::new(),
             commands: Vec::new(),
+            limits: None,
+            limits_asked: None,
+            limits_wanted: false,
             files: Default::default(),
             files_read: None,
             next_process: 1,
@@ -281,6 +294,14 @@ impl Chats {
     /// Whether the program is waiting for the user's decision.
     pub fn is_waiting(&self, id: &str) -> bool {
         self.runtime(id).is_some_and(|rt| !rt.requests.is_empty())
+    }
+
+    pub fn limits_loading(&self) -> bool {
+        // An older program does not answer.
+        let recent = self
+            .limits_asked
+            .is_some_and(|at| at.elapsed() < LIMITS_WAIT);
+        self.limits_wanted && recent
     }
 
     pub fn is_configured(&self) -> bool {
@@ -790,6 +811,11 @@ impl Model {
         }
     }
 
+    #[cfg(test)]
+    pub fn close_session_now(&mut self, id: &str) {
+        self.close_session(id);
+    }
+
     /// Gets the program ready while the first message is still being written.
     pub fn prepare_chat(&mut self, id: &str) {
         let Some(project) = self.chats.current.clone() else {
@@ -831,6 +857,12 @@ impl Model {
     fn chat_update(&mut self, project: &str, id: &str, update: Update) {
         let chats = &mut self.chats;
         match update {
+            Update::Limits(limits) => {
+                chats.limits = Some((limits, now_ms() / 1000));
+                chats.limits_wanted = false;
+            }
+            Update::LimitsChanged => self.ask_limits(id, Duration::from_secs(60)),
+            Update::Memory(memory) => chats.runtime_mut(id).memory = Some(memory),
             Update::Ready { commands, models } => {
                 chats.commands = commands;
                 if !models.is_empty() && chats.known_models != models {
@@ -838,6 +870,8 @@ impl Model {
                     let models = self.chats.known_models.clone();
                     self.save_setting("chatKnownModels", models);
                 }
+                self.ask_limits(id, Duration::from_secs(30));
+                self.chats.state.send(id, &protocol::ask_memory());
             }
             // Saved at once: without it an interrupted conversation could not be continued.
             Update::Session(session) => {
@@ -946,6 +980,37 @@ impl Model {
             }
             None => {}
         }
+        self.ask_limits(id, Duration::from_secs(5));
+        self.chats.state.send(id, &protocol::ask_memory());
+        self.close_when_idle(id);
+    }
+
+    /// Asks what is left of the plan, unless it was done less than `age` ago.
+    fn ask_limits(&mut self, id: &str, age: Duration) {
+        let chats = &mut self.chats;
+        if chats.limits_asked.is_some_and(|at| at.elapsed() < age) {
+            return;
+        }
+        if chats.state.send(id, &protocol::ask_limits()) {
+            chats.limits_asked = Some(Instant::now());
+            chats.limits_wanted = true;
+        }
+    }
+
+    /// Asks for the limits now, for which the program may have to be started.
+    pub fn refresh_limits(&mut self, id: &str) {
+        let Some(project) = self.chats.current.clone() else {
+            return;
+        };
+        if self.chat_blocked().is_some() {
+            return;
+        }
+        if self.chats.runtime_mut(id).process.is_some() {
+            return self.ask_limits(id, Duration::ZERO);
+        }
+        // It is asked for as soon as the program is ready.
+        self.chats.limits_asked = None;
+        self.start_session(&project, id);
         self.close_when_idle(id);
     }
 

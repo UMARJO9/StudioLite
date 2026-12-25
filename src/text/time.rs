@@ -30,6 +30,31 @@ pub fn days_between(ts: i64, now: i64) -> i64 {
     day(now) - day(ts)
 }
 
+/// `2 ч 13 мин`, for what is ahead. In seconds.
+pub fn span(seconds: i64) -> String {
+    // The last minute is a minute too.
+    let minutes = (seconds + 59).div_euclid(60).max(1);
+    let (days, hours) = (minutes / 1440, minutes / 60 % 24);
+    match (days, hours, minutes % 60) {
+        (0, 0, m) => format!("{m} мин"),
+        (0, h, 0) => format!("{h} ч"),
+        (0, h, m) => format!("{h} ч {m} мин"),
+        (d, 0, _) => format!("{d} дн"),
+        (d, h, _) => format!("{d} дн {h} ч"),
+    }
+}
+
+/// `в 18:40`, `завтра в 09:00` or `28.12 в 09:00`. Both in unix seconds.
+pub fn moment(ts: i64, now: i64) -> String {
+    let full = date_time(ts);
+    let (date, time) = full.split_once(", ").unwrap_or(("", &full));
+    match days_between(now, ts) {
+        0 => format!("в {time}"),
+        1 => format!("завтра в {time}"),
+        _ => format!("{} в {time}", date.get(..5).unwrap_or(date)),
+    }
+}
+
 pub fn duration(ms: u64) -> String {
     if ms < 1000 {
         return format!("{ms} мс");
@@ -164,6 +189,25 @@ mod tests {
             assert_eq!(relative(1_000_000_000 - ago, 1_000_000_000), expected);
         }
         assert_eq!(relative(10, 5), "только что");
+    }
+
+    #[test]
+    fn formats_what_is_ahead() {
+        let cases = [
+            (5, "1 мин"),
+            (59 * 60, "59 мин"),
+            (3600, "1 ч"),
+            (7980, "2 ч 13 мин"),
+            (86400, "1 дн"),
+            (3 * 86400 + 4 * 3600 + 60, "3 дн 4 ч"),
+        ];
+        for (seconds, expected) in cases {
+            assert_eq!(span(seconds), expected);
+        }
+        let noon = 1_798_200_000;
+        assert!(moment(noon, noon).starts_with("в "));
+        assert!(moment(noon + 86400, noon).starts_with("завтра в "));
+        assert!(moment(noon + 5 * 86400, noon).starts_with("30.12 в "));
     }
 
     #[test]

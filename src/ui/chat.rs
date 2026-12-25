@@ -15,7 +15,7 @@ use super::chat_items::{Context, gap, thoughts};
 use super::suggest::Suggest;
 use super::theme::*;
 use super::widgets::*;
-use super::{chat_ask, icons, markdown};
+use super::{chat_ask, chat_limits, icons, markdown};
 use crate::backend::chat::{ChatAccess, ChatEffort};
 use crate::backend::fs::FileEntry;
 use crate::model::Model;
@@ -493,7 +493,8 @@ impl ChatView {
         blocked: bool,
         enter: bool,
     ) {
-        let narrow = ui.available_width() < 400.0;
+        let bar = ui.available_width();
+        let narrow = bar < 400.0;
         let attach = Button::icon(icons::PAPERCLIP, "Прикрепить изображение")
             .small()
             .enabled(!blocked);
@@ -503,8 +504,11 @@ impl ChatView {
         }
         let running = model.chats.is_running(id);
         if let Some(chat) = model.chats.get(id).map(Settings::from) {
-            model_pill(ui, model, id, &chat, if narrow { 80.0 } else { 160.0 });
+            model_pill(ui, model, id, &chat, if narrow { 60.0 } else { 160.0 });
             access_pill(ui, model, id, &chat, running, narrow);
+            if !blocked {
+                chat_limits::pill(ui, model, id, bar < 560.0);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if running {
@@ -592,7 +596,7 @@ impl From<&Chat> for Settings {
     }
 }
 
-fn pill_popup(response: &Response) -> Popup<'_> {
+pub(super) fn pill_popup(response: &Response) -> Popup<'_> {
     Popup::from_toggle_button_response(response)
         .align(RectAlign::TOP_START)
         .width(320.0)

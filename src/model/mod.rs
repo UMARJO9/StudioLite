@@ -159,6 +159,7 @@ impl Model {
     pub fn start(&mut self) {
         self.restore_paths();
         self.restore_toolbar();
+        self.restore_network();
         self.restore_device();
         self.restore_main_action();
         self.restore_chat_settings();

@@ -23,6 +23,8 @@ pub struct Filter {
     pub only_host: Option<String>,
     /// Statistics, advertising and the like are left out.
     hide_services: bool,
+    /// Connections that could not be read are left out.
+    hide_opaque: bool,
 }
 
 impl Filter {
@@ -33,6 +35,7 @@ impl Filter {
             || !self.hidden_hosts.is_empty()
             || self.only_host.is_some()
             || self.hide_services
+            || self.hide_opaque
     }
 
     pub fn hide_host(&mut self, host: &str) {
@@ -45,6 +48,7 @@ impl Filter {
         if self.only_host.as_ref().is_some_and(|only| only != host)
             || self.hidden_hosts.contains(host)
             || (self.hide_services && traffic::is_service(host))
+            || (self.hide_opaque && exchange.is_opaque())
         {
             return false;
         }
@@ -97,11 +101,19 @@ impl Filter {
         });
         let service = MenuRow {
             checked: self.hide_services,
-            hint: "статистика, реклама, отчёты об ошибках, сервисы Google",
+            hint: "статистика, реклама, отчёты об ошибках, сервисы Google и производителя телефона",
             ..MenuRow::new("Скрыть служебные запросы")
         };
         if service.show(ui).clicked() {
             self.hide_services = !self.hide_services;
+        }
+        let opaque = MenuRow {
+            checked: self.hide_opaque,
+            hint: "HTTPS, у которого видны только адрес и объём",
+            ..MenuRow::new("Скрыть нерасшифрованные")
+        };
+        if opaque.show(ui).clicked() {
+            self.hide_opaque = !self.hide_opaque;
         }
         ui.separator();
         menu_title(ui, "Тип содержимого");

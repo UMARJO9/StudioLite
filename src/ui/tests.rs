@@ -1549,3 +1549,50 @@ fn tabs_are_dragged_along_the_strip() {
     assert!(matches!(&window.model().viewer.active, Tab::File(path) if path.ends_with("gradlew")));
     assert_eq!(names(&mut window), ["gradlew", "shop.kt"]);
 }
+
+#[test]
+fn connections_of_other_applications_are_kept_out() {
+    use crate::backend::network::proxy::Event as Seen;
+    let mut window = Window::open("ui-foreign", true, true, None);
+    window.model().open_network();
+    let mut last = 0;
+    let mut add = |window: &mut Window, method: &str, scheme: &'static str, host: &str| {
+        last += 1;
+        let started = Seen::Started {
+            id: last,
+            at: Instant::now(),
+            method: method.into(),
+            scheme,
+            host: host.into(),
+            path: if method == "GET" { "/a" } else { "" }.into(),
+            headers: Vec::new(),
+        };
+        window.model().network.receive(0, started);
+        window.step();
+    };
+    let hidden = |window: &Window| {
+        let text = |count| format!("Скрыто чужих соединений: {count}");
+        (0..9).find(|count| window.has(Role::Label, &text(*count)))
+    };
+    // Nothing has been read yet: this may be the application itself.
+    add(&mut window, "CONNECT", "https", "api.shop.com");
+    assert_eq!(hidden(&window), None);
+    add(&mut window, "CONNECT", "https", "api.samsungcloud.com");
+    assert_eq!(hidden(&window), Some(1));
+    // Now it is known to trust us, and whatever stays closed belongs to others.
+    add(&mut window, "CONNECT", "https", "chat.example.com");
+    assert_eq!(hidden(&window), Some(1));
+    add(&mut window, "GET", "https", "api.shop.com");
+    assert_eq!(hidden(&window), Some(2));
+    // Unencrypted requests are the application's, unless the server is the system's.
+    add(&mut window, "GET", "http", "10.0.2.2:8080");
+    assert_eq!(hidden(&window), Some(2));
+    add(&mut window, "GET", "http", "connectivitycheck.gstatic.com");
+    assert_eq!(hidden(&window), Some(3));
+
+    window.click(Role::Button, "Показать");
+    assert_eq!(hidden(&window), None);
+    assert_eq!(window.model().setting("networkShowForeign"), Some(true));
+    window.click(Role::Button, "Показывать чужие соединения");
+    assert_eq!(hidden(&window), Some(3));
+}

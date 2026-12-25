@@ -48,8 +48,8 @@ pub fn method_index(method: &str) -> usize {
 }
 
 /// Servers nearly every application talks to without the developer asking: statistics,
-/// crash reports, advertising, the system's own checks.
-const SERVICES: [&str; 34] = [
+/// crash reports, advertising, the system's own checks and the clouds of phone makers.
+const SERVICES: &[&str] = &[
     "googleapis.com",
     "gstatic.com",
     "google.com",
@@ -84,6 +84,28 @@ const SERVICES: [&str; 34] = [
     "app.link",
     "unity3d.com",
     "applovin.com",
+    "samsung.com",
+    "samsungapps.com",
+    "samsungcloud.com",
+    "samsungcloudsolution.com",
+    "samsungdm.com",
+    "samsungosp.com",
+    "samsungqbe.com",
+    "xiaomi.com",
+    "xiaomi.net",
+    "mi.com",
+    "miui.com",
+    "huawei.com",
+    "hicloud.com",
+    "dbankcloud.com",
+    "hihonor.com",
+    "heytapmobi.com",
+    "heytapmobile.com",
+    "coloros.com",
+    "oppomobile.com",
+    "oneplus.com",
+    "vivo.com",
+    "vivoglobal.com",
 ];
 
 /// `host` may have a port.
@@ -229,12 +251,14 @@ mod tests {
             "firebaseinstallations.googleapis.com",
             "GOOGLE.com:443",
             "t.appsflyer.com",
+            "api.samsungcloud.com",
         ] {
             assert!(is_service(host), "{host}");
         }
         for host in [
             "api.shop.com",
             "notgoogle.com",
+            "taxi.com",
             "google.com.evil.io",
             "10.0.2.2:8080",
         ] {

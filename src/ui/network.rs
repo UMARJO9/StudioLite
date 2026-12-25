@@ -1,6 +1,7 @@
 //! The network inspector: speed over the last minute, the list of requests and everything about
 //! the selected one.
 
+use std::collections::{BTreeMap, HashSet};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -19,7 +20,7 @@ use super::viewer::{size_text, with_spaces};
 use super::widgets::*;
 use crate::backend::network::trust::Trust;
 use crate::model::Model;
-use crate::model::network::{Exchange, Note, Part, Speed, State, View};
+use crate::model::network::{Exchange, Network, Note, Part, Speed, State, View};
 use crate::text::events::Names;
 use crate::text::http;
 use crate::text::jwt;
@@ -29,6 +30,9 @@ use crate::text::websocket::Kind;
 const BAR: f32 = 42.0;
 const GRAPH: f32 = 76.0;
 const ROW: f32 = 46.0;
+/// The line about what is kept out of the list, and how many servers it names.
+const FOREIGN: f32 = 32.0;
+const FOREIGN_HOSTS: usize = 10;
 const MESSAGE_ROW: f32 = 25.0;
 /// Below this width the details go under the list instead of beside it.
 const NARROW: f32 = 720.0;
@@ -113,7 +117,6 @@ pub struct NetworkView {
     events: NewestFirst,
     filter: String,
     only_failed: bool,
-    hide_opaque: bool,
     page: Page,
     /// The page of a WebSocket, which has more of them.
     socket_page: Page,
@@ -142,6 +145,45 @@ pub struct NetworkView {
     filters: Filter,
 }
 
+/// Says how much is kept out of the list and whose it is.
+fn foreign_strip(ui: &mut Ui, model: &mut Model, hidden: &HashSet<u64>, rect: Rect) {
+    ui.painter().rect_filled(rect, 0.0, BG_PANEL);
+    ui.painter()
+        .hline(rect.x_range(), rect.top() + 0.5, (1.0, BORDER));
+    let inner = rect.shrink2(vec2(12.0, 0.0));
+    area(ui, "network-foreign", inner, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let show = Button::text("Показать").small().outlined().show(ui);
+            if show.clicked() {
+                model.show_foreign(true);
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let text = format!("Скрыто чужих соединений: {}", with_spaces(hidden.len()));
+                let width = ui.available_width();
+                let galley = line(ui, &text, theme::sans(12.0), TEXT_DIM, width);
+                ui.label(galley).on_hover_ui(|ui| {
+                    let mut hosts: BTreeMap<&str, usize> = BTreeMap::new();
+                    for exchange in &model.network.exchanges {
+                        if hidden.contains(&exchange.id) {
+                            *hosts.entry(&exchange.host).or_default() += 1;
+                        }
+                    }
+                    let mut hosts: Vec<_> = hosts.into_iter().collect();
+                    hosts.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+                    ui.label("Другие приложения и система. Серверы:");
+                    for (host, count) in hosts.iter().take(FOREIGN_HOSTS) {
+                        ui.label(RichText::new(format!("{host} — {count}")).color(TEXT_DIM));
+                    }
+                    if hosts.len() > FOREIGN_HOSTS {
+                        let more = format!("и ещё {}", hosts.len() - FOREIGN_HOSTS);
+                        ui.label(RichText::new(more).color(TEXT_DIM));
+                    }
+                });
+            });
+        });
+    });
+}
+
 /// What was asked for in the menu of a request.
 #[derive(Clone, Copy)]
 enum Wish {
@@ -166,7 +208,6 @@ impl Default for NetworkView {
             events: NewestFirst::default(),
             filter: String::new(),
             only_failed: false,
-            hide_opaque: false,
             page: Page::Response,
             socket_page: Page::Messages,
             lists_open: [false; 3],
@@ -320,11 +361,12 @@ impl NetworkView {
                 self.rules.open = true;
             }
             self.filters.button(ui, &model.network);
-            let hidden = Button::icon(icons::LOCK, "Скрыть нерасшифрованные").small();
-            let hint = "Скрыть нерасшифрованные соединения. Обычно это другие приложения и \
-                        сервисы Google";
-            if hidden.on(self.hide_opaque).hint(ui, hint).clicked() {
-                self.hide_opaque = !self.hide_opaque;
+            let foreign = model.network.show_foreign;
+            let others = Button::icon(icons::SMARTPHONE, "Показывать чужие соединения").small();
+            let hint = "Показывать соединения других приложений и системы: через инспектор идёт \
+                        трафик всего устройства";
+            if others.on(foreign).hint(ui, hint).clicked() {
+                model.show_foreign(!foreign);
             }
             let failed = Button::icon(icons::CIRCLE_ALERT, "Только ошибки").small();
             if failed
@@ -354,7 +396,9 @@ impl NetworkView {
         let response = button.hint(ui, "Сохранить запись в файл или открыть сохранённую");
         Popup::menu(&response).show(|ui| {
             ui.set_width(270.0);
-            let shown = model.network.exchanges.iter().filter(|e| self.matches(e));
+            let hidden = self.foreign(&model.network);
+            let shown = model.network.exchanges.iter();
+            let shown = shown.filter(|e| self.matches(e) && !hidden.contains(&e.id));
             let ids: Vec<u64> = shown.map(|exchange| exchange.id).collect();
             let save = MenuRow {
                 icon: Some(icons::SAVE),
@@ -378,11 +422,17 @@ impl NetworkView {
         });
     }
 
+    /// Requests of other applications that are kept out of the list.
+    fn foreign(&self, network: &Network) -> HashSet<u64> {
+        // Not if the user has asked for this very server.
+        if network.show_foreign || self.filters.only_host.is_some() {
+            return HashSet::new();
+        }
+        network.foreign()
+    }
+
     fn matches(&self, exchange: &Exchange) -> bool {
-        if (self.only_failed && !exchange.is_failed())
-            || (self.hide_opaque && exchange.is_opaque())
-            || !self.filters.matches(exchange)
-        {
+        if (self.only_failed && !exchange.is_failed()) || !self.filters.matches(exchange) {
             return false;
         }
         // Every word has to be there.
@@ -494,15 +544,28 @@ impl NetworkView {
     }
 
     fn list(&mut self, ui: &mut Ui, model: &mut Model) {
+        let hidden = self.foreign(&model.network);
+        if !hidden.is_empty() {
+            let rect = ui.max_rect();
+            let strip = rect.with_min_y(rect.bottom() - FOREIGN);
+            foreign_strip(ui, model, &hidden, strip);
+            let rest = rect.with_max_y(strip.top());
+            return area(ui, "network-own", rest, |ui| self.rows(ui, model, &hidden));
+        }
+        self.rows(ui, model, &hidden);
+    }
+
+    fn rows(&mut self, ui: &mut Ui, model: &mut Model, hidden: &HashSet<u64>) {
         let network = &model.network;
         let shown: Vec<&Exchange> = network
             .exchanges
             .iter()
             .rev()
-            .filter(|e| self.matches(e))
+            .filter(|e| !hidden.contains(&e.id) && self.matches(e))
             .collect();
         if shown.is_empty() {
-            let text = match (network.exchanges.is_empty(), network.state) {
+            let nothing = network.exchanges.len() == hidden.len();
+            let text = match (nothing, network.state) {
                 (false, _) => "По этому фильтру ничего нет.".to_string(),
                 (true, State::On) => format!(
                     "Запись идёт. Откройте приложение на «{}» — его запросы появятся здесь.",

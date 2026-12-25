@@ -1,7 +1,7 @@
 //! The network inspector: what the device sends and receives, how fast, and whether HTTPS can be
 //! read.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -297,7 +297,11 @@ pub struct Network {
     pub shaping: Shaping,
     /// The next request sent from here is to be selected.
     follow: bool,
+    /// Also list what other applications on the device do.
+    pub show_foreign: bool,
 }
+
+const SHOW_FOREIGN: &str = "networkShowForeign";
 
 /// Rules by project.
 const RULES: &str = "networkRules";
@@ -324,11 +328,31 @@ impl Default for Network {
             rules: Vec::new(),
             shaping: Shaping::default(),
             follow: false,
+            show_foreign: false,
         }
     }
 }
 
 impl Network {
+    /// Requests that most likely belong to other applications: the whole device goes through the
+    /// inspector. Only the application being developed trusts our certificate, so once some of
+    /// its HTTPS has been read, whatever stays closed is not its own. Before that, only the
+    /// servers known to serve the system are told apart.
+    pub fn foreign(&self) -> HashSet<u64> {
+        let read = self.exchanges.iter();
+        let read = read.filter(|e| e.scheme == "https" && !e.is_opaque());
+        // Some connections to a server may be closed on purpose while others are read.
+        let own: HashSet<&str> = read.map(|e| e.host.as_str()).collect();
+        let is_foreign = |e: &&Exchange| {
+            let closed = e.is_opaque() || e.scheme == "http";
+            closed
+                && !own.contains(e.host.as_str())
+                && ((e.is_opaque() && !own.is_empty()) || traffic::is_service(&e.host))
+        };
+        let foreign = self.exchanges.iter().filter(is_foreign);
+        foreign.map(|e| e.id).collect()
+    }
+
     pub fn get(&self, id: u64) -> Option<&Exchange> {
         let index = self.exchanges.binary_search_by_key(&id, |e| e.id).ok()?;
         self.exchanges.get(index)
@@ -703,6 +727,15 @@ impl Model {
             Some((Err(e), _)) => model.toasts.error("Сохранение тела", e),
             None => {}
         });
+    }
+
+    pub(super) fn restore_network(&mut self) {
+        self.network.show_foreign = self.setting(SHOW_FOREIGN) == Some(true);
+    }
+
+    pub fn show_foreign(&mut self, show: bool) {
+        self.network.show_foreign = show;
+        self.save_setting(SHOW_FOREIGN, show);
     }
 
     /// Why a request cannot be sent from the inspector right now.

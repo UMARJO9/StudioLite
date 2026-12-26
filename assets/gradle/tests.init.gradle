@@ -1,0 +1,72 @@
+// Used by StudioLite when it runs unit tests; the project itself is not changed.
+//
+// Gradle holds back the output of a task for seconds, so what happens to every test is written
+// to a file instead, a line of JSON each. The names of the variables are in backend/unit_tests.rs.
+import groovy.json.JsonOutput
+
+class StudioLiteTests implements TestListener, Serializable {
+    String task
+
+    void beforeSuite(TestDescriptor suite) {}
+
+    void afterSuite(TestDescriptor suite, TestResult result) {}
+
+    void beforeTest(TestDescriptor test) {
+        write([event: 'started'] + named(test))
+    }
+
+    void afterTest(TestDescriptor test, TestResult result) {
+        def line = [event: 'finished', result: result.resultType.name(),
+                    ms: result.endTime - result.startTime] + named(test)
+        if (result.exception != null) {
+            def trace = new StringWriter()
+            result.exception.printStackTrace(new PrintWriter(trace))
+            line.trace = trace.toString().take(60000)
+        }
+        write(line)
+    }
+
+    private Map named(TestDescriptor test) {
+        [task: task, class: test.className ?: '', name: test.name, title: test.displayName]
+    }
+
+    private static void write(Map line) {
+        // Asked for only now: the configuration cache would keep the path of an earlier run.
+        def path = System.getenv('STUDIOLITE_TEST_EVENTS')
+        if (path == null) return
+        def file = new File(path)
+        synchronized (StudioLiteTests) {
+            // Gone if the tests were stopped, though the last of them may still end.
+            if (file.exists()) file.append(JsonOutput.toJson(line) + '\n', 'UTF-8')
+        }
+    }
+}
+
+def variant = System.getenv('STUDIOLITE_TEST_VARIANT') ?: 'Debug'
+def only = (System.getenv('STUDIOLITE_TESTS') ?: '').readLines().findAll { !it.isEmpty() }
+
+allprojects { project ->
+    // What unit tests are called depends on the kind of the module, which only Gradle knows.
+    project.tasks.register('studioLiteTests') {
+        dependsOn({
+            def names = project.tasks.names
+            def android = ["test${variant}UnitTest".toString(), 'testDebugUnitTest'].find { it in names }
+            // A library may have flavors of its own.
+            if (android == null) android = names.find { it ==~ /test\w+DebugUnitTest/ }
+            def found = ([android] + ['testAndroidHostTest', 'jvmTest', 'desktopTest']).findAll { it != null && it in names }
+            if (found.isEmpty()) found = ['test'].findAll { it in names }
+            found.collect { project.tasks.named(it) }
+        })
+    }
+    project.tasks.withType(AbstractTestTask).configureEach { task ->
+        // Whoever starts the tests wants to see them run.
+        task.outputs.upToDateWhen { false }
+        task.outputs.doNotCacheIf('StudioLite shows them running') { true }
+        task.addTestListener(new StudioLiteTests(task: task.path))
+        if (!only.isEmpty()) {
+            only.each { task.filter.includeTestsMatching(it) }
+            // The chosen ones are in some of the modules.
+            task.filter.failOnNoMatchingTests = false
+        }
+    }
+}

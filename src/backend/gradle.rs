@@ -111,7 +111,7 @@ pub fn find_java(env: &ShellEnv) -> Option<(PathBuf, &'static str)> {
         .or_else(|| Some((android_studio_jbr()?, from_studio())))
 }
 
-async fn gradle_command(
+pub(super) async fn gradle_command(
     project: &Path,
     sdk: Option<&Sdk>,
     args: &[&str],
@@ -196,7 +196,7 @@ async fn gradle_command(
     Ok(cmd)
 }
 
-fn exit_code(status: ExitStatus) -> i32 {
+pub(super) fn exit_code(status: ExitStatus) -> i32 {
     // No code means the process was killed by a signal.
     status.code().unwrap_or(-1)
 }
@@ -242,7 +242,7 @@ pub async fn build_project(
 // Maintenance: clean, stop daemons
 // ---------------------------------------------------------------------------
 
-/// Runs one fixed Gradle invocation as a task, with the same streaming and Stop as a build.
+/// Runs one Gradle invocation as a task, with the same streaming and Stop as a build.
 async fn run_gradle_task(
     project: String,
     args: &[&str],
@@ -276,6 +276,17 @@ pub async fn clean_project(
     state: &TaskState,
 ) -> AppResult<TaskResult> {
     run_gradle_task(project, &["clean"], "clean", on_event, state).await
+}
+
+/// Whatever the user has typed.
+pub async fn run_arguments(
+    project: String,
+    arguments: Vec<String>,
+    on_event: Channel<TaskEvent>,
+    state: &TaskState,
+) -> AppResult<TaskResult> {
+    let args: Vec<&str> = arguments.iter().map(String::as_str).collect();
+    run_gradle_task(project, &args, "", on_event, state).await
 }
 
 /// `gradlew --stop`: stops the Gradle daemons of this Gradle version, freeing their memory.
@@ -752,7 +763,7 @@ pub async fn run_project(
 
 /// A failed build is a normal outcome (`success: false`), cancellation too.
 /// Only failures to run the task at all are returned as errors.
-fn finish(
+pub(super) fn finish(
     result: AppResult<i32>,
     started: Instant,
     serial: Option<String>,

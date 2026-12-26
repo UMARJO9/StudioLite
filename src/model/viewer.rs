@@ -16,6 +16,8 @@ pub enum Tab {
     #[default]
     None,
     Build,
+    /// Unit tests and what has come of them.
+    Tests,
     /// The network inspector.
     Network,
     /// The log of the device.
@@ -202,6 +204,7 @@ impl Model {
     /// Every open tab, in the order they are shown.
     pub fn open_tabs(&self) -> Vec<Tab> {
         let build = self.viewer.build_open.then_some(Tab::Build);
+        let tests = self.unit_tests.open.then_some(Tab::Tests);
         let network = self.network.open.then_some(Tab::Network);
         let logcat = self.logcat.open.then_some(Tab::Logcat);
         let screens = self.screens.open.then_some(Tab::Screens);
@@ -215,6 +218,7 @@ impl Model {
         let chats = self.chats.open_ids.iter().map(|id| Tab::Chat(id.clone()));
         let mut tabs: Vec<Tab> = build
             .into_iter()
+            .chain(tests)
             .chain(network)
             .chain(logcat)
             .chain(screens)

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use super::theme::{self, *};
 use super::widgets::*;
-use super::{history, icons};
+use super::{gradle_tasks, history, icons};
 use crate::backend::android::{Device, DeviceKind, DeviceState};
 use crate::backend::config::BuildConfig;
 use crate::model::Model;
@@ -16,6 +16,7 @@ use crate::model::devices::{Devices, boot_stage_text};
 use crate::model::network::State;
 use crate::model::tasks::{MainAction, Outcome, TaskKind};
 use crate::model::toolbar::Item;
+use crate::model::unit_tests::Scope;
 use crate::text::time;
 
 pub const HEIGHT: f32 = 40.0;
@@ -31,6 +32,7 @@ enum Fold {
     Network,
     Chat,
     Open,
+    Tests,
     Package,
     /// Rare tasks move to the menu of the main one.
     Tasks,
@@ -109,6 +111,8 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
                     Item::Target => target(ui, model, &mut folds),
                     Item::Build => build(ui, model, &mut folds),
                     Item::Package => package(ui, model, &mut folds),
+                    Item::Tests => tests(ui, model, &mut folds),
+                    Item::Gradle => gradle(ui, model),
                     Item::Chat => chat(ui, model, history, &mut folds),
                     Item::Network => network(ui, model, &mut folds),
                     Item::Logcat => logcat(ui, model, &mut folds),
@@ -989,6 +993,111 @@ fn package(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     });
 }
 
+fn tests(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
+    let title = tr!("Тесты", "Tests");
+    let results = &model.unit_tests;
+    let dot = match results.ended {
+        _ if results.run.failed > 0 => Some(RED),
+        Some((Outcome::Success, _)) if !results.run.is_empty() => Some(GREEN),
+        _ => None,
+    };
+    let button = Button::text(title)
+        .compact(folds.text(ui, Fold::Tests, title))
+        .with_icon(icons::FLASK_CONICAL)
+        .busy(results.running)
+        .dot(dot)
+        .tail(icons::CHEVRON_DOWN)
+        .outlined()
+        .enabled(model.project.info.is_some());
+    let hint = match model.project.info.is_some() {
+        false => tr!("Сначала откройте проект", "Open a project first"),
+        true => tr!(
+            "Unit-тесты: запустить и посмотреть, какие прошли",
+            "Unit tests: run them and see which have passed"
+        ),
+    };
+    let response = button.hint(ui, hint);
+    Popup::menu(&response).show(|ui| {
+        ui.set_width(290.0);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let blocked = model.task_blocked(TaskKind::Tests);
+        let enabled = blocked.is_none();
+        let mut run = None;
+        let own = model.tasks.target.module.clone();
+        let title = trf!("Тесты {own}", "Tests of {own}");
+        let hint = tr!("модуль, который вы запускаете", "the module that you run");
+        let row = MenuRow {
+            icon: Some(icons::PLAY),
+            hint: blocked.as_deref().unwrap_or(hint),
+            enabled,
+            ..MenuRow::new(&title)
+        };
+        if row.show(ui).clicked() {
+            run = Some(Scope::Module(own.clone()));
+        }
+        let all = MenuRow {
+            icon: Some(icons::LIST_CHECKS),
+            enabled,
+            ..MenuRow::new(tr!("Тесты всего проекта", "Tests of the whole project"))
+        };
+        if all.show(ui).clicked() {
+            run = Some(Scope::Project);
+        }
+        let failed = model.unit_tests.run.failed;
+        if failed > 0 {
+            let title = trf!("Только упавшие ({failed})", "Failed only ({failed})");
+            let row = MenuRow {
+                icon: Some(icons::ROTATE_CCW),
+                enabled,
+                ..MenuRow::new(&title)
+            };
+            if row.show(ui).clicked() {
+                model.run_failed_tests();
+            }
+        }
+        let others = model.tree.modules.iter().filter(|m| m.name != own);
+        let others: Vec<String> = others.map(|module| module.name.clone()).collect();
+        if !others.is_empty() {
+            ui.separator();
+            menu_title(ui, tr!("Другой модуль", "Another module"));
+            ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                for name in &others {
+                    let row = MenuRow {
+                        icon: Some(icons::PACKAGE),
+                        enabled,
+                        ..MenuRow::new(name)
+                    };
+                    if row.show(ui).clicked() {
+                        run = Some(Scope::Module(name.clone()));
+                    }
+                }
+            });
+        }
+        ui.separator();
+        let show = MenuRow {
+            icon: Some(icons::EYE),
+            ..MenuRow::new(tr!("Показать результаты", "Show the results"))
+        };
+        if show.show(ui).clicked() {
+            model.open_tests();
+        }
+        if let Some(scope) = run {
+            model.run_tests(scope);
+        }
+    });
+}
+
+fn gradle(ui: &mut Ui, model: &mut Model) {
+    let title = tr!("Задача Gradle", "Gradle task");
+    let button = Button::icon(icons::WRENCH, title).enabled(model.project.info.is_some());
+    let hint = tr!(
+        "Выполнить любую задачу Gradle: своя, избранные, недавние",
+        "Run any Gradle task: your own, favorites, recent ones"
+    );
+    let response = button.hint(ui, hint);
+    gradle_tasks::menu(model, &response);
+}
+
 fn chat(ui: &mut Ui, model: &mut Model, history: &mut bool, folds: &mut Folds) {
     let has_project = model.project.info.is_some();
     let hint = if has_project {
@@ -1134,7 +1243,25 @@ fn status(ui: &mut Ui, model: &mut Model) {
             _ if task.stage.is_empty() => tr!("запуск…", "starting…"),
             _ => &task.stage,
         };
-        let text = format!("{}: {stage}", task.kind.title());
+        let title = model.tasks.title(task.kind);
+        let text = match task.kind {
+            // What the user has typed says it all.
+            TaskKind::Custom => title.to_string(),
+            TaskKind::Tests if !task.stopping && !model.unit_tests.run.is_empty() => {
+                let run = &model.unit_tests.run;
+                match run.total() {
+                    Some(total) => {
+                        trf!(
+                            "{title}: {} из {total}",
+                            "{title}: {} of {total}",
+                            run.done()
+                        )
+                    }
+                    None => format!("{title}: {}", run.done()),
+                }
+            }
+            _ => format!("{title}: {stage}"),
+        };
         (
             None,
             TEXT_BRIGHT,
@@ -1152,17 +1279,26 @@ fn status(ui: &mut Ui, model: &mut Model) {
                 tr!("не удалось выполнить", "could not be run"),
             ),
         };
-        let text = format!("{}: {text}", task.kind.title());
+        let text = format!("{}: {text}", model.tasks.title(task.kind));
         (Some(icon), color, text, time::duration(task.duration_ms))
     } else {
         return;
     };
     const ICON: f32 = 22.0;
     let room = ui.available_width();
-    let hint = trf!(
-        "{text}, {time}. Показать вывод сборки",
-        "{text}, {time}. Show the build output"
-    );
+    let tasks = &model.tasks;
+    let running = tasks.running.as_ref().map(|task| task.kind);
+    let tests = running.or(tasks.last.as_ref().map(|task| task.kind)) == Some(TaskKind::Tests);
+    let hint = match tests {
+        true => trf!(
+            "{text}, {time}. Показать тесты",
+            "{text}, {time}. Show the tests"
+        ),
+        false => trf!(
+            "{text}, {time}. Показать вывод сборки",
+            "{text}, {time}. Show the build output"
+        ),
+    };
     let mut time = line(ui, &time, theme::sans(12.0), TEXT_DIM, 100.0);
     if ICON + time.size().x > room {
         time = line(ui, "", theme::sans(12.0), TEXT_DIM, 0.0);
@@ -1187,6 +1323,10 @@ fn status(ui: &mut Ui, model: &mut Model) {
     draw_line(ui.painter(), rect.left() + ICON, center.y, label);
     draw_line(ui.painter(), rect.left() + before_time, center.y, time);
     if response.on_hover_text(hint).clicked() {
-        model.viewer.show_build();
+        if tests {
+            model.open_tests();
+        } else {
+            model.viewer.show_build();
+        }
     }
 }

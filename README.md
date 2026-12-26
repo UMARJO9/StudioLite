@@ -37,6 +37,12 @@ APKs and AABs have their own build button and are saved to `dist/`.
 
 <img src="docs/images/build.png" alt="Build progress">
 
+### Tests and Gradle tasks
+
+The Tests button runs the unit tests of a module or of the whole project. You see how many are done and which have
+passed, failed or been skipped; a failed one shows its cause and leads to the line of code. Run the failed ones, one
+class or one test again. Type any other Gradle task yourself: favorites and recent ones stay at hand.
+
 ### Network inspector
 
 See your app's requests with headers and bodies: HTTPS, HTTP/2, gRPC and WebSocket. Mock a server response,
@@ -116,6 +122,7 @@ These are usually found automatically. If not, set the paths in the settings (th
 
 - **Reading HTTPS and profiling screens** add files to `src/debug`, only when you click the button and after showing
   you the list. They are not included in release builds.
+- **Tests** are run with a Gradle init script from StudioLite's own folder: the project's files are not changed.
 - **Recording network traffic** temporarily changes the phone's proxy and restores it when you stop. If StudioLite
   crashes, the proxy is restored the next time you start it with the phone connected.
 - **The certificate** for reading HTTPS is created on your computer, and its key never leaves it.

@@ -1930,6 +1930,105 @@ fn agents_and_background_commands_are_seen() {
 }
 
 /// What is drawn in Russian letters.
+/// One test that has passed, one that has not and one that was not run.
+fn some_tests(model: &mut Model) {
+    use crate::text::test_run::Event;
+    model.open_tests();
+    let tests = &mut model.unit_tests;
+    for (class, name, result) in [
+        ("GoodTest", "adds", "SUCCESS"),
+        ("CartTest", "total", "FAILURE"),
+        ("CartTest", "later", "SKIPPED"),
+    ] {
+        let line = serde_json::json!({
+            "event": "finished", "result": result, "ms": 1200, "task": ":app:testDebugUnitTest",
+            "class": format!("shop.{class}"), "name": name, "title": name,
+            "trace": if result == "FAILURE" {
+                "java.lang.AssertionError: expected:<3> but was:<4>\n\
+                 \tat org.junit.Assert.fail(Assert.java:89)\n\
+                 \tat shop.CartTest.total(shop.kt:1)"
+            } else { "" },
+        });
+        tests.run.read(Event::parse(&line.to_string()).unwrap());
+    }
+    tests.ended = Some((crate::model::tasks::Outcome::Failed, 5000));
+    tests.selected = Some((1, 0));
+    tests.broken = vec![":core:compileDebugKotlin".into()];
+}
+
+#[test]
+fn tests_are_listed_and_lead_to_the_code() {
+    let mut window = Window::open("ui-tests", true, true, None);
+    window.wait("files", |m| {
+        m.chats.is_configured() || !m.tree.rows.is_empty()
+    });
+    window.click(Role::Button, "Тесты");
+    assert!(window.has(Role::MenuItem, "Тесты всего проекта"));
+    assert!(!window.has(Role::MenuItem, "Только упавшие (1)"));
+    window.click(Role::MenuItem, "Показать результаты");
+    assert!(window.has(Role::Button, "Запустить тесты"));
+
+    some_tests(window.model());
+    window.model().load_chat_files();
+    window.wait("files", |m| !m.chats.files.is_empty());
+    assert!(window.has(
+        Role::ProgressIndicator,
+        "Тесты: весь проект — есть ошибки 1/3"
+    ));
+    let row = |window: &Window, label: &str| {
+        let row = window.harness.get_by_role_and_label(Role::TreeItem, label);
+        row.rect().top()
+    };
+    let alert = "Протестировано не всё, не удалось собрать: :core:compileDebugKotlin";
+    assert!(window.has(Role::Alert, alert));
+    // Those that failed are above, though they ran later.
+    assert!(row(&window, "total, не прошёл") < row(&window, "adds, прошёл"));
+
+    window.click(Role::Button, "Прошли");
+    assert!(!window.has(Role::TreeItem, "total, не прошёл"));
+    window.click(Role::Button, "Все");
+    window.click(Role::TreeItem, "CartTest");
+    assert!(!window.has(Role::TreeItem, "total, не прошёл"));
+    window.click(Role::TreeItem, "CartTest");
+    window.click(Role::TreeItem, "adds, прошёл");
+    assert_eq!(window.model().unit_tests.selected, Some((0, 0)));
+    window.click(Role::TreeItem, "total, не прошёл");
+
+    window.click(Role::Button, "Спросить в чате");
+    let Tab::Chat(id) = window.model().viewer.active.clone() else {
+        panic!("a chat has to be open");
+    };
+    let draft = window.model().chats.runtime(&id).unwrap().draft.clone();
+    assert!(draft.contains("shop.CartTest > total\njava.lang.AssertionError"));
+    window.model().open_tests();
+    window.step();
+    window.click(Role::Button, "shop.kt:1");
+    assert!(matches!(&window.model().viewer.active, Tab::File(path) if path.ends_with("shop.kt")));
+}
+
+#[test]
+fn any_gradle_task_is_typed_and_kept() {
+    let mut window = Window::open("ui-gradle", true, true, None);
+    window.click(Role::Button, "Задача Gradle");
+    // For a start there is something to choose from.
+    assert!(window.has(Role::MenuItem, ":app:lintDebug"));
+    window.harness.event(Event::Text("lint --info".into()));
+    window.step();
+    assert_eq!(window.model().gradle_tasks.draft, "lint --info");
+    window.click(Role::Button, "Добавить в избранное");
+    assert!(window.has(Role::MenuItem, "lint --info"));
+    assert!(!window.has(Role::MenuItem, ":app:lintDebug"));
+    window.click(Role::MenuItem, "lint --info");
+    assert_eq!(window.model().tasks.command, "lint --info");
+    assert!(window.model().viewer.active == Tab::Build);
+    window.wait("the end", |m| m.tasks.running.is_none());
+
+    window.click(Role::Button, "Задача Gradle");
+    window.click(Role::Button, "Убрать из избранного: lint --info");
+    assert_eq!(window.model().gradle_tasks.commands.recent, ["lint --info"]);
+    assert!(window.model().gradle_tasks.commands.favorites.is_empty());
+}
+
 fn russian_texts(window: &Window) -> Vec<String> {
     fn collect(shape: &Shape, found: &mut Vec<String>) {
         match shape {
@@ -1969,9 +2068,11 @@ fn the_language_is_changed_in_the_settings() {
 
     // Every tab and window there is.
     type Open = fn(&mut Model);
-    let steps: [(&str, Open); 11] = [
+    let steps: [(&str, Open); 13] = [
         ("start", |_| {}),
         ("build", |m| m.viewer.show_build()),
+        ("no tests", Model::open_tests),
+        ("tests", some_tests),
         ("network", Model::open_network),
         ("logcat", Model::open_logcat),
         ("screens", Model::open_screens),
@@ -2001,6 +2102,8 @@ fn the_language_is_changed_in_the_settings() {
         "Customize the toolbar",
         "Permissions",
         "Choose an action",
+        "Tests",
+        "Gradle task",
     ] {
         if window.has(Role::Button, menu) {
             window.click(Role::Button, menu);

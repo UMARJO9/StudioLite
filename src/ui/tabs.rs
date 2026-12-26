@@ -16,6 +16,7 @@ use super::mirror::MirrorView;
 use super::network::NetworkView;
 use super::screens::ScreensView;
 use super::theme::{self, *};
+use super::unit_tests::UnitTestsView;
 use super::widgets::*;
 use super::{console, icons, viewer};
 use crate::model::Model;
@@ -50,6 +51,7 @@ struct Floating {
 pub struct Center {
     chat: ChatView,
     console: console::ConsoleView,
+    unit_tests: UnitTestsView,
     network: NetworkView,
     history: HistoryView,
     screens: ScreensView,
@@ -95,6 +97,23 @@ fn labels(model: &Model) -> Vec<Label> {
                 preview: false,
                 tab,
             },
+            Tab::Tests => {
+                let run = &model.unit_tests.run;
+                let running = model.unit_tests.running;
+                let title = match run.percent().filter(|_| running && !run.is_empty()) {
+                    Some(percent) => trf!("Тесты {percent} %", "Tests {percent} %"),
+                    None => tr!("Тесты", "Tests").into(),
+                };
+                Label {
+                    title,
+                    hint: tr!("Unit-тесты", "Unit tests").into(),
+                    icon: Some(icons::FLASK_CONICAL),
+                    color: (run.failed > 0).then_some(RED),
+                    busy: running,
+                    preview: false,
+                    tab,
+                }
+            }
             Tab::Network => Label {
                 title: tr!("Сеть", "Network").into(),
                 hint: tr!("Инспектор сети", "Network inspector").into(),
@@ -199,6 +218,7 @@ fn close(model: &mut Model, tab: &Tab) {
     match tab {
         Tab::None => {}
         Tab::Build => model.viewer.close_build(),
+        Tab::Tests => model.close_tests(),
         Tab::Network => model.close_network(),
         Tab::History => model.close_history(),
         Tab::Logcat => model.close_logcat(),
@@ -236,6 +256,7 @@ impl Center {
                 },
             ),
             Tab::Build => self.console.show(ui, model),
+            Tab::Tests => self.unit_tests.show(ui, model),
             Tab::Network => self.network.show(ui, model),
             Tab::History => self.history.show(ui, model),
             Tab::Logcat => self.logcat.show(ui, model),

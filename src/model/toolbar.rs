@@ -16,6 +16,8 @@ pub enum Item {
     Target,
     Build,
     Package,
+    Tests,
+    Gradle,
     Chat,
     Network,
     Logcat,
@@ -24,7 +26,7 @@ pub enum Item {
 }
 
 /// In the order they have until the user changes it.
-pub const ALL: [Item; 12] = [
+pub const ALL: [Item; 14] = [
     Item::Project,
     Item::Git,
     Item::Device,
@@ -32,6 +34,8 @@ pub const ALL: [Item; 12] = [
     Item::Target,
     Item::Build,
     Item::Package,
+    Item::Tests,
+    Item::Gradle,
     Item::Chat,
     Item::Network,
     Item::Logcat,
@@ -49,6 +53,8 @@ impl Item {
             Self::Target => tr!("Модуль и вариант сборки", "Module and build variant"),
             Self::Build => tr!("Сборка, остановка, очистка", "Build, stop, clean"),
             Self::Package => tr!("Сборка APK и AAB", "Build APK and AAB"),
+            Self::Tests => tr!("Unit-тесты", "Unit tests"),
+            Self::Gradle => tr!("Любая задача Gradle", "Any Gradle task"),
             Self::Chat => tr!("Чат", "Chat"),
             Self::Network => tr!("Сеть", "Network"),
             Self::Logcat => "Logcat",
@@ -244,12 +250,14 @@ mod tests {
             Item::Target,
             Item::Build,
             Item::Package,
+            Item::Tests,
+            Item::Gradle,
             Item::Project,
             Item::Git,
         ];
         assert_eq!(bar.order, expected);
         assert_eq!(bar.hidden, [Item::Chat]);
-        assert_eq!(bar.shown().len(), 11);
+        assert_eq!(bar.shown().len(), 13);
         assert!(Toolbar::restore(Saved::default()).is_default());
     }
 

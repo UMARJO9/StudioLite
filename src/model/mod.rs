@@ -7,6 +7,7 @@ pub mod chats;
 pub mod console;
 pub mod devices;
 pub mod git;
+pub mod gradle_tasks;
 mod har;
 pub mod images;
 pub mod logcat;
@@ -21,6 +22,7 @@ pub mod tasks;
 pub mod toasts;
 pub mod toolbar;
 pub mod tree;
+pub mod unit_tests;
 pub mod viewer;
 pub mod wireless;
 
@@ -105,6 +107,8 @@ pub struct Model {
     pub git: git::Git,
     pub devices: devices::Devices,
     pub tasks: tasks::Tasks,
+    pub gradle_tasks: gradle_tasks::GradleTasks,
+    pub unit_tests: unit_tests::UnitTests,
     pub console: console::Console,
     pub viewer: viewer::Viewer,
     session: session::Session,
@@ -144,6 +148,8 @@ impl Model {
             git: Default::default(),
             devices: Default::default(),
             tasks: Default::default(),
+            gradle_tasks: Default::default(),
+            unit_tests: Default::default(),
             console: Default::default(),
             viewer: Default::default(),
             session: Default::default(),

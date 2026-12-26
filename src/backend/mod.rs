@@ -20,6 +20,7 @@ pub mod screens;
 pub mod sdk;
 pub mod search;
 pub mod shell_env;
+pub mod unit_tests;
 pub mod wireless;
 
 #[cfg(test)]

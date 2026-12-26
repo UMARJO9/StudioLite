@@ -13,8 +13,10 @@ use crate::backend::error::AppResult;
 use crate::backend::gradle::{self, PackageVariant, RunTarget, TaskResult};
 use crate::backend::modules::Module;
 use crate::backend::process::{self, TaskEvent, TaskState};
+use crate::backend::unit_tests;
 use crate::text::build_progress::{Known, Progress};
 use crate::text::console_level::Level;
+use crate::text::gradle_command;
 use crate::text::gradle_modules::ModuleKind;
 use crate::text::time;
 
@@ -26,6 +28,9 @@ pub enum TaskKind {
     StopDaemon,
     PackageDebug,
     PackageRelease,
+    Tests,
+    /// What the user has typed.
+    Custom,
 }
 
 impl TaskKind {
@@ -37,6 +42,8 @@ impl TaskKind {
             Self::StopDaemon => "Stop Gradle",
             Self::PackageDebug => "Debug APK",
             Self::PackageRelease => "Release APK + AAB",
+            Self::Tests => tr!("Тесты", "Tests"),
+            Self::Custom => "Gradle",
         }
     }
 }
@@ -93,7 +100,18 @@ pub struct Tasks {
     pub target: Target,
     /// A flavour being typed in the menu.
     pub flavor_draft: String,
+    /// The arguments of the task the user has typed, now running or the last one.
+    pub command: String,
     pub(super) state: Arc<TaskState>,
+}
+
+impl Tasks {
+    pub fn title(&self, kind: TaskKind) -> &str {
+        match kind {
+            TaskKind::Custom => &self.command,
+            _ => kind.title(),
+        }
+    }
 }
 
 /// The module and the product flavour that Build, Run and packaging use.
@@ -120,6 +138,13 @@ const KNOWN: &str = "buildSizes";
 
 /// Targets by project.
 const TARGETS: &str = "buildTargets";
+
+pub(super) fn failed() -> &'static str {
+    tr!(
+        "завершился с ошибкой, подробности в консоли",
+        "failed, see the console for details"
+    )
+}
 
 fn unsigned() -> &'static str {
     tr!(
@@ -317,7 +342,12 @@ impl Model {
     fn build_key(&self, kind: TaskKind) -> Option<String> {
         let (project, target) = (self.project.path()?, &self.tasks.target);
         let (module, flavor) = (&target.module, &target.flavor);
-        Some(format!("{project}|{}|{module}|{flavor}", kind.title()))
+        let title = match kind {
+            // The same in every language.
+            TaskKind::Tests => "Tests",
+            _ => self.tasks.title(kind),
+        };
+        Some(format!("{project}|{title}|{module}|{flavor}"))
     }
 
     fn remember_build(&self, key: Option<String>, duration_ms: u64) {
@@ -361,8 +391,12 @@ impl Model {
             stopping: false,
         });
         self.console.clear();
-        // Bring the output into view: its tab is closed until a task runs.
-        self.viewer.show_build();
+        let tests = (kind == TaskKind::Tests).then(|| self.tests_started(&path));
+        if tests.is_none() {
+            // Bring the output into view: its tab is closed until a task runs.
+            self.viewer.show_build();
+        }
+        let arguments = gradle_command::arguments(&self.tasks.command).unwrap_or_default();
 
         let events = self.jobs.channel(|model, event| match event {
             TaskEvent::Lines { lines } => {
@@ -379,9 +413,18 @@ impl Model {
                 model.network.retry_https();
             }
         });
+        let shown = path.clone();
+        let test_events = self.jobs.channel(move |model, event| {
+            if model.project.path() == Some(&shown) && model.unit_tests.running {
+                model.test_event(event);
+            }
+        });
         let state = self.tasks.state.clone();
         let project = path.clone();
         let work = async move {
+            if let Some(tests) = tests {
+                return unit_tests::run(tests, events, test_events, &state).await;
+            }
             match (kind, target) {
                 (TaskKind::Run, Some(target)) => {
                     gradle::run_project(path, target, config, events, &state).await
@@ -398,7 +441,10 @@ impl Model {
                 (TaskKind::StopDaemon, _) => {
                     gradle::stop_gradle_daemons(path, events, &state).await
                 }
-                (TaskKind::Build | TaskKind::Run, _) => {
+                (TaskKind::Custom, _) => {
+                    gradle::run_arguments(path, arguments, events, &state).await
+                }
+                (TaskKind::Build | TaskKind::Run | TaskKind::Tests, _) => {
                     gradle::build_project(path, config, events, &state).await
                 }
             }
@@ -419,7 +465,8 @@ impl Model {
         project: String,
         result: AppResult<TaskResult>,
     ) {
-        let title = kind.title();
+        let title = self.tasks.title(kind).to_string();
+        let title = title.as_str();
         let started = self.tasks.running.take().map(|running| running.started);
         let (outcome, duration_ms) = match result {
             Ok(result) => {
@@ -445,13 +492,10 @@ impl Model {
                         "{title}: failed (code {code}) in {time}"
                     );
                     self.console.push(text, Level::Error);
-                    self.toasts.error(
-                        title,
-                        tr!(
-                            "завершился с ошибкой, подробности в консоли",
-                            "failed, see the console for details"
-                        ),
-                    );
+                    // Of tests there is more to say, see below.
+                    if kind != TaskKind::Tests {
+                        self.toasts.error(title, failed());
+                    }
                     Outcome::Failed
                 };
                 (outcome, result.duration_ms)
@@ -465,6 +509,12 @@ impl Model {
                 )
             }
         };
+        if kind == TaskKind::Tests {
+            let told = self.tests_finished(outcome, duration_ms);
+            if outcome == Outcome::Failed {
+                self.toasts.error(title, told);
+            }
+        }
         self.tasks.last = Some(FinishedTask {
             kind,
             outcome,

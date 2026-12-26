@@ -29,6 +29,8 @@ pub struct Progress {
     pub warnings: usize,
     /// The task that broke the build.
     pub failed: Option<String>,
+    /// All of them: there are several if Gradle goes on after a failure.
+    pub all_failed: Vec<String>,
 }
 
 impl Progress {
@@ -70,6 +72,7 @@ impl Progress {
             }
             if outcome == "FAILED" {
                 self.failed = Some(task.to_string());
+                self.all_failed.push(task.to_string());
             }
             self.task = task.to_string();
         } else if line.starts_with("> Configure project") {

@@ -94,9 +94,14 @@ impl BuildConfig {
         }
     }
 
+    /// `DemoDebug`, as in the names of tasks.
+    pub fn task_suffix(&self) -> String {
+        capitalized(&self.variant())
+    }
+
     /// `:app:assembleDemoDebug`
     pub fn task(&self, action: &str) -> String {
-        let variant = capitalized(&self.variant());
+        let variant = self.task_suffix();
         format!(":{}:{}{}", self.module.trim_matches(':'), action, variant)
     }
 

@@ -105,7 +105,7 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
         ui.ctx().request_repaint_after(Duration::from_millis(500));
         draw_spinner(ui, mark, 15.0, ACCENT);
         color = TEXT_BRIGHT;
-        title = running.kind.title().to_string();
+        title = tasks.title(running.kind).to_string();
         let percent = progress.percent().filter(|_| !running.stopping);
         match percent {
             Some(percent) => {
@@ -153,7 +153,7 @@ fn progress(ui: &mut Ui, tasks: &Tasks) {
             Outcome::Failed | Outcome::Error => (icons::CIRCLE_X, RED, tr!("ошибка", "error")),
         };
         draw_icon(ui.painter(), mark, icon, 16.0, tint);
-        title = format!("{} — {word}", last.kind.title());
+        title = format!("{} — {word}", tasks.title(last.kind));
         color = tint;
         let success = last.outcome == Outcome::Success;
         let share = match progress.percent() {

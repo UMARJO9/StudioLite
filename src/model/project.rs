@@ -143,6 +143,8 @@ impl Model {
             self.tree.reset();
             self.git.reset();
             self.restore_target();
+            self.restore_gradle_tasks();
+            self.reset_tests();
             self.viewer.reset();
             self.search.reset();
             self.network.trust = None;

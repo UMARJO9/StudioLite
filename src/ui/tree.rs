@@ -1,6 +1,6 @@
 //! The project's files in the sidebar.
 
-use eframe::egui::{Color32, Popup, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
+use eframe::egui::{Color32, Popup, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2};
 
 use super::icons;
 use super::theme::{self, *};
@@ -34,6 +34,18 @@ pub fn buttons(ui: &mut Ui, model: &mut Model) {
         .clicked()
     {
         model.collapse_all_folders();
+    }
+    if model.has_git() {
+        let only = model.shows_only_changed();
+        let name = tr!("Только изменённые файлы", "Only changed files");
+        let button = Button::icon(icons::FILE_PEN, name).small().on(only);
+        let hint = tr!(
+            "Только изменённые файлы, которые ещё не закоммичены",
+            "Only changed files that are not committed yet"
+        );
+        if button.hint(ui, hint).clicked() {
+            model.show_only_changed(!only);
+        }
     }
     let search = Button::icon(icons::SEARCH, tr!("Поиск по проекту", "Search the project")).small();
     if search
@@ -111,8 +123,22 @@ fn modules(ui: &mut Ui, model: &mut Model) {
 }
 
 pub fn show(ui: &mut Ui, model: &mut Model) {
+    let only_changed = model.shows_only_changed();
+    if only_changed && !model.tree.rows.is_empty() {
+        let text = trf!(
+            "Не закоммичено: {}",
+            "Not committed: {}",
+            model.tree.changed
+        );
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.label(RichText::new(text).size(11.0).color(TEXT_DIM));
+        });
+    }
     if model.tree.rows.is_empty() {
-        let text = if model.tree.loading() {
+        let text = if only_changed && model.git.status_known {
+            tr!("Всё закоммичено", "Everything is committed")
+        } else if only_changed || model.tree.loading() {
             tr!("Загрузка…", "Loading…")
         } else {
             tr!("Папка пуста", "The folder is empty")
@@ -196,7 +222,11 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
         let pin = response.double_clicked();
         *todo = action(move |model| {
             model.tree.selected = Some(entry.path.clone());
-            if open && !entry.is_dir {
+            if open && !entry.is_dir && model.is_deleted(&entry.path) {
+                let name = &entry.name;
+                let text = trf!("Файл удалён: {name}", "The file is deleted: {name}");
+                model.toasts.info(text);
+            } else if open && !entry.is_dir {
                 // A single click previews a file, a double click keeps its tab open.
                 model.open_file(&entry, pin);
             } else if open {
@@ -214,20 +244,25 @@ fn row(ui: &mut Ui, model: &Model, index: usize, todo: &mut Action) {
             };
             row.show(ui).clicked()
         };
-        if item(
-            ui,
-            icons::EXTERNAL_LINK,
-            tr!("Открыть в системе", "Open in the system"),
-        ) {
+        let exists = !model.is_deleted(&entry.path);
+        if exists
+            && item(
+                ui,
+                icons::EXTERNAL_LINK,
+                tr!("Открыть в системе", "Open in the system"),
+            )
+        {
             let path = path();
             *todo = action(move |model| model.open_in_system(path));
             ui.close();
         }
-        if item(
-            ui,
-            icons::FOLDER_SEARCH,
-            tr!("Показать в проводнике", "Show in the file manager"),
-        ) {
+        if exists
+            && item(
+                ui,
+                icons::FOLDER_SEARCH,
+                tr!("Показать в проводнике", "Show in the file manager"),
+            )
+        {
             let path = path();
             *todo = action(move |model| model.reveal_in_file_manager(path));
             ui.close();

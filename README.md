@@ -60,7 +60,7 @@ next to it opens the right line of code. Search understands `word`, `-exclude` a
 ### Git
 
 A graph of all branches, line-by-line changes for every commit, stashes, and line authors right in the file. Modified
-and new files are highlighted in the project tree.
+and new files are highlighted in the project tree, and a button above it leaves only what is not committed yet.
 
 <img src="docs/images/git.png" alt="Commit graph">
 

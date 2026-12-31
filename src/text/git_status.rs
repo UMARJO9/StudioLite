@@ -51,6 +51,16 @@ impl StatusIndex {
         index
     }
 
+    /// Everything git has reported inside `root`: paths from there with `/` between folders.
+    pub fn inside(&self, root: &Path) -> Vec<(String, Kind)> {
+        let files = self.files.iter().filter_map(|(path, kind)| {
+            let parts = path.strip_prefix(root).ok()?.iter();
+            let parts: Vec<_> = parts.map(|part| part.to_string_lossy()).collect();
+            Some((parts.join("/"), *kind))
+        });
+        files.filter(|(path, _)| !path.is_empty()).collect()
+    }
+
     pub fn get(&self, path: &str) -> Option<Kind> {
         let path = Path::new(path);
         self.files
@@ -104,5 +114,9 @@ mod tests {
         for (path, expected) in cases {
             assert_eq!(index.get(path), expected, "{path}");
         }
+        let mut inside = index.inside(Path::new("/repo/lib"));
+        inside.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected = [("a/One.kt", Kind::Untracked), ("a/Two.kt", Kind::Added)];
+        assert_eq!(inside, expected.map(|(path, kind)| (path.into(), kind)));
     }
 }

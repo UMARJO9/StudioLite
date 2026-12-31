@@ -1,12 +1,15 @@
 //! The file tree. A folder is read when it is first expanded.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::Model;
 use crate::backend::error::AppError;
 use crate::backend::fs::{self, FileEntry};
+use crate::backend::git::GitStatusKind;
 use crate::backend::modules::{self, Module};
+use crate::text::git_changes::{self, ChangedFile, Row};
+use crate::text::git_status::StatusIndex;
 
 pub struct TreeRow {
     pub entry: FileEntry,
@@ -26,6 +29,12 @@ pub struct Tree {
     /// Loaded listings by folder path.
     children: HashMap<String, Vec<FileEntry>>,
     expanded: HashSet<String>,
+    /// Only files that are not committed yet, if there is git.
+    only_changed: bool,
+    /// How many of them there are.
+    pub changed: usize,
+    /// Closed folders among them: there all are open at first.
+    folded: HashSet<String>,
     /// Folders still being read by the current refresh.
     pending: usize,
     /// Changes on reset, so that answers about the previous project are ignored.
@@ -45,6 +54,7 @@ impl Tree {
     pub(super) fn reset(&mut self) {
         *self = Self {
             generation: self.generation + 1,
+            only_changed: self.only_changed,
             ..Default::default()
         };
     }
@@ -69,9 +79,76 @@ impl Tree {
             }
         }
     }
+
+    /// Made of what git says and not of folders: deleted files are there too.
+    fn rebuild_changed(&mut self, root: &str, status: &StatusIndex) {
+        let files = status.inside(Path::new(root)).into_iter();
+        let files: Vec<ChangedFile> = files
+            .map(|(path, kind)| ChangedFile {
+                path,
+                renamed_from: None,
+                kind,
+                lines: None,
+            })
+            .collect();
+        self.changed = files.len();
+        self.rows.clear();
+        let full_path = |path: &str| {
+            let parts = path.split('/').filter(|part| !part.is_empty());
+            let path = parts.fold(PathBuf::from(root), |path, part| path.join(part));
+            path.to_string_lossy().into_owned()
+        };
+        // Rows deeper than this are in a closed folder.
+        let mut closed = None;
+        for row in git_changes::tree(&files) {
+            let depth = row.depth();
+            if closed.is_some_and(|closed| depth > closed) {
+                continue;
+            }
+            closed = None;
+            let (name, path, is_dir) = match row {
+                Row::Folder { name, path, .. } => (name, full_path(&path), true),
+                Row::File { index, .. } => {
+                    let path = &files[index].path;
+                    let name = path.rsplit('/').next().unwrap_or(path);
+                    (name.to_string(), full_path(path), false)
+                }
+            };
+            let expanded = is_dir && !self.folded.contains(&path);
+            if is_dir && !expanded {
+                closed = Some(depth);
+            }
+            self.rows.push(TreeRow {
+                entry: FileEntry { name, path, is_dir },
+                depth,
+                expanded,
+            });
+        }
+    }
 }
 
 impl Model {
+    pub(super) fn restore_tree(&mut self) {
+        self.tree.only_changed = self.setting("treeOnlyChanged") == Some(true);
+    }
+
+    /// Whether the tree has only files that are not committed yet.
+    pub fn shows_only_changed(&self) -> bool {
+        self.tree.only_changed && self.has_git()
+    }
+
+    pub fn has_git(&self) -> bool {
+        self.repository().is_some()
+    }
+
+    pub fn show_only_changed(&mut self, only: bool) {
+        self.tree.only_changed = only;
+        self.tree.folded.clear();
+        self.save_setting("treeOnlyChanged", only);
+        self.rebuild_tree();
+        self.refresh_git_status();
+    }
+
     /// Re-reads the root and every expanded folder.
     pub fn refresh_tree(&mut self) {
         let Some(root) = self.project.path().map(String::from) else {
@@ -118,6 +195,10 @@ impl Model {
                 "The module is outside the project folder: {path}"
             ));
             return;
+        }
+        if self.shows_only_changed() {
+            // The folder may have no changes.
+            self.show_only_changed(false);
         }
         let folders = Path::new(path).ancestors();
         for folder in folders.take_while(|folder| *folder != Path::new(&root)) {
@@ -169,11 +250,17 @@ impl Model {
                 }
             }
         }
-        self.tree.rebuild(&root);
+        self.rebuild_tree();
     }
 
     pub fn toggle_folder(&mut self, entry: &FileEntry) {
         let path = entry.path.clone();
+        if self.shows_only_changed() {
+            if !self.tree.folded.remove(&path) {
+                self.tree.folded.insert(path);
+            }
+            return self.rebuild_tree();
+        }
         if !self.tree.expanded.remove(&path) {
             self.tree.expanded.insert(path.clone());
             if !self.tree.children.contains_key(&path) {
@@ -192,14 +279,31 @@ impl Model {
     }
 
     pub fn collapse_all_folders(&mut self) {
-        self.tree.expanded.clear();
+        if self.shows_only_changed() {
+            // Those inside closed folders are not among the rows.
+            self.tree.folded.clear();
+            self.rebuild_tree();
+            let folders = self.tree.rows.iter().filter(|row| row.entry.is_dir);
+            self.tree.folded = folders.map(|row| row.entry.path.clone()).collect();
+        } else {
+            self.tree.expanded.clear();
+        }
         self.rebuild_tree();
     }
 
-    fn rebuild_tree(&mut self) {
-        if let Some(root) = self.project.path().map(String::from) {
+    pub(super) fn rebuild_tree(&mut self) {
+        let Some(root) = self.project.path().map(String::from) else {
+            return;
+        };
+        if self.shows_only_changed() {
+            self.tree.rebuild_changed(&root, &self.git.status);
+        } else {
             self.tree.rebuild(&root);
         }
+    }
+
+    pub fn is_deleted(&self, path: &str) -> bool {
+        self.git.status.get(path) == Some(GitStatusKind::Deleted)
     }
 
     pub fn open_in_system(&mut self, path: String) {

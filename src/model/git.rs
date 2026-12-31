@@ -75,6 +75,8 @@ pub struct Git {
     pub branch: Option<String>,
     pub branches: Vec<Branch>,
     pub status: StatusIndex,
+    /// `status` has been read.
+    pub status_known: bool,
     /// Commits of all branches.
     pub log: Log,
     pub history: History,
@@ -140,9 +142,12 @@ impl Model {
             .and_then(|info| info.git_root.clone())
             .unwrap_or_else(|| path.clone());
         let generation = self.git.generation;
+        let each_new = self.shows_only_changed();
         let work = async move {
-            let (branch, status) =
-                tokio::join!(git::git_branch(path.clone()), git::git_status(path));
+            let (branch, status) = tokio::join!(
+                git::git_branch(path.clone()),
+                git::git_status(path, each_new)
+            );
             Ok::<_, crate::backend::error::AppError>((
                 branch?,
                 StatusIndex::new(status?, Path::new(&root)),
@@ -155,7 +160,13 @@ impl Model {
             match result {
                 Ok((branch, status)) => {
                     model.git.branch = branch;
+                    // The tree has been switched meanwhile, and files of new folders are missing.
+                    if model.shows_only_changed() && !each_new {
+                        return model.refresh_git_status();
+                    }
                     model.git.status = status;
+                    model.git.status_known = true;
+                    model.rebuild_tree();
                 }
                 Err(e) => model.toasts.error(tr!("Git-статус", "Git status"), e),
             }

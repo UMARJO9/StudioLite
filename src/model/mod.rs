@@ -178,6 +178,7 @@ impl Model {
     pub fn start(&mut self) {
         self.restore_language();
         self.restore_paths();
+        self.restore_tree();
         self.restore_toolbar();
         self.restore_network();
         self.restore_logcat();

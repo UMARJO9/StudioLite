@@ -41,7 +41,7 @@ async fn smoke_project_and_git() {
             "branch: {:?}",
             git::git_branch(info.path.clone()).await.unwrap()
         );
-        let status = git::git_status(info.path.clone()).await.unwrap();
+        let status = git::git_status(info.path.clone(), false).await.unwrap();
         println!(
             "status: {} entries, first: {:?}",
             status.len(),

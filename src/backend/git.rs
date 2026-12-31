@@ -147,10 +147,15 @@ fn parse_status(raw: &[u8]) -> Vec<(String, GitStatusKind)> {
     result
 }
 
-pub async fn git_status(project: String) -> AppResult<Vec<GitFileStatus>> {
+/// A new folder is one entry, unless `each_new` asks for every file in it.
+pub async fn git_status(project: String, each_new: bool) -> AppResult<Vec<GitFileStatus>> {
     let project = project_dir(&project)?;
     let root = require_repo(&project).await?;
-    let raw = run_git(&project, &["status", "--porcelain=v1", "-z"]).await?;
+    let mut args = vec!["status", "--porcelain=v1", "-z"];
+    if each_new {
+        args.push("--untracked-files=all");
+    }
+    let raw = run_git(&project, &args).await?;
     Ok(parse_status(&raw)
         .into_iter()
         .map(|(rel, status)| {

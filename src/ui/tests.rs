@@ -652,6 +652,61 @@ fn shift_twice_searches_the_project() {
 }
 
 #[test]
+fn the_tree_can_have_only_changed_files() {
+    let mut window = Window::open("ui-changed", true, true, None);
+    let folder = window.files.dir.join("shop");
+    let git = |args: &[&str]| {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(&folder);
+        command.args(["-c", "user.name=t", "-c", "user.email=t@t"]);
+        command.args(["-c", "commit.gpgsign=false"]).args(args);
+        assert!(command.status().unwrap().success());
+    };
+    let toggle = "Только изменённые файлы";
+    // There is nothing to compare with yet.
+    assert!(!window.has(Role::Button, toggle));
+    std::fs::write(folder.join("gone.kt"), "").unwrap();
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "First"]);
+    let path = folder.to_string_lossy().into_owned();
+    window.model().open_project(path);
+    window.wait("git", |m| m.git.status_known && !m.tree.rows.is_empty());
+    window.click(Role::Button, toggle);
+    assert!(window.has(Role::Label, "Всё закоммичено"));
+
+    std::fs::write(folder.join("shop.kt"), "fun changed() {}\n").unwrap();
+    std::fs::remove_file(folder.join("gone.kt")).unwrap();
+    let new = folder.join("feature").join("cart");
+    std::fs::create_dir_all(&new).unwrap();
+    std::fs::write(new.join("Cart.kt"), "").unwrap();
+    window.click(Role::Button, "Обновить файлы");
+    window.wait("changes", |m| m.tree.changed == 3);
+    assert!(window.has(Role::Label, "Не закоммичено: 3"));
+    for name in ["shop.kt", "gone.kt", "feature/cart", "Cart.kt"] {
+        assert!(window.has(Role::TreeItem, name), "{name}");
+    }
+    assert!(!window.has(Role::TreeItem, "gradlew"));
+
+    window.click(Role::TreeItem, "feature/cart");
+    assert!(!window.has(Role::TreeItem, "Cart.kt"));
+    window.click(Role::TreeItem, "feature/cart");
+    window.click(Role::TreeItem, "gone.kt");
+    assert!(window.model().viewer.files.is_empty());
+    window.click(Role::TreeItem, "Cart.kt");
+    assert!(window.model().viewer.files[0].path.ends_with("Cart.kt"));
+
+    // Committed files leave the list.
+    git(&["add", "."]);
+    git(&["commit", "-qm", "Second"]);
+    window.click(Role::Button, "Обновить файлы");
+    window.wait("the commit", |m| m.tree.changed == 0);
+    assert_eq!(window.model().setting("treeOnlyChanged"), Some(true));
+    window.click(Role::Button, toggle);
+    assert!(window.has(Role::TreeItem, "gradlew"));
+}
+
+#[test]
 fn lines_are_signed_by_their_authors() {
     let mut window = Window::open("ui-authors", true, true, None);
     let folder = window.files.dir.join("shop");

@@ -81,6 +81,7 @@ what it may do: read only, ask before every action, or act more freely. File cha
 | **Performance** | Processor, memory and frames of your app over the last five minutes. Nothing is installed on the phone |
 | **Project search** | Press Shift twice to search file names and text at once; `mact` finds `MainActivity` |
 | **Customizable toolbar** | Buttons can be rearranged or hidden |
+| **Downloads** | Lists of Android SDK packages and Java versions right in the settings: download, update, choose. Change the version of Gradle and the Android plugin in the project files |
 | **Two languages** | English and Russian: same as the system, or your choice in the settings |
 
 ## Installation
@@ -106,6 +107,7 @@ You need:
 - a project with `gradlew`.
 
 These are usually found automatically. If not, set the paths in the settings (the gear icon at the top).
+The Android SDK and a JDK can be downloaded there too. Emulator images are not in the list yet: use Android Studio for them.
 
 ## Getting started
 

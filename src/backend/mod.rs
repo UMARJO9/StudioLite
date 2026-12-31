@@ -15,6 +15,7 @@ pub mod mirror;
 pub mod modules;
 pub mod network;
 pub mod paths;
+pub mod performance;
 pub mod process;
 pub mod screens;
 pub mod sdk;

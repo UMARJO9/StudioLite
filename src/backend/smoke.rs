@@ -68,3 +68,35 @@ async fn smoke_sdk_and_devices() {
         println!("device: {device:?}");
     }
 }
+
+/// Measures an application that runs on the first device there is, `STUDIOLITE_SMOKE_APP`.
+#[tokio::test]
+#[ignore]
+async fn smoke_performance() {
+    use crate::backend::events::Channel;
+    use crate::backend::performance::{self, Event, Whose};
+    use std::sync::{Arc, Mutex};
+
+    let app = std::env::var("STUDIOLITE_SMOKE_APP").expect("set STUDIOLITE_SMOKE_APP");
+    let devices = android::list_devices(None).await.unwrap();
+    let serial = devices.into_iter().find_map(|device| device.serial);
+    let samples = Arc::new(Mutex::new(Vec::new()));
+    let sink = samples.clone();
+    let events = Channel::new(move |event| match event {
+        Event::Sample { sample, battery } => {
+            println!("{sample:?} {battery:?}");
+            sink.lock().unwrap().push(sample);
+        }
+        Event::App(app) => println!("app: {app:?}"),
+        Event::Lost(trouble) => println!("lost: {trouble}"),
+    });
+    let whose = Whose::Named(app);
+    let session = performance::start(None, serial.expect("no device"), whose, events);
+    let session = session.await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+    drop(session);
+    let samples = samples.lock().unwrap();
+    assert!(samples.len() >= 4, "{} samples", samples.len());
+    assert!(samples.iter().any(|s| s.memory.is_some()));
+    assert!(samples[1..].iter().all(|s| s.cpu.is_some()));
+}

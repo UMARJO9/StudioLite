@@ -132,21 +132,22 @@ impl Adb {
         let _ = child.kill().await;
         complaints.await.unwrap_or_default()
     }
+}
 
-    async fn processes(&self) -> Vec<(u32, String)> {
-        // Before Android 8 `ps` knows none of these.
-        for ask in ["ps -A -o PID,NAME", "ps"] {
-            let mut cmd = command(&self.program);
-            cmd.args(["-s", &self.serial, "shell", ask]);
-            if let Ok(out) = run_capture(cmd, "adb", ADB_QUERY_TIMEOUT).await {
-                let list = logcat::processes(&String::from_utf8_lossy(&out.stdout));
-                if !list.is_empty() {
-                    return list;
-                }
+/// What runs on the device now. Empty if it does not answer.
+pub async fn processes(adb: &Path, serial: &str) -> Vec<(u32, String)> {
+    // Before Android 8 `ps` knows none of these.
+    for ask in ["ps -A -o PID,NAME", "ps"] {
+        let mut cmd = command(adb);
+        cmd.args(["-s", serial, "shell", ask]);
+        if let Ok(out) = run_capture(cmd, "adb", ADB_QUERY_TIMEOUT).await {
+            let list = logcat::processes(&String::from_utf8_lossy(&out.stdout));
+            if !list.is_empty() {
+                return list;
             }
         }
-        Vec::new()
     }
+    Vec::new()
 }
 
 /// Reading the log. Dropping it stops everything.
@@ -200,7 +201,8 @@ pub async fn start(
         tokio::spawn(async move {
             loop {
                 ask.notified().await;
-                events.send(Event::Processes(adb.processes().await));
+                let list = processes(&adb.program, &adb.serial).await;
+                events.send(Event::Processes(list));
                 tokio::time::sleep(LIST).await;
             }
         })

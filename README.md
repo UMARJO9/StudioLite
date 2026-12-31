@@ -78,6 +78,7 @@ what it may do: read only, ask before every action, or act more freely. File cha
 | **Phone screen in a window** | Live video with mouse and keyboard control. Nothing is installed on the phone |
 | **Phone over Wi‑Fi** | Connect with a QR code, a pairing code or an address |
 | **Screen profiling** | Screenshot, requests, dropped frames and recomposition count for every Compose screen |
+| **Performance** | Processor, memory and frames of your app over the last five minutes. Nothing is installed on the phone |
 | **Project search** | Press Shift twice to search file names and text at once; `mact` finds `MainActivity` |
 | **Customizable toolbar** | Buttons can be rearranged or hidden |
 | **Two languages** | English and Russian: same as the system, or your choice in the settings |

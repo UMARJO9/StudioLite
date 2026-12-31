@@ -46,7 +46,8 @@ use crate::model::Model;
 use theme::*;
 use widgets::*;
 
-const SIDEBAR_MIN: f32 = 180.0;
+/// All the buttons fit next to the title.
+const SIDEBAR_MIN: f32 = 200.0;
 const CENTER_MIN: f32 = 300.0;
 const HISTORY_MIN: f32 = 200.0;
 

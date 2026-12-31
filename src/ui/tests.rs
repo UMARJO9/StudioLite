@@ -707,6 +707,37 @@ fn the_tree_can_have_only_changed_files() {
 }
 
 #[test]
+fn buttons_above_the_tree_fit_in_the_narrowest_sidebar() {
+    let mut window = Window::open("ui-narrow-tree", true, true, None);
+    let folder = window.files.dir.join("shop");
+    let mut git = std::process::Command::new("git");
+    let done = git.arg("-C").arg(&folder).args(["init", "-q"]).status();
+    assert!(done.unwrap().success());
+    std::fs::write(folder.join("settings.gradle"), "include ':app'").unwrap();
+    std::fs::create_dir_all(folder.join("app")).unwrap();
+    std::fs::write(folder.join("app").join("build.gradle"), "").unwrap();
+    let path = folder.to_string_lossy().into_owned();
+    window.model().open_project(path);
+    window.wait("modules", |m| m.has_git() && !m.tree.modules.is_empty());
+    for language in [Lang::Russian, Lang::English] {
+        window.model().set_language(Some(language));
+        window.harness.state_mut().sidebar_width = 0.0;
+        window.step();
+        // The first from the left. A part that is cut off would not feel the click.
+        let name = tr!("Модули проекта", "Project modules");
+        let button = window.harness.get_by_role_and_label(Role::Button, name);
+        let edge = button.rect().left_center() + vec2(1.0, 0.0);
+        window.harness.drag_at(edge);
+        window.harness.step();
+        window.harness.drop_at(edge);
+        window.step();
+        assert!(window.has(Role::MenuItem, ":app"), "{language:?}");
+        window.harness.key_press(Key::Escape);
+        window.step();
+    }
+}
+
+#[test]
 fn lines_are_signed_by_their_authors() {
     let mut window = Window::open("ui-authors", true, true, None);
     let folder = window.files.dir.join("shop");

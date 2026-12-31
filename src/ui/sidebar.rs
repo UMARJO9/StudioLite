@@ -19,13 +19,13 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
     let y = header.center().y;
     let font = theme::bold(11.0);
     let title = line(ui, &name.to_uppercase(), font, TEXT_DIM, 200.0);
-    draw_line(ui.painter(), header.left() + 12.0, y, title);
+    let end = draw_line(ui.painter(), header.left() + 12.0, y, title);
     ui.painter()
         .hline(full.x_range(), header.bottom() - 0.5, (1.0, BORDER));
 
     let buttons = header
-        .with_min_x(header.right() - 118.0)
-        .shrink2(vec2(6.0, 0.0));
+        .with_min_x(end + 4.0)
+        .with_max_x(header.right() - 6.0);
     area(ui, "sidebar-buttons", buttons, |ui| {
         let layout = eframe::egui::Layout::right_to_left(eframe::egui::Align::Center);
         ui.with_layout(layout, |ui| {

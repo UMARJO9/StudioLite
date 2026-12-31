@@ -24,6 +24,8 @@ pub enum Tab {
     Logcat,
     /// The screens of the application being measured.
     Screens,
+    /// How the application performs.
+    Performance,
     /// The screen of the device, live.
     Mirror,
     /// The graph of commits.
@@ -208,6 +210,7 @@ impl Model {
         let network = self.network.open.then_some(Tab::Network);
         let logcat = self.logcat.open.then_some(Tab::Logcat);
         let screens = self.screens.open.then_some(Tab::Screens);
+        let performance = self.performance.open.then_some(Tab::Performance);
         let mirror = self.mirror.open.then_some(Tab::Mirror);
         let history = self.git.history.open.then_some(Tab::History);
         let files = self
@@ -222,6 +225,7 @@ impl Model {
             .chain(network)
             .chain(logcat)
             .chain(screens)
+            .chain(performance)
             .chain(mirror)
             .chain(history)
             .chain(files)

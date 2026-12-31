@@ -27,6 +27,7 @@ const DRAG_START: f32 = 6.0;
 #[derive(Clone, Copy)]
 enum Fold {
     /// Texts of buttons.
+    Performance,
     Screens,
     Logcat,
     Network,
@@ -43,9 +44,11 @@ enum Fold {
     Device,
     /// A part of the space between the buttons.
     Gaps,
+    /// The whole button moves to the menu of the main task.
+    PerformanceButton,
 }
 
-const FOLDS: usize = Fold::Gaps as usize + 1;
+const FOLDS: usize = Fold::PerformanceButton as usize + 1;
 const NARROW_GAP: f32 = 3.0;
 /// Room for what is said of a build, when it is there.
 const STATUS: f32 = 150.0;
@@ -60,6 +63,11 @@ impl Folds {
     /// Whether a part is to be folded. It tells what this saves in either case.
     fn is(&mut self, fold: Fold, saves: f32) -> bool {
         self.saves[fold as usize] = saves;
+        self.count > fold as usize
+    }
+
+    /// The same for a part whose saving is told elsewhere.
+    fn has(&self, fold: Fold) -> bool {
         self.count > fold as usize
     }
 
@@ -117,6 +125,7 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
                     Item::Network => network(ui, model, &mut folds),
                     Item::Logcat => logcat(ui, model, &mut folds),
                     Item::Screens => screens(ui, model, &mut folds),
+                    Item::Performance => performance(ui, model, &mut folds),
                     Item::Settings => {
                         let settings = Button::icon(icons::SETTINGS, tr!("Настройки", "Settings"));
                         let hint = tr!(
@@ -139,7 +148,9 @@ pub fn show(ui: &mut Ui, model: &mut Model, history: &mut bool) {
             let used = ui.cursor().left() - start;
             // One after each part and after the button of the bar itself, and one more within
             // the tasks: everything else is folded by then.
-            let gaps = places.len() + 1 + usize::from(model.toolbar.is_shown(Item::Build));
+            let moved = folds.has(Fold::PerformanceButton) && has_moved(model);
+            let build = usize::from(model.toolbar.is_shown(Item::Build));
+            let gaps = places.len() + 1 + build + usize::from(moved);
             folds.is(Fold::Gaps, gaps as f32 * (gap - NARROW_GAP));
             let has_status = model.tasks.running.is_some() || model.tasks.last.is_some();
             let room = inner.width() - if has_status { STATUS } else { 0.0 };
@@ -899,6 +910,16 @@ fn build(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
                 start = Some(action.kind());
             }
         }
+        if folds.has(Fold::PerformanceButton) && has_moved(model) {
+            let row = MenuRow {
+                icon: Some(icons::GAUGE),
+                hint: performance_hint(),
+                ..MenuRow::new(tr!("Производительность", "Performance"))
+            };
+            if row.show(ui).clicked() {
+                model.open_performance();
+            }
+        }
         if !aside {
             return;
         }
@@ -1232,6 +1253,46 @@ fn screens(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
     };
     if button.hint(ui, hint).clicked() {
         model.open_screens();
+    }
+}
+
+/// Whether the button may leave the bar: only for a menu that is there.
+fn has_moved(model: &Model) -> bool {
+    model.toolbar.is_shown(Item::Performance) && model.toolbar.is_shown(Item::Build)
+}
+
+fn performance_hint() -> &'static str {
+    tr!(
+        "Процессор, память и кадры приложения на устройстве",
+        "The app's processor, memory and frames on the device"
+    )
+}
+
+fn performance(ui: &mut Ui, model: &mut Model, folds: &mut Folds) {
+    let title = tr!("Производительность", "Performance");
+    let state = &model.performance;
+    let measuring = state.state != crate::model::performance::State::Off;
+    let compact = folds.text(ui, Fold::Performance, title);
+    if has_moved(model) {
+        // The icon with the space around it, the dot, and the gap after the button.
+        let width = if measuring { 48.0 } else { 35.0 };
+        if folds.is(Fold::PerformanceButton, width + NARROW_GAP) {
+            return;
+        }
+    }
+    let running = state.connected && state.app.is_some();
+    let button = Button::text(title)
+        .compact(compact)
+        .with_icon(icons::GAUGE)
+        .dot(measuring.then_some(if running { GREEN } else { YELLOW }))
+        .outlined()
+        .enabled(model.project.info.is_some());
+    let hint = match model.project.info.is_some() {
+        false => tr!("Сначала откройте проект", "Open a project first"),
+        true => performance_hint(),
+    };
+    if button.hint(ui, hint).clicked() {
+        model.open_performance();
     }
 }
 

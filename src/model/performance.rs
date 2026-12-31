@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 
 use super::Model;
+use super::viewer::Tab;
 use crate::backend::android::{DeviceState, same_device};
 use crate::backend::performance::{self, Event, Session, Whose};
 use crate::text::performance::{Battery, Memory, Sample};
@@ -21,6 +22,7 @@ pub enum State {
 
 #[derive(Default)]
 pub struct Performance {
+    pub open: bool,
     pub state: State,
     /// Name of the device being measured.
     pub device: String,
@@ -96,6 +98,17 @@ impl Model {
     /// Why nothing can be measured, or None if it can.
     pub fn performance_blocked(&self) -> Option<&'static str> {
         self.screens_blocked()
+    }
+
+    pub fn open_performance(&mut self) {
+        self.performance.open = true;
+        self.viewer.active = Tab::Performance;
+    }
+
+    pub fn close_performance(&mut self) {
+        self.performance.open = false;
+        self.reset_performance();
+        self.viewer.leave(&Tab::Performance);
     }
 
     pub fn start_performance(&mut self) {

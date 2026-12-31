@@ -14,6 +14,7 @@ use super::lines::Selection;
 use super::logcat::LogcatView;
 use super::mirror::MirrorView;
 use super::network::NetworkView;
+use super::performance::PerformanceView;
 use super::screens::ScreensView;
 use super::theme::{self, *};
 use super::unit_tests::UnitTestsView;
@@ -57,6 +58,7 @@ pub struct Center {
     screens: ScreensView,
     logcat: LogcatView,
     mirror: MirrorView,
+    performance: PerformanceView,
     /// Selected text by file path.
     files: HashMap<String, Selection>,
     /// The tab shown last; a newly selected one is scrolled into view.
@@ -145,6 +147,19 @@ fn labels(model: &Model) -> Vec<Label> {
                 preview: false,
                 tab,
             },
+            Tab::Performance => Label {
+                title: tr!("Производительность", "Performance").into(),
+                hint: tr!(
+                    "Процессор, память и кадры приложения",
+                    "The app's processor, memory and frames"
+                )
+                .into(),
+                icon: Some(icons::GAUGE),
+                color: None,
+                busy: model.performance.state == crate::model::performance::State::Starting,
+                preview: false,
+                tab,
+            },
             Tab::Mirror => Label {
                 title: tr!("Устройство", "Device").into(),
                 hint: tr!(
@@ -224,6 +239,7 @@ fn close(model: &mut Model, tab: &Tab) {
         Tab::Logcat => model.close_logcat(),
         Tab::Screens => model.close_screens(),
         Tab::Mirror => model.close_mirror(),
+        Tab::Performance => model.close_performance(),
         Tab::File(path) => model.viewer.close_file(path),
         Tab::Chat(id) => model.close_chat_tab(id),
     }
@@ -262,6 +278,7 @@ impl Center {
             Tab::Logcat => self.logcat.show(ui, model),
             Tab::Screens => self.screens.show(ui, model),
             Tab::Mirror => self.mirror.show(ui, model),
+            Tab::Performance => self.performance.show(ui, model),
             Tab::File(path) => {
                 viewer::show(ui, model, self.files.entry(path.clone()).or_default());
             }
@@ -509,7 +526,9 @@ impl Measured {
                 ),
                 Tab::Network => tr!("Закрыть и остановить запись", "Close and stop recording"),
                 Tab::Logcat => tr!("Закрыть и остановить чтение", "Close and stop reading"),
-                Tab::Screens => tr!("Закрыть и остановить замер", "Close and stop measuring"),
+                Tab::Screens | Tab::Performance => {
+                    tr!("Закрыть и остановить замер", "Close and stop measuring")
+                }
                 Tab::Mirror => tr!(
                     "Закрыть и остановить показ экрана",
                     "Close and stop showing the screen"

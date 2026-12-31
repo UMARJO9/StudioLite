@@ -2068,7 +2068,7 @@ fn the_language_is_changed_in_the_settings() {
 
     // Every tab and window there is.
     type Open = fn(&mut Model);
-    let steps: [(&str, Open); 13] = [
+    let steps: [(&str, Open); 14] = [
         ("start", |_| {}),
         ("build", |m| m.viewer.show_build()),
         ("no tests", Model::open_tests),
@@ -2076,6 +2076,7 @@ fn the_language_is_changed_in_the_settings() {
         ("network", Model::open_network),
         ("logcat", Model::open_logcat),
         ("screens", Model::open_screens),
+        ("performance", some_performance),
         ("mirror", |m| m.viewer.active = Tab::Mirror),
         ("history", Model::open_history),
         ("chat", |m| m.open_chat("a")),
@@ -2116,4 +2117,63 @@ fn the_language_is_changed_in_the_settings() {
     window.model().set_language(Some(Lang::Russian));
     window.step();
     assert!(window.has(Role::Heading, "Проект"));
+}
+
+/// Two minutes of an application that scrolls now and then.
+fn some_performance(model: &mut Model) {
+    use crate::backend::performance::Event;
+    use crate::text::performance::{Battery, Memory, Sample};
+
+    model.open_performance();
+    model.performance_event(Event::App(Some("com.shop.debug".into())));
+    for second in 0..120_u32 {
+        let wave = (second as f32 / 6.0).sin().max(0.0);
+        let megabytes = |count: u32| u64::from(count) << 20;
+        let memory = second.is_multiple_of(4).then(|| Memory {
+            java: megabytes(40 + second / 4),
+            native: megabytes(60),
+            graphics: megabytes(50 + (wave * 20.0) as u32),
+            other: megabytes(45),
+        });
+        model.performance_event(Event::Sample {
+            sample: Sample {
+                time: f64::from(second) + 1000.0,
+                cpu: Some(2.0 + wave * 18.0),
+                frames: Some(wave * 118.0),
+                late: Some(wave * 9.0),
+                memory,
+            },
+            battery: Some(Battery {
+                percent: 89,
+                temperature: 31.5,
+                charging: true,
+            }),
+        });
+    }
+}
+
+#[test]
+fn performance_is_measured() {
+    let mut window = Window::open("ui-performance", true, true, None);
+    window.click(Role::Button, "Производительность");
+    assert!(window.has(Role::Tab, "Производительность"));
+    assert!(!window.has(Role::Image, "Память: 215.0 МБ"));
+    some_performance(window.model());
+    window.step();
+    let memory = window
+        .harness
+        .get_by_role_and_label(Role::Image, "Память: 233.0 МБ")
+        .rect();
+    // All graphs follow the pointer: the first second is at the left end.
+    let right = window.harness.ctx.content_rect().right();
+    let panel = memory.right() + 46.0..right - 14.0;
+    window
+        .harness
+        .hover_at(pos2(panel.start + 1.0, memory.center().y));
+    window.step();
+    assert!(window.has(Role::Image, "Память: 195.0 МБ"));
+    assert!(window.has(Role::Image, "Процессор: 2.0 %"));
+    window.click(Role::Button, "Закрыть Производительность");
+    assert!(!window.has(Role::Tab, "Производительность"));
+    assert!(window.model().performance.samples.is_empty());
 }

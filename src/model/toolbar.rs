@@ -22,11 +22,12 @@ pub enum Item {
     Network,
     Logcat,
     Screens,
+    Performance,
     Settings,
 }
 
 /// In the order they have until the user changes it.
-pub const ALL: [Item; 14] = [
+pub const ALL: [Item; 15] = [
     Item::Project,
     Item::Git,
     Item::Device,
@@ -40,6 +41,7 @@ pub const ALL: [Item; 14] = [
     Item::Network,
     Item::Logcat,
     Item::Screens,
+    Item::Performance,
     Item::Settings,
 ];
 
@@ -59,6 +61,7 @@ impl Item {
             Self::Network => tr!("Сеть", "Network"),
             Self::Logcat => "Logcat",
             Self::Screens => tr!("Экраны", "Screens"),
+            Self::Performance => tr!("Производительность", "Performance"),
             Self::Settings => tr!("Настройки", "Settings"),
         }
     }
@@ -244,6 +247,7 @@ mod tests {
             Item::Network,
             Item::Logcat,
             Item::Screens,
+            Item::Performance,
             Item::Settings,
             Item::Device,
             Item::Mirror,
@@ -257,7 +261,7 @@ mod tests {
         ];
         assert_eq!(bar.order, expected);
         assert_eq!(bar.hidden, [Item::Chat]);
-        assert_eq!(bar.shown().len(), 13);
+        assert_eq!(bar.shown().len(), 14);
         assert!(Toolbar::restore(Saved::default()).is_default());
     }
 

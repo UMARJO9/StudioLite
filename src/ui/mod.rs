@@ -20,6 +20,7 @@ mod network;
 mod network_filter;
 mod network_rules;
 mod network_send;
+mod performance;
 mod screens;
 mod search;
 mod settings;

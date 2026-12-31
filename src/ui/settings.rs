@@ -5,14 +5,18 @@ use eframe::egui::{
     Ui, vec2,
 };
 
+use super::downloads;
 use super::icons;
 use super::theme::{self, *};
 use super::widgets::*;
 use crate::backend::paths::{Place, Status};
 use crate::model::Model;
+use crate::model::downloads::Page;
 use crate::text::lang::Lang;
 
 const WIDTH: f32 = 680.0;
+/// All pages are equally high, so that the window does not jump.
+const PAGE: f32 = 640.0;
 
 /// The name of a field and what it is for.
 fn describe(place: Place) -> (&'static str, &'static str) {
@@ -72,6 +76,7 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
         return;
     }
     model.check_settings();
+    model.load_downloads();
     let screen = ui.ctx().content_rect();
     let frame = Frame::popup(ui.style()).inner_margin(Margin::ZERO);
     let modal = Modal::new(Id::unique("settings")).frame(frame);
@@ -89,31 +94,48 @@ pub fn show(ui: &mut Ui, model: &mut Model) {
                     language(ui, model);
                 });
             });
-            let text = tr!(
-                "Обычно всё находится само. Заполните только то, что лежит в другом месте.",
-                "Everything is usually found by itself. Fill in only what is in a different \
-                 place."
-            );
-            ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
         });
         let line = |ui: &Ui| {
             let y = ui.min_rect().bottom();
             ui.painter()
                 .hline(ui.max_rect().x_range(), y, (1.0, BORDER));
         };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.add_space(8.0);
+            for (page, title) in downloads::pages() {
+                if page_tab(ui, title, model.settings_window.page == page) {
+                    model.show_downloads(page);
+                }
+            }
+        });
         line(ui);
-        ScrollArea::vertical()
-            .max_height((screen.height() - 190.0).max(120.0))
-            .show(ui, |ui| {
-                Frame::new()
+        let height = (screen.height() - 190.0).clamp(120.0, PAGE);
+        if model.settings_window.page == Page::Paths {
+            ScrollArea::vertical()
+                .max_height(height)
+                .min_scrolled_height(height)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    Frame::new()
                     .inner_margin(Margin::symmetric(16, 10))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
+            let text = tr!(
+                "Обычно всё находится само. Заполните только то, что лежит в другом месте.",
+                "Everything is usually found by itself. Fill in only what is in a different \
+                 place."
+            );
+            ui.label(RichText::new(text).size(12.0).color(TEXT_DIM));
+                        ui.add_space(6.0);
                         for place in Place::ALL {
                             field(ui, model, place);
                         }
                     });
-            });
+                });
+        } else {
+            downloads::show(ui, model, height);
+        }
         line(ui);
         let mut close = false;
         Frame::new().inner_margin(12).show(ui, |ui| {
@@ -179,6 +201,7 @@ fn field(ui: &mut Ui, model: &mut Model, place: Place) {
         })
         .inner;
     let mut pick = false;
+    let mut list = None;
     ui.allocate_ui_with_layout(
         vec2(ui.available_width(), 28.0),
         Layout::right_to_left(Align::Center),
@@ -187,6 +210,18 @@ fn field(ui: &mut Ui, model: &mut Model, place: Place) {
             pick = Button::icon(icons::FOLDER_OPEN, &choose)
                 .hint(ui, tr!("Выбрать…", "Choose…"))
                 .clicked();
+            let page = match place {
+                Place::Sdk => Some(Page::Sdk),
+                Place::Java => Some(Page::Java),
+                _ => None,
+            };
+            if page.is_some() {
+                let name = trf!("Список для скачивания: {name}", "List to download: {name}");
+                let button = Button::icon(icons::DOWNLOAD, &name);
+                if button.hint(ui, tr!("Скачать…", "Download…")).clicked() {
+                    list = page;
+                }
+            }
             let text = window.draft.entry(place).or_default();
             let clear = trf!("Очистить: {name}", "Clear: {name}");
             let clear = Button::icon(icons::X, &clear).enabled(!text.is_empty());
@@ -236,5 +271,8 @@ fn field(ui: &mut Ui, model: &mut Model, place: Place) {
     ui.add_space(6.0);
     if pick {
         model.pick_path(place);
+    }
+    if let Some(page) = list {
+        model.show_downloads(page);
     }
 }

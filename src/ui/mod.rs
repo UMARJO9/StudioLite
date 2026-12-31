@@ -8,6 +8,7 @@ mod chat_list;
 mod chat_tasks;
 mod console;
 mod diff;
+mod downloads;
 mod gradle_tasks;
 mod graph;
 mod history;

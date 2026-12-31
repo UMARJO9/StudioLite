@@ -1,5 +1,6 @@
 //! Clicks through the real interface, without a window.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{Event, Key, Modifiers, OutputCommand, Role, Shape, UiBuilder, pos2, vec2};
@@ -8,11 +9,14 @@ use egui_kittest::kittest::{NodeT, Queryable};
 
 use super::App;
 use super::theme;
+use crate::backend::downloads::Local;
 use crate::backend::paths::{Paths, Place, Status};
 use crate::model::Model;
+use crate::model::downloads::{List, Page};
 use crate::model::git::Changes;
 use crate::model::testing::TestModel;
 use crate::model::viewer::{Authors, Tab};
+use crate::text::downloads::{Archive, Catalog, Jdk, License, Package};
 use crate::text::git_patch::Kind;
 use crate::text::lang::Lang;
 
@@ -2029,6 +2033,141 @@ fn any_gradle_task_is_typed_and_kept() {
     assert!(window.model().gradle_tasks.commands.favorites.is_empty());
 }
 
+fn some_package(path: &str) -> Package {
+    Package {
+        path: path.into(),
+        name: format!("Android SDK {path}"),
+        revision: "2.0.0".into(),
+        license: "own".into(),
+        // Refused before anything is sent: only https is allowed.
+        archive: Archive {
+            url: "http://localhost/x.zip".into(),
+            size: 70_000_000,
+            sum: String::new(),
+        },
+        record: String::new(),
+    }
+}
+
+/// Opens a page of the settings with lists that did not come from the network.
+fn some_downloads(model: &mut Model, page: Page) {
+    let mut packages = vec![some_package("platform-tools")];
+    packages.extend(
+        (30..38)
+            .rev()
+            .map(|n| some_package(&format!("platforms;android-{n}"))),
+    );
+    packages.push(some_package("ndk;1.0"));
+    let license = License {
+        text: "Terms and conditions".into(),
+        hash: "ab".into(),
+    };
+    model.downloads.sdk = List::Ready(Catalog {
+        packages,
+        licenses: [("own".into(), license)].into(),
+    });
+    let jdk = |major: u64| Jdk {
+        major,
+        version: format!("{major}.0.1+2"),
+        archive: some_package("x").archive,
+    };
+    model.downloads.java = List::Ready([25, 21, 17].map(jdk).into());
+    model.downloads.local = Some(vec![Local {
+        home: "/jdks/temurin-21".into(),
+        version: "21.0.1".into(),
+    }]);
+    let versions = (0..20).rev().map(|n| format!("9.{n}.0"));
+    model.downloads.gradle = List::Ready(versions.clone().collect());
+    model.downloads.plugin = List::Ready(versions.collect());
+    if !model.settings_window.open {
+        model.open_settings();
+    }
+    model.show_downloads(page);
+}
+
+#[test]
+fn parts_of_the_sdk_are_downloaded_from_the_settings() {
+    let mut window = Window::open("ui-sdk-list", true, true, None);
+    let root = window.files.dir.join("sdk");
+    let installed = root.join("platforms").join("android-37");
+    std::fs::create_dir_all(&installed).unwrap();
+    std::fs::write(installed.join("source.properties"), "Pkg.Revision=1").unwrap();
+    some_downloads(window.model(), Page::Paths);
+    let path = root.to_string_lossy().into_owned();
+    window.model().settings_window.draft = Paths::from([(Place::Sdk, path)]);
+    window.wait("paths", |m| {
+        let window = &m.settings_window;
+        !window.checking && !window.statuses.is_empty()
+    });
+    window.click(Role::Button, "Список для скачивания: Android SDK");
+    let looked = move |m: &Model| {
+        let installed = m.downloads.installed.as_ref();
+        installed.is_some_and(|i| i.root == root && !i.revisions.is_empty())
+    };
+    window.wait("the disk", looked);
+    assert!(window.has(Role::Button, "Обновить: platforms;android-37"));
+    assert!(window.has(Role::Button, "Скачать: platforms;android-36"));
+    // Old ones are not in the way.
+    assert!(!window.has(Role::Button, "Скачать: platforms;android-30"));
+    window.click(Role::Button, "Показать все (8)");
+    assert!(window.has(Role::Button, "Скачать: platforms;android-30"));
+
+    window.click(Role::Button, "Скачать: platforms;android-36");
+    assert!(window.has(Role::Label, "Terms and conditions"));
+    window.click(Role::Button, "Не принимаю");
+    assert!(window.model().downloads.running.is_empty());
+    window.click(Role::Button, "Скачать: platforms;android-36");
+    window
+        .harness
+        .get_by_role_and_label(Role::Button, "Принимаю, скачать")
+        .click();
+    window.wait("the failure", |m| {
+        m.downloads.consent.is_none() && m.downloads.running.is_empty()
+    });
+    // What was typed is still there.
+    window.click(Role::Tab, "Основные");
+    assert!(window.model().settings_window.changed());
+}
+
+#[test]
+fn versions_of_the_project_are_chosen_in_the_settings() {
+    let mut window = Window::open("ui-versions", true, true, None);
+    let project = PathBuf::from(window.model().project.path().unwrap());
+    let wrapper = project.join("gradle").join("wrapper");
+    std::fs::create_dir_all(&wrapper).unwrap();
+    let wrapper = wrapper.join("gradle-wrapper.properties");
+    std::fs::write(&wrapper, "distributionUrl=x/gradle-9.1.0-bin.zip").unwrap();
+    let script = project.join("build.gradle");
+    std::fs::write(&script, "id 'com.android.library' version '9.1.0'").unwrap();
+
+    some_downloads(window.model(), Page::Java);
+    window.step();
+    window.click(Role::Button, "Выбрать: /jdks/temurin-21");
+    let draft = &window.model().settings_window.draft;
+    assert_eq!(draft[&Place::Java], "/jdks/temurin-21");
+
+    window.click(Role::Tab, "Gradle");
+    window.wait("versions", |m| m.project_versions().is_some());
+    let needed = "Плагину Android 9.1.0 нужен Gradle 9.3.1 или новее.";
+    assert!(window.has(Role::Label, needed));
+    let version = |m: &Model| Some(m.project_versions()?.gradle.as_ref()?.version.clone());
+    window.click(Role::Button, "Применить: 9.18.0");
+    window.wait("gradle", move |m| version(m).as_deref() == Some("9.18.0"));
+    assert!(
+        std::fs::read_to_string(&wrapper)
+            .unwrap()
+            .contains("9.18.0")
+    );
+
+    window.click(Role::Tab, "Плагин Android");
+    window.click(Role::Button, "Применить: 9.17.0");
+    window.wait("the plugin", |m| {
+        m.project_versions()
+            .is_some_and(|v| v.plugin.as_deref() == Some("9.17.0"))
+    });
+    assert!(std::fs::read_to_string(&script).unwrap().contains("9.17.0"));
+}
+
 fn russian_texts(window: &Window) -> Vec<String> {
     fn collect(shape: &Shape, found: &mut Vec<String>) {
         match shape {
@@ -2068,7 +2207,7 @@ fn the_language_is_changed_in_the_settings() {
 
     // Every tab and window there is.
     type Open = fn(&mut Model);
-    let steps: [(&str, Open); 14] = [
+    let steps: [(&str, Open); 19] = [
         ("start", |_| {}),
         ("build", |m| m.viewer.show_build()),
         ("no tests", Model::open_tests),
@@ -2082,6 +2221,14 @@ fn the_language_is_changed_in_the_settings() {
         ("chat", |m| m.open_chat("a")),
         ("search", Model::open_search),
         ("wireless", Model::open_wireless),
+        ("sdk list", |m| some_downloads(m, Page::Sdk)),
+        ("license", |m| {
+            let package = some_package("ndk;1.0");
+            m.downloads.consent = Some(package);
+        }),
+        ("java list", |m| some_downloads(m, Page::Java)),
+        ("gradle list", |m| some_downloads(m, Page::Gradle)),
+        ("plugin list", |m| some_downloads(m, Page::Plugin)),
         ("narrow", |_| {}),
     ];
     for (name, open) in steps {
@@ -2090,8 +2237,12 @@ fn the_language_is_changed_in_the_settings() {
             window.harness.set_size(theme::MIN_WINDOW_SIZE);
         }
         window.step();
-        assert_eq!(russian_texts(&window), [""; 0], "{name}");
+        // In the settings the language is named in itself.
+        let mut found = russian_texts(&window);
+        found.retain(|text| text != "Русский");
+        assert_eq!(found, [""; 0], "{name}");
     }
+    window.model().close_settings();
     window.model().close_wireless();
     window.model().close_search();
     window.harness.set_size(theme::WINDOW_SIZE);

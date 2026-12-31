@@ -28,6 +28,7 @@ pub mod jwt;
 pub mod limits;
 pub mod logcat;
 pub mod markdown;
+pub mod performance;
 pub mod screens;
 pub mod search;
 pub mod test_run;

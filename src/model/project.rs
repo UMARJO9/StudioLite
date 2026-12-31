@@ -151,6 +151,7 @@ impl Model {
             self.load_rules();
             self.reset_screens();
             self.reset_logcat();
+            self.reset_performance();
             self.network.retry_https();
             self.load_chats();
             self.restore_tabs();

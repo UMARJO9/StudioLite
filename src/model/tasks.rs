@@ -241,6 +241,7 @@ impl Model {
         self.check_trust();
         self.check_helper();
         self.find_package();
+        self.restart_performance();
     }
 
     /// What Gradle is asked to build.

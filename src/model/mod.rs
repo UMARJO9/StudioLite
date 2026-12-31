@@ -13,6 +13,7 @@ pub mod images;
 pub mod logcat;
 pub mod mirror;
 pub mod network;
+pub mod performance;
 pub mod project;
 pub mod screens;
 pub mod search;
@@ -116,6 +117,7 @@ pub struct Model {
     pub network: network::Network,
     pub screens: screens::Screens,
     pub logcat: logcat::Logcat,
+    pub performance: performance::Performance,
     pub mirror: mirror::Mirror,
     pub toolbar: toolbar::Toolbar,
     pub search: search::Search,
@@ -157,6 +159,7 @@ impl Model {
             network: Default::default(),
             screens: Default::default(),
             logcat: Default::default(),
+            performance: Default::default(),
             mirror: Default::default(),
             toolbar: Default::default(),
             search: Default::default(),
@@ -223,6 +226,7 @@ impl Model {
         self.stop_screens();
         self.stop_mirror();
         self.end_logcat();
+        self.stop_performance();
         self.close_wireless();
         self.save_interrupted_answers();
         self.settings.flush();

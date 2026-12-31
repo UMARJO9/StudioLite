@@ -6,6 +6,7 @@
 pub mod chats;
 pub mod console;
 pub mod devices;
+pub mod downloads;
 pub mod git;
 pub mod gradle_tasks;
 mod har;
@@ -122,6 +123,7 @@ pub struct Model {
     pub toolbar: toolbar::Toolbar,
     pub search: search::Search,
     pub settings_window: settings::Settings,
+    pub downloads: downloads::Downloads,
     /// The user's choice; None for the language of the computer.
     pub language: Option<Lang>,
     pub wireless: wireless::Wireless,
@@ -164,6 +166,7 @@ impl Model {
             toolbar: Default::default(),
             search: Default::default(),
             settings_window: Default::default(),
+            downloads: Default::default(),
             language: None,
             wireless: Default::default(),
             toasts: Default::default(),
@@ -228,6 +231,7 @@ impl Model {
         self.end_logcat();
         self.stop_performance();
         self.close_wireless();
+        self.cancel_downloads();
         self.save_interrupted_answers();
         self.settings.flush();
         self.chats.storage.flush();

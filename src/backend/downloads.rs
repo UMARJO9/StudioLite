@@ -16,6 +16,7 @@ use crate::backend::error::{AppError, AppResult};
 use crate::backend::events::Channel;
 use crate::backend::fs::project_dir;
 use crate::backend::gradle::is_java_home;
+use crate::backend::network::certificate::provider;
 use crate::backend::paths::exe;
 use crate::backend::process::{command, run_capture};
 use crate::backend::sdk;
@@ -30,6 +31,8 @@ const GRADLE_FILES: &str = "https://services.gradle.org/distributions";
 const PLUGIN_LIST: &str = "https://dl.google.com/dl/android/maven2/com/android/application/\
                            com.android.application.gradle.plugin/maven-metadata.xml";
 const MAX_LIST: u64 = 32 * 1024 * 1024;
+const DRAFT: &str = ".studiolite-download-";
+const FORGOTTEN: Duration = Duration::from_secs(24 * 60 * 60);
 const PIECE: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,7 +55,7 @@ fn agent() -> ureq::Agent {
     let tls = TlsConfig::builder()
         // Those of the system: an antivirus or a company may have added its own.
         .root_certs(RootCerts::PlatformVerifier)
-        .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .unversioned_rustls_crypto_provider(provider())
         .build();
     ureq::Agent::config_builder()
         .https_only(true)
@@ -134,10 +137,26 @@ impl Draft {
         static NUMBER: AtomicU32 = AtomicU32::new(0);
         let number = NUMBER.fetch_add(1, Ordering::Relaxed);
         let id = std::process::id();
-        let path = parent.join(format!(".studiolite-download-{id}-{number}"));
+        remove_forgotten(parent, FORGOTTEN);
+        let path = parent.join(format!("{DRAFT}{id}-{number}"));
         fs::create_dir_all(&path)?;
         // On Windows this form allows long paths, and the NDK has them.
         Ok(Self(fs::canonicalize(path)?))
+    }
+}
+
+/// Folders of downloads that were cut short with the program. Fresh ones may belong to another
+/// window of it.
+fn remove_forgotten(parent: &Path, age: Duration) {
+    for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
+        let ours = entry.file_name().to_string_lossy().starts_with(DRAFT);
+        let changed = entry.metadata().and_then(|data| data.modified()).ok();
+        let old = changed
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|passed| passed >= age);
+        if ours && old {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -427,7 +446,7 @@ pub async fn local_jdks() -> Vec<Local> {
         let mut single = Vec::new();
         if cfg!(windows) {
             let programs = std::env::var_os("ProgramFiles").map(PathBuf::from);
-            for programs in programs {
+            if let Some(programs) = programs {
                 let makers = ["Eclipse Adoptium", "Java", "Microsoft", "Zulu", "BellSoft"];
                 parents.extend(makers.map(|maker| programs.join(maker)));
                 parents.push(programs.join("Amazon Corretto"));
@@ -628,6 +647,18 @@ mod tests {
         assert_eq!(folder.read("platforms/android-9/a/new.txt"), "new");
         assert!(!place.join("old.txt").exists());
         // Nothing is left behind.
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn forgotten_downloads_are_removed() {
+        let folder = Folder::new("forgotten");
+        folder.write(".studiolite-download-1-1/archive", "");
+        folder.write("platforms/a", "");
+        remove_forgotten(&folder.0, FORGOTTEN);
+        assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 2);
+        remove_forgotten(&folder.0, Duration::ZERO);
+        assert_eq!(folder.read("platforms/a"), "");
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 1);
     }
 

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use super::Model;
+use super::downloads::Page;
 use crate::backend::locale;
 use crate::backend::paths::{self, Paths, Place, Status};
 use crate::text::lang::{self, Lang};
@@ -14,6 +15,7 @@ const PAUSE: Duration = Duration::from_millis(200);
 #[derive(Default)]
 pub struct Settings {
     pub open: bool,
+    pub page: Page,
     /// What is in the fields, not saved yet.
     pub draft: Paths,
     pub statuses: BTreeMap<Place, Status>,
@@ -32,6 +34,11 @@ fn filled(paths: &Paths) -> Paths {
 impl Settings {
     pub fn changed(&self) -> bool {
         filled(&self.draft) != self.saved
+    }
+
+    /// Something has been installed.
+    pub(super) fn check_again(&mut self) {
+        self.asked = None;
     }
 
     pub fn can_save(&self) -> bool {
@@ -67,6 +74,8 @@ impl Model {
         if !self.chats.command.is_empty() {
             saved.insert(Place::Chat, self.chats.command.clone());
         }
+        // The disk may have changed since the window was open.
+        self.forget_what_is_installed();
         self.settings_window = Settings {
             open: true,
             draft: saved.clone(),
@@ -76,6 +85,7 @@ impl Model {
     }
 
     pub fn close_settings(&mut self) {
+        self.downloads.consent = None;
         self.settings_window = Settings::default();
     }
 

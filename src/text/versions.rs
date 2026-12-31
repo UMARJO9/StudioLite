@@ -114,9 +114,46 @@ pub fn set_plugin(text: &str, catalog: bool, version: &str) -> Option<String> {
     (new != text).then_some(new)
 }
 
+/// The oldest Gradle that a version of the Android plugin works with, from
+/// <https://developer.android.com/build/releases/about-agp>. None if that is not known.
+pub fn needed_gradle(plugin: &str) -> Option<&'static str> {
+    let mut numbers = plugin.split('.');
+    let version = (numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?);
+    Some(match version {
+        (7, 0) => "7.0",
+        (7, 1) => "7.2",
+        (7, 2) => "7.3.3",
+        (7, 3) => "7.4",
+        (7, 4) => "7.5",
+        (8, 0 | 1) => "8.0",
+        (8, 2) => "8.2",
+        (8, 3) => "8.4",
+        (8, 4) => "8.6",
+        (8, 5 | 6) => "8.7",
+        (8, 7) => "8.9",
+        (8, 8) => "8.10.2",
+        (8, 9 | 10) => "8.11.1",
+        (8, 11..=13) => "8.13",
+        (9, 0) => "9.1.0",
+        (9, 1) => "9.3.1",
+        (9, 2) => "9.4.1",
+        (9, 3) => "9.5.0",
+        (9, 4 | 5) => "9.6.0",
+        _ => return None::<&str>,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knows_which_gradle_a_plugin_needs() {
+        assert_eq!(needed_gradle("8.13.2"), Some("8.13"));
+        assert_eq!(needed_gradle("9.0.0-rc01"), Some("9.1.0"));
+        assert_eq!(needed_gradle("99.0.0"), None);
+        assert_eq!(needed_gradle("x"), None);
+    }
 
     #[test]
     fn changes_the_wrapper() {

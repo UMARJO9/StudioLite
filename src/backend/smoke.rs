@@ -112,7 +112,7 @@ async fn smoke_downloads() {
 
     let root = std::env::var("STUDIOLITE_SMOKE_SDK").expect("set STUDIOLITE_SMOKE_SDK");
     let root = PathBuf::from(root);
-    let progress = || Channel::new(|p: Progress| drop(std::hint::black_box(p)));
+    let progress = || Channel::new(|_: Progress| {});
     let (list, java, gradle, plugin) = tokio::join!(
         downloads::sdk_list(),
         downloads::java_list(),

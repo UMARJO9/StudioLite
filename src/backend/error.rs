@@ -15,6 +15,7 @@ pub enum AppError {
     SdkNotFound,
     Setting(String),
     SdkToolMissing(String),
+    Download(String),
     Adb(String),
     Wireless(String),
     Mirror(String),
@@ -65,6 +66,7 @@ impl AppError {
                 "В Android SDK нет «{tool}». Установите компонент через SDK Manager",
                 "The Android SDK has no “{tool}”. Install it with the SDK Manager"
             ),
+            Self::Download(e) => trf!("Не удалось скачать: {e}", "Could not download: {e}"),
             Self::Adb(e) => format!("adb: {e}"),
             Self::Wireless(e) => format!("Wi‑Fi: {e}"),
             Self::Mirror(e) => trf!("Экран устройства: {e}", "Device screen: {e}"),
@@ -105,6 +107,7 @@ impl AppError {
             AppError::SdkNotFound => "sdkNotFound",
             AppError::Setting(_) => "setting",
             AppError::SdkToolMissing(_) => "sdkToolMissing",
+            AppError::Download(_) => "download",
             AppError::Adb(_) => "adb",
             AppError::Network(_) => "network",
             AppError::Screens(_) => "screens",

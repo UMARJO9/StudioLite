@@ -4,6 +4,7 @@
 pub mod android;
 pub mod chat;
 pub mod config;
+pub mod downloads;
 pub mod error;
 pub mod events;
 pub mod fs;

@@ -108,12 +108,13 @@ fn is_safe(path: &str) -> bool {
 }
 
 fn is_wanted(path: &str) -> bool {
+    // Neither beta versions nor extensions for those who write system applications.
+    let number = |name: &str| name.chars().all(|c| c.is_ascii_digit() || c == '.');
     match path.split_once(';') {
         // Each version has a folder of its own, but only this one is used by other tools.
         Some(("cmdline-tools", version)) => version == "latest",
-        // Extensions of a platform are for those who write system applications.
-        Some(("platforms", name)) => !name.contains("-ext"),
-        Some((group, _)) => GROUPS.contains(&group),
+        Some(("platforms", name)) => name.strip_prefix("android-").is_some_and(number),
+        Some((group, version)) => GROUPS.contains(&group) && number(version),
         None => GROUPS.contains(&path),
     }
 }
@@ -365,6 +366,10 @@ mod tests {
       <archive><complete><size>2</size><checksum>w</checksum><url>win.zip</url></complete><host-os>windows</host-os></archive>
       <archive><complete><size>3</size><checksum>m</checksum><url>arm.zip</url></complete><host-os>macosx</host-os><host-arch>aarch64</host-arch></archive>
     </archives>
+  </remotePackage>
+  <remotePackage path="platforms;android-37-beta1"><revision><major>1</major></revision><display-name>B</display-name>
+    <channelRef ref="channel-0"/>
+    <archives><archive><complete><size>5</size><checksum>e</checksum><url>b.zip</url></complete></archive></archives>
   </remotePackage>
   <remotePackage path="platforms;../../evil"><revision><major>1</major></revision><display-name>E</display-name>
     <channelRef ref="channel-0"/>

@@ -48,7 +48,7 @@ fn unescape_property(value: &str) -> String {
     out
 }
 
-fn default_locations() -> Vec<PathBuf> {
+pub fn default_locations() -> Vec<PathBuf> {
     let mut paths = Vec::new();
     let home = std::env::home_dir();
     if cfg!(target_os = "macos") {

@@ -44,6 +44,11 @@ h2 = "0.4"
 http = "1"
 bytes = "1"
 rusty_h264-decoder = "1.0.0"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+zip = { version = "9.10.1", default-features = false, features = ["deflate-flate2"] }
+tar = "0.4.47"
+roxmltree = "0.21.3"
+ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
